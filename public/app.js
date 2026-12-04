@@ -331,20 +331,8 @@
       empty.hidden = true;
       for (const player of list) {
         const tr = document.createElement('tr');
-        const nameTd = document.createElement('td');
-        nameTd.dataset.label = '名稱';
-        const nameWrap = document.createElement('span');
-        nameWrap.appendChild(document.createTextNode(player.name || '—'));
-        if (player.bot) {
-          const botTag = document.createElement('span');
-          botTag.className = 'muted small';
-          botTag.textContent = ' (Bot)';
-          nameWrap.appendChild(botTag);
-        }
-        nameTd.appendChild(nameWrap);
-        tr.appendChild(nameTd);
-
         const cells = [
+          ['名稱', player.name || '—'],
           ['延遲', player.ping !== '' && player.ping != null ? `${player.ping} ms` : '—'],
           ['連線時間', player.connected || '—'],
         ];

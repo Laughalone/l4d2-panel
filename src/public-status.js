@@ -17,7 +17,6 @@ function buildPublicPlayer(player) {
     name: typeof player?.name === 'string' ? player.name : '',
     ping: player?.ping == null ? '' : String(player.ping),
     connected: player?.connected == null ? '' : String(player.connected),
-    bot: isBotPlayer(player),
   };
 }
 
@@ -36,7 +35,7 @@ function buildOnlinePayload(parsed, updatedAt) {
     map: typeof parsed?.map === 'string' ? parsed.map : '',
     players: humans,
     maxPlayers,
-    list: playersList.map(buildPublicPlayer),
+    list: playersList.filter((player) => !isBotPlayer(player)).map(buildPublicPlayer),
     updatedAt,
   };
 }
@@ -139,7 +138,6 @@ function clonePublicPayload(snapshot, nextUpdateAt, serverNow) {
       name: item.name,
       ping: item.ping,
       connected: item.connected,
-      bot: Boolean(item.bot),
     })),
     updatedAt: snapshot.updatedAt,
     nextUpdateAt,

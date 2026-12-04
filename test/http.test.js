@@ -336,7 +336,7 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
     assert.equal(r3.status, 200);
     assert.equal(rconCalls, 1);
 
-    // 4. Privacy & exact allowlisted shape check (bots included with bot flag, no uniqueid).
+    // 4. Privacy & exact allowlisted shape check (bots excluded, human players only, no bot flag or uniqueid).
     const data = r1.json;
     assert.deepEqual(
       Object.keys(data).sort(),
@@ -352,12 +352,11 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
     assert.equal(data.nextUpdateAt, null);
     assert.equal(typeof data.serverNow, 'number');
     assert.deepEqual(data.list, [
-      { name: '玩家 一號', ping: '45', connected: '01:23', bot: false },
-      { name: 'Second', ping: '32', connected: '10:05', bot: false },
-      { name: 'Coach', ping: '', connected: '', bot: true },
+      { name: '玩家 一號', ping: '45', connected: '01:23' },
+      { name: 'Second', ping: '32', connected: '10:05' },
     ]);
     for (const item of data.list) {
-      assert.deepEqual(Object.keys(item).sort(), ['bot', 'connected', 'name', 'ping']);
+      assert.deepEqual(Object.keys(item).sort(), ['connected', 'name', 'ping']);
     }
 
     const rawJson = r1.raw;
@@ -376,10 +375,40 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
       'userid',
       'version',
       '"raw"',
+      '"bot"',
+      'Coach',
       'BOT',
     ]) {
       assert.equal(rawJson.includes(forbidden), false, `public response must not contain ${forbidden}`);
     }
+
+    // Admin status still includes bots (Coach / bots count) from the same snapshot.
+    const adminJar = {};
+    const adminSetup = await request(env.port, { path: '/api/setup-status' });
+    cookieJar(adminSetup, adminJar);
+    const adminLogin = await request(env.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(adminJar),
+        'x-csrf-token': adminJar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(adminLogin.status, 200);
+    cookieJar(adminLogin, adminJar);
+    const adminOnline = await request(env.port, {
+      path: '/api/status',
+      headers: { cookie: cookieHeader(adminJar) },
+    });
+    assert.equal(adminOnline.status, 200);
+    assert.equal(rconCalls, 1);
+    assert.equal(adminOnline.json.humans, 2);
+    assert.equal(adminOnline.json.bots, 1);
+    assert.equal(adminOnline.json.players.length, 3);
+    assert.equal(adminOnline.json.players[2].name, 'Coach');
+    assert.equal(adminOnline.json.players[2].uniqueid, 'BOT');
 
     // 5. RCON failure => offline response without error details or host/port.
     mode = 'offline';
@@ -596,12 +625,17 @@ test('admin status reads shared cache, exposes schedule timing, and POST /api/st
     assert.equal(admin1.json.maxPlayers, 8);
     assert.equal(admin1.json.players.length, 2);
     assert.equal(admin1.json.players[0].uniqueid, 'STEAM_1:0:999');
+    assert.equal(admin1.json.players[1].name, 'Ellis');
+    assert.equal(admin1.json.players[1].uniqueid, 'BOT');
     assert.ok(admin1.json.raw.includes('Schedule Test'));
     assert.equal(admin1.json.updatedAt, 1_700_000_000_000);
     assert.equal(admin1.json.nextUpdateAt, 1_700_000_010_000);
     assert.equal(admin1.json.serverNow, 1_700_000_003_000);
 
     assert.equal(pub1.status, 200);
+    assert.deepEqual(pub1.json.list, [
+      { name: 'AdminOne', ping: '20', connected: '05:00' },
+    ]);
     assert.equal(pub1.json.updatedAt, 1_700_000_000_000);
     assert.equal(pub1.json.nextUpdateAt, 1_700_000_010_000);
     assert.equal(pub1.json.serverNow, 1_700_000_003_000);

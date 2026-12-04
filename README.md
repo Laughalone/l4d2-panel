@@ -174,7 +174,7 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 ## 功能
 
-- **公開首頁**：`/` 無需登入即可檢視伺服器主機名稱、目前地圖、線上人數、上線／離線狀態與玩家清單（含 Bot 標記，僅顯示名稱、延遲與連線時間，不暴露 Steam ID、IP 或 RCON 資訊）。狀態由伺服器端背景輪詢並快取，所有訪客與管理總覽共用同一份快取；輪詢間隔可於 `config.json` 的 `status.pollSeconds` 設定（預設 15 秒，允許 3–120 秒），前端（公開頁與管理總覽）皆跟隨伺服器排程更新。公開頁面的「重新整理」只會重讀快取，不會增加 RCON 查詢；管理總覽的「重新整理」可強制立即執行一次 RCON `status` 查詢並重設排程（全域每 2 秒最多一次）。右上角提供「管理員登入」入口，其餘所有管理功能皆需登入後才可使用。
+- **公開首頁**：`/` 無需登入即可檢視伺服器主機名稱、目前地圖、線上人數、上線／離線狀態與玩家清單（僅顯示人類玩家的名稱、延遲與連線時間，不顯示 Bot，不暴露 Steam ID、IP 或 RCON 資訊）。狀態由伺服器端背景輪詢並快取，所有訪客與管理總覽共用同一份快取；輪詢間隔可於 `config.json` 的 `status.pollSeconds` 設定（預設 15 秒，允許 3–120 秒），前端（公開頁與管理總覽）皆跟隨伺服器排程更新。公開頁面的「重新整理」只會重讀快取，不會增加 RCON 查詢；管理總覽的「重新整理」可強制立即執行一次 RCON `status` 查詢並重設排程（全域每 2 秒最多一次）。右上角提供「管理員登入」入口，其餘所有管理功能皆需登入後才可使用。
 - **總覽**：RCON `status`（主機名稱、地圖、玩家）、更換地圖、啟動／停止專用伺服器、`sm plugins list` / `reload` / `refresh`，以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。
 - **啟動參數**：預設顯示為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`。引號只包沒有空白的遊戲名與地圖名，實際傳給 srcds 的參數與先前手動啟動相同。人數、地圖、連接埠、tick、要 exec 的 cfg 與額外參數可改，按儲存或啟動後寫入 `data\launch.json`。若 `srcds.exe` 已在執行，或該連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
 - **開機自動啟動**：預設開啟。用系統開機時間（不需要系統管理員）判斷是不是同一次開機。總覽可關閉，或把延遲改成 0 到 180 秒。上次結果會顯示在啟動卡片上。
