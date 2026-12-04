@@ -229,8 +229,13 @@ git push origin v1.1.0
 | `update.assetName` | `l4d2-panel.zip` |
 | `update.checksumName` | `SHA256SUMS` |
 | `update.healthTimeoutSec` | `60` |
+| `update.token` | 空（不使用 GitHub token） |
 
-檢查網址是公開的 `https://api.github.com/repos/<owner>/<repo>/releases/latest`，不使用 token。頁首的「檢查更新」會立刻再查一次。有新版本時，總覽上方會顯示說明，以及「立即更新」。
+版本檢查不走 GitHub REST API（那個未登入額度是每小時 60 次，而且是整台電腦的對外 IP 共用）。它只對 `https://github.com/<owner>/<repo>/releases/latest` 發一次 GET、不跟著重新導向，從 `Location` 讀出最新的 tag，再從 `https://github.com/<owner>/<repo>/releases/download/<tag>/` 下載 zip 與 `SHA256SUMS`。失敗不會自動重試。頁面每 30 秒只問面板自己的 `/api/update`，不會連 GitHub。開機後約 15 秒會查一次，之後每 `intervalHours` 小時一次；按「檢查更新」也只查一次。
+
+發行說明才會碰 `api.github.com`，而且只在發現比目前新的版本時讀一次，6 小時內用 ETag 快取（`304` 不再下載內文）。若 API 回 403／429，畫面會寫下次可再試的台北時間，並在那之前不再打 API；版本號仍然可以拿來更新。`update.token` 留空即可。若要提高 API 額度，可在 `config.json` 填 GitHub token，或設環境變數 `PANEL_UPDATE_TOKEN`（不會寫進稽核，也不會送到瀏覽器或下載網址）。
+
+頁首的「檢查更新」會立刻再查一次。有新版本時，總覽上方會顯示說明，以及「立即更新」。
 
 「立即更新」需要已登入的管理員、CSRF，以及再輸入一次面板密碼（錯誤會算進登入鎖定，與強制結束相同）。它會：
 
@@ -307,7 +312,13 @@ Start-ScheduledTask -TaskName 'L4D2Panel'
 curl.exe -k https://127.0.0.1:8443/api/health
 ```
 
-應看到 `"version":"1.0.0"`。登入頁也會顯示這個版本。從下一版開始，用頁面上的「立即更新」即可。
+應看到 `"version":"1.0.0"`。登入頁也會顯示這個版本。
+
+## 從 1.0.0 到 1.0.1
+
+1.0.0 的「檢查更新」仍會打 `api.github.com`。若這台電腦的 IP 已經用完每小時 60 次，按鈕會一直 403，直到限制重置。1.0.0 **可以**安裝 1.0.1，但前提是那一次檢查成功：重置之後只按一次「檢查更新」，看到 1.0.1 再按「立即更新」。不要在限制還沒過的時候連按。
+
+若不想等，用跟上面相同的方式手動蓋上 1.0.1（下載 `v1.0.1` 的 zip 與 `SHA256SUMS`，核對後 `robocopy`，不要覆蓋 `config.json`、`.env`、`data`）。先停掉命令列含 `src\index.js` 的 node，蓋完再 `Start-ScheduledTask -TaskName 'L4D2Panel'`。`curl.exe -k https://127.0.0.1:8443/api/health` 應看到 `"version":"1.0.1"`。從這一版起，檢查更新不再消耗那 60 次 API 額度。
 
 ## 測試
 
@@ -324,7 +335,7 @@ npm test
 - **登入頁說尚未設定密碼**：再跑一次 `npm run set-password`。
 - **總覽顯示離線**：遊戲沒開、RCON 位址錯，或密碼不對。開機自動啟動若是關的，面板不會自己把 srcds 叫起來。`-usercon` 與 `rcon_password` 必須在伺服器設定裡生效。
 - **更新後又回到舊版本**：看 `data\update\updater.log` 與稽核的 `update.rollback`。常見原因是新行程沒有在時限內通過 `/api/health`，或 SHA-256 不符。srcds 不該因此停止。
-- **檢查更新失敗**：這台電腦要能連到 `api.github.com`。失敗只會顯示在畫面上，不會改任何檔案。
+- **檢查更新說速率限制**：版本檢查本身不計入 API 的每小時 60 次。若畫面寫了台北時間，那是發行說明的 API 額度用完，或是 GitHub 網頁也暫時拒絕。到那個時間再按一次即可，不要連續重試。1.0.0 的檢查仍會打 API，請見下方「從 1.0.0 到 1.0.1」。
 - **寫入失敗，提到唯讀或雲端硬碟**：Google 雲端硬碟或檔案內容可能把檔案設成唯讀。取消唯讀後再試。面板不會自行改屬性。
 - **部署插件時檔案被鎖定**：srcds 可能正載入該 `.smx`。先在主控台 `sm plugins unload 檔名.smx`，再部署。停用時面板會先嘗試卸載。
 - **Git 拉取失敗**：看畫面上的 git 訊息。快轉失敗通常是本機改過已追蹤的檔案。
@@ -344,3 +355,4 @@ npm test
 | `PANEL_GAME_DIR` / `PANEL_SERVER_ROOT` | 遊戲與伺服器目錄 |
 | `PANEL_TLS_CERT` / `PANEL_TLS_KEY` | 憑證與私鑰 |
 | `PANEL_TLS_AUTO=0` | 不要自動產生自簽憑證 |
+| `PANEL_UPDATE_TOKEN` | 選用的 GitHub token，只用來讀發行說明 |

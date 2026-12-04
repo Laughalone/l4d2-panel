@@ -1146,7 +1146,8 @@
       banner.className = 'banner warn update-banner';
       $('updateText').textContent = `有新版本 ${data.latestVersion}。目前是 ${data.currentVersion}。更新只會重開面板，不會停止 srcds。`;
       $('updateNowBtn').hidden = false;
-      $('updateDetails').hidden = !notes;
+      $('updateDetails').hidden = !notes && !data.notice;
+      if (!notes && data.notice) $('updateNotes').textContent = data.notice;
     } else if (data.lastResult && data.lastResult.rolledBack) {
       banner.hidden = false;
       banner.className = 'banner warn update-banner';
@@ -1162,7 +1163,13 @@
     } else if (data.error) {
       banner.hidden = false;
       banner.className = 'banner update-banner';
-      $('updateText').textContent = `檢查更新失敗：${data.error}`;
+      $('updateText').textContent = data.error;
+      $('updateNowBtn').hidden = true;
+      $('updateDetails').hidden = true;
+    } else if (data.notice) {
+      banner.hidden = false;
+      banner.className = 'banner warn update-banner';
+      $('updateText').textContent = data.notice;
       $('updateNowBtn').hidden = true;
       $('updateDetails').hidden = true;
     } else {

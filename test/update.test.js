@@ -19,6 +19,13 @@ const { runPreparedUpdate } = require('../src/update/engine');
 const { assertPublicDownloadUrl } = require('../src/update/download');
 const { buildRestartSpec, detectWindowMode, killPidOnly } = require('../src/update/restart');
 const { selectReleaseAssets } = require('../src/update/release');
+const {
+  parseLatestLocation,
+  assetDownloadUrl,
+  formatRateLimitMessage,
+  formatResetClock,
+  rateLimitUntil,
+} = require('../src/update/probe');
 
 function buildZip(files) {
   const locals = [];
@@ -379,7 +386,35 @@ test('missing update config keeps the public repo default', async () => {
   assert.equal(config.update.intervalHours, 6);
   assert.equal(config.update.enabled, true);
   assert.equal(config.update.keepBackups, 3);
+  assert.equal(config.update.token, '');
+  await fs.writeFile(configPath, JSON.stringify({ update: { token: 'nope' } }));
+  assert.throws(() => loadConfig({ panelRoot: dir, configPath, skipEnv: true, quiet: true }), /token/);
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('latest release redirect is parsed and rate-limit text includes the reset time', () => {
+  const found = parseLatestLocation('https://github.com/Laughalone/l4d2-panel/releases/tag/v1.0.1', 'Laughalone/l4d2-panel');
+  assert.deepEqual(found, { tag: 'v1.0.1', version: '1.0.1' });
+  assert.equal(
+    assetDownloadUrl('Laughalone/l4d2-panel', 'v1.0.1', 'l4d2-panel.zip'),
+    'https://github.com/Laughalone/l4d2-panel/releases/download/v1.0.1/l4d2-panel.zip',
+  );
+  assert.throws(() => parseLatestLocation('https://evil.example/Laughalone/l4d2-panel/releases/tag/v1.0.1', 'Laughalone/l4d2-panel'));
+  assert.throws(() => parseLatestLocation('https://github.com/other/repo/releases/tag/v1.0.1', 'Laughalone/l4d2-panel'));
+  assert.throws(() => parseLatestLocation('https://github.com/Laughalone/l4d2-panel/releases/tag/v1.0.1%2Fevil', 'Laughalone/l4d2-panel'));
+  assert.throws(() => assetDownloadUrl('Laughalone/l4d2-panel', 'v1.0.1/../x', 'l4d2-panel.zip'));
+  const resetMs = Date.parse('2026-12-04T16:14:00.000Z');
+  const clock = formatResetClock(resetMs);
+  assert.match(clock, /00:14/);
+  const message = formatRateLimitMessage(resetMs);
+  assert.match(message, /速率限制/);
+  assert.match(message, /不要連續重試/);
+  assert.ok(message.includes(clock));
+  const notes = formatRateLimitMessage(resetMs, { notesOnly: true });
+  assert.match(notes, /仍可更新/);
+  const headers = { get: (name) => (name.toLowerCase() === 'x-ratelimit-reset' ? '1764864840' : name.toLowerCase() === 'x-ratelimit-remaining' ? '0' : '') };
+  assert.equal(rateLimitUntil(403, headers, '{"message":"API rate limit exceeded"}', 1764860000000), 1764864840000);
+  assert.equal(rateLimitUntil(200, headers, '', 1764860000000), null);
 });
 
 function request(port, { method = 'GET', path: urlPath = '/', headers = {}, body = null }) {
@@ -453,24 +488,37 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
     return child;
   };
   const downloadImpl = async (url, dest) => {
+    assert.match(String(url), /^https:\/\/github\.com\/Laughalone\/l4d2-panel\/releases\/download\/v9\.9\.9\//);
     const body = url.endsWith('SHA256SUMS') ? sums : zipBuf;
     await fs.writeFile(dest, body);
     return { bytes: Buffer.byteLength(body) };
   };
   const fetchImpl = async (url, opts) => {
-    assert.match(String(url), /^https:\/\/api\.github\.com\/repos\/Laughalone\/l4d2-panel\/releases\/latest$/);
+    const href = String(url);
     assert.equal(opts.headers['User-Agent'], 'l4d2-panel');
+    assert.equal(opts.headers.Authorization, undefined);
+    if (href.startsWith('https://github.com/')) {
+      assert.equal(opts.redirect, 'manual');
+      assert.equal(opts.method, 'GET');
+      return {
+        status: 302,
+        headers: {
+          get: (name) => (name.toLowerCase() === 'location'
+            ? 'https://github.com/Laughalone/l4d2-panel/releases/tag/v9.9.9'
+            : null),
+        },
+        body: { cancel: async () => {} },
+      };
+    }
+    assert.match(href, /^https:\/\/api\.github\.com\/repos\/Laughalone\/l4d2-panel\/releases\/latest$/);
     return {
       status: 200,
       ok: true,
-      json: async () => ({
+      headers: { get: () => null },
+      text: async () => JSON.stringify({
         tag_name: 'v9.9.9',
         body: '修好啟動。',
         html_url: 'https://github.com/Laughalone/l4d2-panel/releases/tag/v9.9.9',
-        assets: [
-          { name: 'l4d2-panel.zip', browser_download_url: 'https://github.com/Laughalone/l4d2-panel/releases/download/v9.9.9/l4d2-panel.zip' },
-          { name: 'SHA256SUMS', browser_download_url: 'https://github.com/Laughalone/l4d2-panel/releases/download/v9.9.9/SHA256SUMS' },
-        ],
       }),
     };
   };
@@ -502,7 +550,7 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
     assert.equal(unauth.status, 401);
     const setup = await request(port, { path: '/api/setup-status' });
     cookieJar(setup, jar);
-    assert.equal(setup.json.version, '1.0.0');
+    assert.equal(setup.json.version, require('../package.json').version);
     const login = await request(port, {
       method: 'POST',
       path: '/api/login',
@@ -561,7 +609,7 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
     assert.equal(calls[0].args.some((arg) => arg.includes('&') || arg.includes('|')), false);
     const manifest = JSON.parse(await fs.readFile(calls[0].args[1], 'utf8'));
     assert.equal(manifest.targetVersion, '9.9.9');
-    assert.equal(manifest.currentVersion, '1.0.0');
+    assert.equal(manifest.currentVersion, require('../package.json').version);
     assert.equal(manifest.npmCi, false);
     assert.equal(manifest.previousPid, process.pid);
     assert.equal(await fs.readFile(path.join(panel, 'config.json'), 'utf8'), 'SECRET\n');
@@ -582,6 +630,161 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
     assert.equal(calls.length, 1);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+function headerMap(map) {
+  return { get: (name) => map[String(name).toLowerCase()] ?? null };
+}
+
+async function updateContext(fetchImpl, overrides = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-probe-'));
+  const game = path.join(root, 'game');
+  const panel = path.join(root, 'panel');
+  await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+  const config = loadConfig({
+    panelRoot: panel,
+    skipEnv: true,
+    quiet: true,
+    overrides: {
+      host: '127.0.0.1',
+      port: 0,
+      server: {
+        root: game,
+        gameDir: game,
+        rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+      },
+      dataDir: path.join(panel, 'data'),
+      stagingDir: path.join(panel, 'staging'),
+      ...overrides,
+    },
+  });
+  const ctx = await buildContext(config, { fetchImpl });
+  return { root, panel, ctx };
+}
+
+test('status polling does not call GitHub, and a rate-limited API still yields the new version', async () => {
+  const calls = [];
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const fetchImpl = async (url, opts) => {
+    calls.push({ url: String(url), opts });
+    if (String(url).startsWith('https://github.com/')) {
+      assert.equal(opts.redirect, 'manual');
+      assert.equal(opts.headers.Authorization, undefined);
+      return {
+        status: 302,
+        headers: headerMap({ location: 'https://github.com/Laughalone/l4d2-panel/releases/tag/v9.9.9' }),
+        body: { cancel: async () => {} },
+      };
+    }
+    return {
+      status: 403,
+      ok: false,
+      headers: headerMap({
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': String(reset),
+      }),
+      text: async () => '{"message":"API rate limit exceeded for 203.0.113.5"}',
+    };
+  };
+  const { root, panel, ctx } = await updateContext(fetchImpl);
+  try {
+    await ctx.updates.status();
+    assert.equal(calls.length, 0);
+    const first = await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    assert.equal(first.updateAvailable, true);
+    assert.equal(first.latestVersion, '9.9.9');
+    assert.equal(first.error, null);
+    assert.match(first.notice, /仍可更新/);
+    assert.match(first.notice, /台北時間/);
+    assert.equal(calls.filter((call) => call.url.includes('api.github.com')).length, 1);
+    const saved = JSON.parse(await fs.readFile(path.join(panel, 'data', 'update', 'status.json'), 'utf8'));
+    assert.equal(JSON.stringify(saved).includes('ghp_'), false);
+    assert.match(saved.release.zipUrl, /^https:\/\/github\.com\/Laughalone\/l4d2-panel\/releases\/download\/v9\.9\.9\/l4d2-panel\.zip$/);
+    const before = calls.length;
+    await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    assert.equal(calls.filter((call) => call.url.includes('api.github.com')).length, 1);
+    assert.equal(calls.length, before + 1);
+    assert.equal(calls.at(-1).url.includes('api.github.com'), false);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a rate-limited release page is not requested again before reset', async () => {
+  const calls = [];
+  const reset = Math.floor(Date.now() / 1000) + 1800;
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return {
+      status: 403,
+      headers: headerMap({ 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) }),
+      text: async () => 'rate limit exceeded',
+    };
+  };
+  const { root, ctx } = await updateContext(fetchImpl);
+  try {
+    const first = await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    assert.equal(first.updateAvailable, false);
+    assert.match(first.error, /不要連續重試/);
+    assert.equal(calls.length, 1);
+    await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    assert.equal(calls.length, 1);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('release notes use ETag and a token only on the API request', async () => {
+  const calls = [];
+  const token = `ghp_${'a'.repeat(36)}`;
+  const fetchImpl = async (url, opts) => {
+    calls.push({ url: String(url), opts });
+    if (String(url).startsWith('https://github.com/')) {
+      assert.equal(opts.headers.Authorization, undefined);
+      return {
+        status: 302,
+        headers: headerMap({ location: 'https://github.com/Laughalone/l4d2-panel/releases/tag/v2.0.0' }),
+        body: { cancel: async () => {} },
+      };
+    }
+    if (opts.headers['If-None-Match'] === '"notes-1"') {
+      return { status: 304, ok: false, headers: headerMap({}), text: async () => '' };
+    }
+    assert.equal(opts.headers.Authorization, `Bearer ${token}`);
+    return {
+      status: 200,
+      ok: true,
+      headers: headerMap({ etag: '"notes-1"' }),
+      text: async () => JSON.stringify({
+        tag_name: 'v2.0.0',
+        body: '第一次說明',
+        html_url: 'https://github.com/Laughalone/l4d2-panel/releases/tag/v2.0.0',
+      }),
+    };
+  };
+  const { root, panel, ctx } = await updateContext(fetchImpl, { update: { token } });
+  try {
+    const first = await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    assert.equal(first.notes, '第一次說明');
+    assert.equal(JSON.stringify(first).includes(token), false);
+    const cachePath = path.join(panel, 'data', 'update', 'notes-cache.json');
+    const cache = JSON.parse(await fs.readFile(cachePath, 'utf8'));
+    cache.fetchedAt = '2020-01-01T00:00:00.000Z';
+    await fs.writeFile(cachePath, JSON.stringify(cache));
+    const second = await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
+    assert.equal(second.notes, '第一次說明');
+    const apiCalls = calls.filter((call) => call.url.includes('api.github.com'));
+    assert.equal(apiCalls.length, 2);
+    assert.equal(apiCalls[1].opts.headers['If-None-Match'], '"notes-1"');
+    const saved = await fs.readFile(path.join(panel, 'data', 'update', 'status.json'), 'utf8');
+    assert.equal(saved.includes(token), false);
+  } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });

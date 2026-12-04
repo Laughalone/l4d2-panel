@@ -50,6 +50,7 @@ function defaults() {
       assetName: 'l4d2-panel.zip',
       checksumName: 'SHA256SUMS',
       healthTimeoutSec: 60,
+      token: '',
     },
   };
 }
@@ -99,6 +100,7 @@ function applyEnv(config) {
   if (env.PANEL_GAME_DIR) config.server.gameDir = env.PANEL_GAME_DIR;
   if (env.PANEL_SERVER_ROOT) config.server.root = env.PANEL_SERVER_ROOT;
   if (env.PANEL_TLS_AUTO === '0') config.tls.autoGenerate = false;
+  if (env.PANEL_UPDATE_TOKEN && config.update) config.update.token = env.PANEL_UPDATE_TOKEN;
 }
 
 function readJsonFile(file) {
@@ -224,8 +226,15 @@ function normalizeUpdate(update) {
     if (typeof update.enabled !== 'boolean') throw new PanelError('update.enabled 必須是布林值。', 'CONFIG', 500);
     enabled = update.enabled;
   }
+  let token = '';
+  if (update.token != null && update.token !== '') {
+    if (typeof update.token !== 'string' || !/^[A-Za-z0-9_]{20,255}$/.test(update.token)) {
+      throw new PanelError('update.token 格式不正確。留空表示不使用。', 'CONFIG', 500);
+    }
+    token = update.token;
+  }
   return {
-    enabled, repo, intervalHours, keepBackups, healthTimeoutSec, assetName, checksumName,
+    enabled, repo, intervalHours, keepBackups, healthTimeoutSec, assetName, checksumName, token,
   };
 }
 

@@ -54,6 +54,7 @@
     "keepBackups": 3,
     "assetName": "l4d2-panel.zip",
     "checksumName": "SHA256SUMS",
-    "healthTimeoutSec": 60
+    "healthTimeoutSec": 60,
+    "token": ""
   }
 }

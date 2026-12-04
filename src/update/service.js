@@ -8,7 +8,15 @@ const { atomicWrite } = require('../atomic');
 const { parseVersion, isNewer } = require('./version');
 const { verifyFileSha256 } = require('./checksum');
 const { downloadToFile, updateError } = require('./download');
-const { releaseApiUrl, selectReleaseAssets } = require('./release');
+const { releaseApiUrl } = require('./release');
+const {
+  latestPageUrl,
+  assetDownloadUrl,
+  parseLatestLocation,
+  headerValue,
+  rateLimitUntil,
+  formatRateLimitMessage,
+} = require('./probe');
 const { extractZipSafe } = require('./zip-safe');
 const { lockfileChanged, readStagedVersion, backupStamp } = require('./tree');
 const { detectWindowMode, pidAlive } = require('./restart');
@@ -28,6 +36,8 @@ function createUpdateService({
   const pendingFile = path.join(updateDir, 'pending.json');
   const runningFile = path.join(updateDir, 'running.json');
   const runtimeFile = path.join(paths.dataDir, 'panel-runtime.json');
+  const notesCacheFile = path.join(updateDir, 'notes-cache.json');
+  const notesTtlMs = 6 * 60 * 60 * 1000;
   const state = {
     latestVersion: null,
     updateAvailable: false,
@@ -37,6 +47,9 @@ function createUpdateService({
     error: null,
     release: null,
     lastResult: null,
+    notice: null,
+    apiLimitedUntil: 0,
+    pageLimitedUntil: 0,
   };
   let applying = false;
   let inflight = null;
@@ -67,6 +80,9 @@ function createUpdateService({
       state.error = saved.error || null;
       state.release = saved.release && saved.release.zipUrl ? saved.release : null;
       state.updateAvailable = Boolean(state.latestVersion && isNewer(state.latestVersion, version) && state.release);
+      state.notice = typeof saved.notice === 'string' ? saved.notice : null;
+      state.apiLimitedUntil = Date.parse(saved.apiLimitedUntil || '') || 0;
+      state.pageLimitedUntil = Date.parse(saved.pageLimitedUntil || '') || 0;
       if (!state.updateAvailable) state.release = null;
     }
     refreshResult();
@@ -102,7 +118,10 @@ function createUpdateService({
       htmlUrl: state.htmlUrl,
       checkedAt: state.checkedAt,
       error: state.error,
+      notice: state.notice,
       release: state.release,
+      apiLimitedUntil: state.apiLimitedUntil ? new Date(state.apiLimitedUntil).toISOString() : null,
+      pageLimitedUntil: state.pageLimitedUntil ? new Date(state.pageLimitedUntil).toISOString() : null,
     })}\n`);
   }
 
@@ -116,6 +135,7 @@ function createUpdateService({
       htmlUrl: state.htmlUrl || '',
       checkedAt: state.checkedAt,
       error: state.error,
+      notice: state.notice,
       inProgress: applying || updaterRunning(),
       stalePending: fs.existsSync(pendingFile) && !updaterRunning(),
       enabled: config.update.enabled !== false,
@@ -125,32 +145,177 @@ function createUpdateService({
     };
   }
 
-  async function fetchLatest() {
-    const response = await fetchImpl(releaseApiUrl(config.update.repo), {
+  function readNotesCache() {
+    const saved = readJson(notesCacheFile);
+    if (!saved || typeof saved !== 'object') return null;
+    if (typeof saved.tag !== 'string' || typeof saved.notes !== 'string') return null;
+    return saved;
+  }
+
+  async function writeNotesCache(entry) {
+    await fsp.mkdir(updateDir, { recursive: true });
+    await atomicWrite(notesCacheFile, `${JSON.stringify(entry)}\n`);
+  }
+
+  function cachedNotes(tag) {
+    const saved = readNotesCache();
+    if (!saved || saved.tag !== tag) return null;
+    return {
+      notes: saved.notes,
+      htmlUrl: saved.htmlUrl || '',
+      etag: typeof saved.etag === 'string' ? saved.etag : '',
+      fresh: notesAreFresh(saved),
+    };
+  }
+
+  function notesAreFresh(saved) {
+    const at = Date.parse(saved.fetchedAt || '');
+    return Number.isFinite(at) && Date.now() - at < notesTtlMs;
+  }
+
+  async function drain(response) {
+    if (response && response.body && typeof response.body.cancel === 'function') {
+      await response.body.cancel().catch(() => {});
+    }
+  }
+
+  async function resolveLatest() {
+    const repo = config.update.repo;
+    const response = await fetchImpl(latestPageUrl(repo), {
+      method: 'GET',
+      redirect: 'manual',
       headers: {
         'User-Agent': 'l4d2-panel',
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
+        Accept: 'text/html',
       },
       signal: AbortSignal.timeout(15000),
     });
+    const location = headerValue(response.headers, 'location');
+    let body = '';
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      body = typeof response.text === 'function' ? await response.text() : '';
+    } else {
+      await drain(response);
+    }
+    const limited = rateLimitUntil(response.status, response.headers, body);
+    if (limited) {
+      const err = updateError(formatRateLimitMessage(limited), 'UPDATE_RATELIMIT', 429);
+      err.rateLimitUntil = limited;
+      err.limitScope = 'page';
+      throw err;
+    }
     if (response.status === 404) return { none: true };
-    if (!response.ok) throw updateError(`無法檢查更新（HTTP ${response.status}）。`, 'UPDATE_REMOTE');
-    const body = await response.json();
-    return selectReleaseAssets(body, {
+    const found = parseLatestLocation(location || (response.status === 200 ? response.url : ''), repo);
+    const release = {
+      version: found.version,
+      tag: found.tag,
+      notes: '',
+      htmlUrl: `https://github.com/${repo}/releases/tag/${found.tag}`,
       assetName: config.update.assetName,
       checksumName: config.update.checksumName,
+      zipUrl: assetDownloadUrl(repo, found.tag, config.update.assetName),
+      checksumUrl: assetDownloadUrl(repo, found.tag, config.update.checksumName),
+    };
+    const notes = await fetchNotes(found);
+    if (notes) {
+      release.notes = notes.notes;
+      if (notes.htmlUrl) release.htmlUrl = notes.htmlUrl;
+    }
+    return release;
+  }
+
+  async function fetchNotes(found) {
+    if (!isNewer(found.version, version)) {
+      state.notice = null;
+      return cachedNotes(found.tag);
+    }
+    const cached = cachedNotes(found.tag);
+    if (state.apiLimitedUntil && Date.now() < state.apiLimitedUntil) {
+      state.notice = formatRateLimitMessage(state.apiLimitedUntil, { notesOnly: true });
+      return cached;
+    }
+    if (cached && cached.fresh) {
+      state.notice = null;
+      return cached;
+    }
+    const headers = {
+      'User-Agent': 'l4d2-panel',
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (cached && cached.etag) headers['If-None-Match'] = cached.etag;
+    if (config.update.token) headers.Authorization = `Bearer ${config.update.token}`;
+    let response;
+    try {
+      response = await fetchImpl(releaseApiUrl(config.update.repo), {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      state.notice = '讀不到發行說明，仍可依版本號更新。';
+      return cached;
+    }
+    if (response.status === 304) {
+      state.notice = null;
+      const saved = readNotesCache() || { tag: found.tag, notes: cached ? cached.notes : '', htmlUrl: '' };
+      saved.fetchedAt = new Date().toISOString();
+      await writeNotesCache(saved);
+      return { notes: saved.notes || '', htmlUrl: saved.htmlUrl || '' };
+    }
+    const text = typeof response.text === 'function' ? await response.text() : '';
+    const limited = rateLimitUntil(response.status, response.headers, text);
+    if (limited) {
+      state.apiLimitedUntil = limited;
+      state.notice = formatRateLimitMessage(limited, { notesOnly: true });
+      return cached;
+    }
+    if (!response.ok) {
+      state.notice = '讀不到發行說明，仍可依版本號更新。';
+      return cached;
+    }
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      state.notice = '讀不到發行說明，仍可依版本號更新。';
+      return cached;
+    }
+    const tagName = typeof body.tag_name === 'string' ? body.tag_name : '';
+    if (tagName && tagName !== found.tag) return cached;
+    const notes = typeof body.body === 'string' ? body.body.slice(0, 12000) : '';
+    const htmlUrl = typeof body.html_url === 'string' && body.html_url.startsWith('https://github.com/')
+      ? body.html_url
+      : '';
+    await writeNotesCache({
+      tag: found.tag,
+      etag: headerValue(response.headers, 'etag'),
+      notes,
+      htmlUrl,
+      fetchedAt: new Date().toISOString(),
     });
+    state.notice = null;
+    return { notes, htmlUrl };
   }
 
   async function check({ manual = false, user = 'system', ip = '' } = {}) {
     await load();
     if (inflight) return inflight;
     inflight = (async () => {
+      if (state.pageLimitedUntil && Date.now() < state.pageLimitedUntil) {
+        const message = formatRateLimitMessage(state.pageLimitedUntil);
+        if (state.updateAvailable) state.notice = message;
+        else state.error = message;
+        state.checkedAt = new Date().toISOString();
+        await fsp.mkdir(updateDir, { recursive: true });
+        await persist();
+        return publicStatus();
+      }
       try {
-        const release = await fetchLatest();
+        const release = await resolveLatest();
         state.checkedAt = new Date().toISOString();
         state.error = null;
+        state.pageLimitedUntil = 0;
         if (release.none) {
           state.latestVersion = null;
           state.updateAvailable = false;
@@ -167,6 +332,7 @@ function createUpdateService({
         }
       } catch (err) {
         state.checkedAt = new Date().toISOString();
+        if (err && err.limitScope === 'page' && err.rateLimitUntil) state.pageLimitedUntil = err.rateLimitUntil;
         state.error = err.message || String(err);
       }
       await fsp.mkdir(updateDir, { recursive: true });
