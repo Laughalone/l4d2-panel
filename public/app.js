@@ -12,6 +12,8 @@
     file: null,
     root: '',
     dir: '',
+    update: null,
+    updateTimer: null,
   };
   const ACTIONS = {
     'login.ok': '登入成功',
@@ -35,6 +37,9 @@
     'server.autostart': '開機自動啟動',
     'server.autostart.save': '儲存自動啟動',
     'server.kill': '強制結束伺服器',
+    'update.check': '檢查更新',
+    'update.apply': '更新面板',
+    'update.rollback': '回復面板更新',
   };
 
   function toast(message, kind) {
@@ -98,11 +103,17 @@
     return data;
   }
 
+  function stopUpdatePoll() {
+    if (state.updateTimer) clearInterval(state.updateTimer);
+    state.updateTimer = null;
+  }
+
   function showLogin() {
     state.user = null;
     state.csrf = '';
     stopStatus();
     stopLogs();
+    stopUpdatePoll();
     $('appView').hidden = true;
     $('loginView').hidden = false;
   }
@@ -919,8 +930,11 @@
       showApp();
       const me = await api('/api/me');
       $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
+      $('versionPill').textContent = `版本 ${me.version || '—'}`;
       await loadMaps();
       startStatus();
+      refreshUpdate().catch(() => {});
+      startUpdatePoll();
     } catch (err) {
       $('loginError').hidden = false;
       $('loginError').textContent = err.message;
@@ -1067,6 +1081,123 @@
   $('logSelect').addEventListener('change', tailLog);
   $('logFollow').addEventListener('change', followLogs);
   $('auditRefresh').addEventListener('click', loadAudit);
+  $('updateCheckBtn').addEventListener('click', async () => {
+    $('updateCheckBtn').disabled = true;
+    try {
+      const data = await api('/api/update/check', { method: 'POST', body: {} });
+      state.update = data;
+      renderUpdate(data);
+      if (data.updateAvailable) toast(`有新版本 ${data.latestVersion}。`, 'ok');
+      else if (data.error) toast(data.error, 'bad');
+      else toast(`已是最新版本 ${data.currentVersion}。`, 'ok');
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      $('updateCheckBtn').disabled = false;
+    }
+  });
+  $('updateNowBtn').addEventListener('click', () => {
+    const data = state.update || {};
+    $('updateSummary').textContent = `將從 ${data.currentVersion} 更新到 ${data.latestVersion}。`;
+    $('updatePassword').value = '';
+    $('updateError').hidden = true;
+    $('updateDialog').showModal();
+  });
+  $('updateCancel').addEventListener('click', () => {
+    $('updatePassword').value = '';
+    $('updateDialog').close();
+  });
+  $('updateForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const password = $('updatePassword').value;
+    const target = state.update && state.update.latestVersion;
+    $('updateConfirm').disabled = true;
+    $('updateError').hidden = true;
+    try {
+      await api('/api/update/apply', { method: 'POST', body: { confirm: true, password } });
+      $('updatePassword').value = '';
+      $('updateDialog').close();
+      toast('正在更新並重啟面板。srcds 會繼續跑。', 'ok');
+      const outcome = await waitForRestart(target);
+      if (outcome === 'updated') {
+        location.reload();
+        return;
+      }
+      if (outcome === 'rolledback') toast('新版本沒有啟動，已回復原本的面板。', 'bad');
+      else toast('面板尚未恢復連線。請稍後重新整理。', 'bad');
+      refreshUpdate().catch(() => {});
+    } catch (err) {
+      $('updateError').hidden = false;
+      $('updateError').textContent = err.message;
+    } finally {
+      $('updatePassword').value = '';
+      $('updateConfirm').disabled = false;
+    }
+  });
+
+  function renderUpdate(data) {
+    state.update = data;
+    if (data && data.currentVersion) $('versionPill').textContent = `版本 ${data.currentVersion}`;
+    const banner = $('updateBanner');
+    const notes = (data.notes || '').trim();
+    $('updateNotes').textContent = notes;
+    if (data.updateAvailable) {
+      banner.hidden = false;
+      banner.className = 'banner warn update-banner';
+      $('updateText').textContent = `有新版本 ${data.latestVersion}。目前是 ${data.currentVersion}。更新只會重開面板，不會停止 srcds。`;
+      $('updateNowBtn').hidden = false;
+      $('updateDetails').hidden = !notes;
+    } else if (data.lastResult && data.lastResult.rolledBack) {
+      banner.hidden = false;
+      banner.className = 'banner warn update-banner';
+      $('updateText').textContent = `上次更新沒有成功，已回復到 ${data.currentVersion}。${data.lastResult.error || ''}`;
+      $('updateNowBtn').hidden = true;
+      $('updateDetails').hidden = true;
+    } else if (data.stalePending) {
+      banner.hidden = false;
+      banner.className = 'banner warn update-banner';
+      $('updateText').textContent = '發現未完成的更新標記，沒有自動套用。';
+      $('updateNowBtn').hidden = true;
+      $('updateDetails').hidden = true;
+    } else if (data.error) {
+      banner.hidden = false;
+      banner.className = 'banner update-banner';
+      $('updateText').textContent = `檢查更新失敗：${data.error}`;
+      $('updateNowBtn').hidden = true;
+      $('updateDetails').hidden = true;
+    } else {
+      banner.hidden = true;
+    }
+  }
+
+  async function refreshUpdate() {
+    const data = await api('/api/update');
+    renderUpdate(data);
+  }
+
+  function startUpdatePoll() {
+    stopUpdatePoll();
+    state.updateTimer = setInterval(() => {
+      refreshUpdate().catch(() => {});
+    }, 30 * 1000);
+  }
+
+  async function waitForRestart(target) {
+    const start = Date.now();
+    let sawDown = false;
+    while (Date.now() - start < 90000) {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        const data = await res.json();
+        if (data && data.ok && data.version === target) return 'updated';
+        if (sawDown && data && data.ok && data.version && data.version !== target) return 'rolledback';
+      } catch {
+        sawDown = true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    return 'timeout';
+  }
 
   async function prepareLogin() {
     try {
@@ -1091,7 +1222,10 @@
       state.user = me.user.username;
       state.csrf = me.csrfToken;
       $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
+      $('versionPill').textContent = `版本 ${me.version || '—'}`;
       showApp();
+      refreshUpdate().catch(() => {});
+      startUpdatePoll();
       try {
         await loadMaps();
       } catch (err) {

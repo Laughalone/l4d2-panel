@@ -3,7 +3,9 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $node = (Get-Command node -ErrorAction Stop).Source
-$action = New-ScheduledTaskAction -Execute $node -Argument 'src\index.js' -WorkingDirectory $root
+# scripts\run-visible.js sets PANEL_WINDOW=visible, then starts src\index.js.
+# No administrator rights. srcds is not part of this task.
+$action = New-ScheduledTaskAction -Execute $node -Argument 'scripts\run-visible.js' -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)
 Register-ScheduledTask -TaskName 'L4D2Panel' -Action $action -Trigger $trigger -Settings $settings -Description 'L4D2 panel' -Force

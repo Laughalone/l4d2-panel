@@ -6,6 +6,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+set PANEL_WINDOW=visible
 node src\index.js
 set code=%errorlevel%
 if not "%code%"=="0" (

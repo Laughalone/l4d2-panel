@@ -46,5 +46,14 @@
   "limits": {
     "maxEditBytes": 1500000,
     "rconQueue": 8
+  },
+  "update": {
+    "enabled": true,
+    "repo": "Laughalone/l4d2-panel",
+    "intervalHours": 6,
+    "keepBackups": 3,
+    "assetName": "l4d2-panel.zip",
+    "checksumName": "SHA256SUMS",
+    "healthTimeoutSec": 60
   }
 }

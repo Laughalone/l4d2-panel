@@ -18,6 +18,7 @@ const { createRconService } = require('./rcon-service');
 const { createServerLaunch } = require('./launch');
 const { createAutoStart } = require('./autostart');
 const { createKiller } = require('./kill');
+const { createUpdateService } = require('./update/service');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
 
@@ -77,6 +78,15 @@ async function buildContext(config, extras = {}) {
   const killer = extras.killer || createKiller({ paths, launch, execFileImpl: extras.execFileImpl });
   const version = extras.version || require('../package.json').version;
   const publicDir = extras.publicDir || require('path').join(paths.panelRoot, 'public');
+  const updates = extras.updates || createUpdateService({
+    config,
+    paths,
+    version,
+    audit,
+    fetchImpl: extras.fetchImpl,
+    spawnImpl: extras.spawnImpl,
+    downloadImpl: extras.downloadImpl,
+  });
   const app = createApp({
     config,
     paths,
@@ -96,8 +106,9 @@ async function buildContext(config, extras = {}) {
     killer,
     version,
     publicDir,
+    updates,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, launch, autoStart };
+  return { app, config, paths, users, sessions, lockout, audit, backups, launch, autoStart, updates, version };
 }
 
 async function listen(ctx) {

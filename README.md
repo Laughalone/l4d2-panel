@@ -130,7 +130,7 @@ L4D2 面板已啟動：https://127.0.0.1:8443
 powershell -ExecutionPolicy Bypass -File D:\l4d2-panel\scripts\register-logon-task.ps1
 ```
 
-這會為目前使用者註冊「登入時」工作 `L4D2Panel`，不要求最高權限。取消：
+這會為目前使用者註冊「登入時」工作 `L4D2Panel`，不要求最高權限。它執行 `node scripts\run-visible.js`（會把視窗標成顯示，再跑 `src\index.js`）。取消：
 
 ```powershell
 Unregister-ScheduledTask -TaskName L4D2Panel -Confirm:$false
@@ -194,7 +194,120 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - 密碼用 Node.js 內建的 scrypt 儲存（`data\users.json`）。
 - 有 HSTS、`X-Frame-Options: DENY`、`nosniff`、嚴格的 Content-Security-Policy 等標頭。
 - `git` 與 `spcomp.exe` 用 `execFile` 的參數陣列。Windows 上 `srcds.exe` 由 `cmd.exe /c start` 開新主控台（`shell: false`，參數已檢查過才組進那一行）。兩者都不把使用者輸入交進 shell。網頁不能改 `srcds.exe` 的路徑。
+- 面板更新也只用 `execFile` / `spawn` 的參數陣列（`shell: false`）。更新包會先核對 SHA-256，解壓時拒絕 `..`、絕對路徑與符號連結。不會自動安裝，必須再輸入管理員密碼。更新不會對 srcds 下 `quit` 或 `taskkill`。
 - 對外開放時請用長密碼。自簽憑證能加密，但不能向陌生人證明身分；能的話換正式憑證。
+
+## 版本
+
+登入頁與登入後頁首會顯示正在跑的版本，來源是 `package.json` 的 `version`。`/api/health` 也會回傳同一個版本。
+
+## 發布新版本
+
+推送符合 `v1.2.3` 這種格式的 tag（或在 GitHub Actions 手動執行 Release，並填同一個已存在的 tag）時，工作流程會先跑測試，再用 `git archive` 打包 `l4d2-panel.zip`（不含 `node_modules`、`data`、`config.json`、憑證），另附 `SHA256SUMS`，並建立 GitHub Release。
+
+`package.json` 的 `version` 必須與 tag 去掉開頭 `v` 之後相同。例如要發 1.1.0：
+
+```bat
+REM 先把 package.json 的 version 改成 1.1.0 並提交
+git tag v1.1.0
+git push origin main
+git push origin v1.1.0
+```
+
+發布完成後，Release 頁會有 `l4d2-panel.zip` 與 `SHA256SUMS`。面板只會「檢查」這個發布，不會自己安裝。
+
+## 面板自我更新
+
+既有的 `config.json` 不必改。沒有寫 `update` 時，預設是：
+
+| 鍵 | 預設 |
+| --- | --- |
+| `update.enabled` | `true`（只自動檢查，不會自動安裝） |
+| `update.repo` | `Laughalone/l4d2-panel` |
+| `update.intervalHours` | `6` |
+| `update.keepBackups` | `3` |
+| `update.assetName` | `l4d2-panel.zip` |
+| `update.checksumName` | `SHA256SUMS` |
+| `update.healthTimeoutSec` | `60` |
+
+檢查網址是公開的 `https://api.github.com/repos/<owner>/<repo>/releases/latest`，不使用 token。頁首的「檢查更新」會立刻再查一次。有新版本時，總覽上方會顯示說明，以及「立即更新」。
+
+「立即更新」需要已登入的管理員、CSRF，以及再輸入一次面板密碼（錯誤會算進登入鎖定，與強制結束相同）。它會：
+
+1. 下載 Release 的 zip 與 `SHA256SUMS`，SHA-256 不符就停止，面板保持原樣。
+2. 解壓到 `data\update\staging`。路徑含 `..`、磁碟機代號、絕對路徑或符號連結會被拒絕。
+3. 由一個獨立的更新程式等待目前這個面板行程結束。srcds 是另一個主控台，不會被關掉。
+4. 把目前安裝備份到 `data\update\backups`（不含 `node_modules`、`data`、`config.json`、`.env`、憑證），只保留最近幾份。
+5. 蓋上新檔，但不會改 `config.json`、`.env`、`data\`（含憑證與帳號）或 `node_modules`。
+6. 只有 `package-lock.json` 的內容變了，才執行 `npm ci --omit=dev`（透過 Node 旁邊的 `npm-cli.js`，不用 shell）。
+7. 用跟現在一樣的隱藏或顯示方式重新啟動面板。工作排程器若是直接跑 `node src\index.js`，有主控台就視為顯示；`start-panel-hidden.vbs` 會設 `PANEL_WINDOW=hidden`。重新註冊工作會改跑 `scripts\run-visible.js`，明確標成顯示視窗。
+8. 向 `https://127.0.0.1:<port>/api/health` 確認版本。沒有在時限內起來，就只結束新的面板行程（不用 `taskkill /T`），回復備份與原本的 `node_modules`，再把舊版拉起來。
+
+稽核會留下 `update.check`、`update.apply`、`update.rollback`。密碼不會寫進稽核。
+
+## 把已經在跑的 v4 換成 1.0.0
+
+目前 `D:\l4d2-panel` 還沒有更新程式。第一次要手動蓋上 1.0.0，之後才能在網頁裡更新。下面這些步驟不會關閉 srcds。
+
+在 PowerShell 執行。先確認要結束的是面板，不是遊戲：
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+  Select-Object ProcessId, CommandLine
+```
+
+只結束命令列含 `src\index.js` 的那個 PID。不要用 `taskkill /IM node.exe`，也不要關 srcds 的視窗。
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+  Where-Object { $_.CommandLine -match 'src\\index\.js' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+```
+
+下載並核對 Release（把網址裡的版本換成你要裝的 tag）：
+
+```powershell
+$zip = "$env:TEMP\l4d2-panel.zip"
+$sums = "$env:TEMP\SHA256SUMS"
+Invoke-WebRequest https://github.com/Laughalone/l4d2-panel/releases/download/v1.0.0/l4d2-panel.zip -OutFile $zip
+Invoke-WebRequest https://github.com/Laughalone/l4d2-panel/releases/download/v1.0.0/SHA256SUMS -OutFile $sums
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+$line = Get-Content $sums | Where-Object { $_ -match 'l4d2-panel\.zip' } | Select-Object -First 1
+$expected = ($line -split '\s+')[0].ToLower()
+if ($hash -ne $expected) { throw "SHA-256 不符：$hash" }
+$stage = "$env:TEMP\l4d2-panel-100"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+Expand-Archive $zip -DestinationPath $stage -Force
+robocopy $stage D:\l4d2-panel /E /XD node_modules data certs .git /XF config.json .env
+```
+
+`robocopy` 的結束代碼 0 到 7 都表示複製成功，PowerShell 可能仍把它當成錯誤。`config.json`、`.env` 與整個 `data\`（帳號、憑證、稽核、啟動參數）會留在原地。1.0.0 沒有新增 npm 依賴；若 `node_modules` 已在，可略過重裝。不確定的話：
+
+```powershell
+Set-Location D:\l4d2-panel
+npm ci --omit=dev
+```
+
+再啟動面板（不會因為這次重開而去關掉或重開已經在跑的 srcds；同一個開機時段的自動啟動只會做一次）：
+
+```powershell
+Start-ScheduledTask -TaskName 'L4D2Panel'
+```
+
+若要讓之後的自我更新明確沿用「顯示主控台」：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\l4d2-panel\scripts\register-logon-task.ps1
+Start-ScheduledTask -TaskName 'L4D2Panel'
+```
+
+確認版本：
+
+```bat
+curl.exe -k https://127.0.0.1:8443/api/health
+```
+
+應看到 `"version":"1.0.0"`。登入頁也會顯示這個版本。從下一版開始，用頁面上的「立即更新」即可。
 
 ## 測試
 
@@ -204,12 +317,14 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 npm test
 ```
 
-測試使用 Node.js 內建測試器，Linux 與 Windows 都可以跑。包含路徑穿越、RCON 封包（含模擬 RCON 伺服器）、Git / spcomp 的參數組裝（不真的執行遊戲編譯器）、密碼雜湊與登入鎖定。
+測試使用 Node.js 內建測試器，Linux 與 Windows 都可以跑。包含路徑穿越、RCON 封包（含模擬 RCON 伺服器）、Git / spcomp 的參數組裝（不真的執行遊戲編譯器）、密碼雜湊與登入鎖定，以及更新用的版本比較、SHA-256、zip 路徑穿越與失敗回復。
 
 ## 故障排除
 
 - **登入頁說尚未設定密碼**：再跑一次 `npm run set-password`。
-- **總覽顯示離線**：遊戲沒開、RCON 位址錯，或密碼不對。面板不會幫你啟動 srcds。`-usercon` 與 `rcon_password` 必須在伺服器設定裡生效。
+- **總覽顯示離線**：遊戲沒開、RCON 位址錯，或密碼不對。開機自動啟動若是關的，面板不會自己把 srcds 叫起來。`-usercon` 與 `rcon_password` 必須在伺服器設定裡生效。
+- **更新後又回到舊版本**：看 `data\update\updater.log` 與稽核的 `update.rollback`。常見原因是新行程沒有在時限內通過 `/api/health`，或 SHA-256 不符。srcds 不該因此停止。
+- **檢查更新失敗**：這台電腦要能連到 `api.github.com`。失敗只會顯示在畫面上，不會改任何檔案。
 - **寫入失敗，提到唯讀或雲端硬碟**：Google 雲端硬碟或檔案內容可能把檔案設成唯讀。取消唯讀後再試。面板不會自行改屬性。
 - **部署插件時檔案被鎖定**：srcds 可能正載入該 `.smx`。先在主控台 `sm plugins unload 檔名.smx`，再部署。停用時面板會先嘗試卸載。
 - **Git 拉取失敗**：看畫面上的 git 訊息。快轉失敗通常是本機改過已追蹤的檔案。

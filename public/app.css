@@ -121,6 +121,9 @@ textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-h
   color: #ffd0c8;
 }
 .banner.warn { background: rgba(230, 177, 90, 0.15); color: #ffe3ae; }
+.update-banner { display: grid; gap: 8px; margin-bottom: 12px; }
+.update-banner p { margin: 0; }
+.update-banner summary { cursor: pointer; }
 .terminal {
   margin: 8px 0 0;
   padding: 12px;

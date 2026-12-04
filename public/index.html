@@ -35,6 +35,8 @@
         </div>
       </div>
       <div class="top-meta">
+        <span id="versionPill" class="pill">版本 —</span>
+        <button id="updateCheckBtn" class="ghost" type="button">檢查更新</button>
         <span id="connPill" class="pill">連線中</span>
         <span id="who" class="muted"></span>
         <button id="logoutBtn" class="ghost" type="button">登出</button>
@@ -49,6 +51,16 @@
         <button type="button" data-nav="audit">稽核</button>
       </nav>
       <main>
+        <div id="updateBanner" class="banner warn update-banner" hidden>
+          <p id="updateText"></p>
+          <details id="updateDetails">
+            <summary>發行說明</summary>
+            <pre id="updateNotes" class="terminal"></pre>
+          </details>
+          <div class="row">
+            <button id="updateNowBtn" class="primary" type="button">立即更新</button>
+          </div>
+        </div>
         <p id="banner" class="banner" hidden></p>
 
         <section data-view="dashboard">
@@ -306,6 +318,21 @@
       <div class="row end">
         <button id="killCancel" class="ghost" type="button">取消</button>
         <button id="killConfirm" class="danger" type="submit">強制結束</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="updateDialog">
+    <form id="updateForm">
+      <h3>更新面板</h3>
+      <p id="updateSummary"></p>
+      <p>這只會重開面板本身，不會停止 srcds。下載的更新包會先核對 SHA-256。若新版本沒有正常啟動，會自動回復備份。請再輸入面板密碼。</p>
+      <label for="updatePassword">面板密碼</label>
+      <input id="updatePassword" type="password" autocomplete="current-password">
+      <p id="updateError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="updateCancel" class="ghost" type="button">取消</button>
+        <button id="updateConfirm" class="primary" type="submit">立即更新</button>
       </div>
     </form>
   </dialog>

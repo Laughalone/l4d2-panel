@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要發布的既有 tag，例如 v1.0.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Check tag matches package.json
+        run: |
+          set -euo pipefail
+          if ! [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Tag must look like v1.2.3 (stable version, no prerelease)."
+            exit 1
+          fi
+          node -e 'const v=require("./package.json").version; const t=process.argv[1].replace(/^v/,""); if(v!==t){ console.error("package.json version "+v+" does not match tag "+t); process.exit(1); }' "$RELEASE_TAG"
+
+      - name: Install and test
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test
+
+      - name: Build deploy archive
+        run: |
+          set -euo pipefail
+          git archive --format=zip --output=l4d2-panel.zip HEAD
+          python3 - <<'PY'
+          import zipfile
+          bad = []
+          with zipfile.ZipFile('l4d2-panel.zip') as zf:
+              for name in zf.namelist():
+                  parts = name.replace('\\', '/').split('/')
+                  base = parts[-1]
+                  if any(part in {'node_modules', 'data', 'certs', 'secrets'} for part in parts):
+                      bad.append(name)
+                  if base in {'.env', 'config.json'} or base.lower().endswith(('.pem', '.key', '.pfx', '.p12')):
+                      bad.append(name)
+          if bad:
+              raise SystemExit('archive contains excluded paths: ' + ', '.join(bad))
+          PY
+          sha256sum l4d2-panel.zip > SHA256SUMS
+          echo "Checksum:"
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" l4d2-panel.zip SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_TAG" l4d2-panel.zip SHA256SUMS \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi

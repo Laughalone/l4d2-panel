@@ -42,6 +42,15 @@ function defaults() {
     session: { ttlHours: 12, cookieName: 'l4d2_session' },
     lockout: { maxFailures: 5, windowMinutes: 15, lockoutMinutes: 15, ipMaxFailures: 30 },
     limits: { maxEditBytes: 1500000, rconQueue: 8 },
+    update: {
+      enabled: true,
+      repo: 'Laughalone/l4d2-panel',
+      intervalHours: 6,
+      keepBackups: 3,
+      assetName: 'l4d2-panel.zip',
+      checksumName: 'SHA256SUMS',
+      healthTimeoutSec: 60,
+    },
   };
 }
 
@@ -181,9 +190,43 @@ function finalize(config, panelRoot, meta) {
   if (Object.keys(resolved.allow).length === 0) {
     throw new PanelError('editorRoots 至少要有一個目錄。', 'CONFIG', 500);
   }
+  config.update = normalizeUpdate(config.update);
   config.resolved = resolved;
   config.meta = meta;
   return config;
+}
+
+function normalizeUpdate(update) {
+  if (!isPlainObject(update)) throw new PanelError('update 必須是物件。', 'CONFIG', 500);
+  const repo = typeof update.repo === 'string' ? update.repo.trim() : '';
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    throw new PanelError('update.repo 必須是 owner/name。', 'CONFIG', 500);
+  }
+  const intervalHours = update.intervalHours;
+  if (!Number.isInteger(intervalHours) || intervalHours < 1 || intervalHours > 168) {
+    throw new PanelError('update.intervalHours 必須是 1 到 168 的整數。', 'CONFIG', 500);
+  }
+  const keepBackups = update.keepBackups;
+  if (!Number.isInteger(keepBackups) || keepBackups < 1 || keepBackups > 30) {
+    throw new PanelError('update.keepBackups 必須是 1 到 30 的整數。', 'CONFIG', 500);
+  }
+  const healthTimeoutSec = update.healthTimeoutSec;
+  if (!Number.isInteger(healthTimeoutSec) || healthTimeoutSec < 15 || healthTimeoutSec > 300) {
+    throw new PanelError('update.healthTimeoutSec 必須是 15 到 300 的整數。', 'CONFIG', 500);
+  }
+  const assetName = typeof update.assetName === 'string' ? update.assetName : '';
+  const checksumName = typeof update.checksumName === 'string' ? update.checksumName : '';
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(assetName) || !/^[A-Za-z0-9._-]{1,80}$/.test(checksumName)) {
+    throw new PanelError('update 的檔名不合法。', 'CONFIG', 500);
+  }
+  let enabled = true;
+  if (update.enabled != null) {
+    if (typeof update.enabled !== 'boolean') throw new PanelError('update.enabled 必須是布林值。', 'CONFIG', 500);
+    enabled = update.enabled;
+  }
+  return {
+    enabled, repo, intervalHours, keepBackups, healthTimeoutSec, assetName, checksumName,
+  };
 }
 
 function loadConfig(options = {}) {

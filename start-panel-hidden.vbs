@@ -12,4 +12,5 @@ sh.CurrentDirectory = panelDir
 If Not fso.FolderExists(panelDir & "\data") Then
   fso.CreateFolder panelDir & "\data"
 End If
+sh.Environment("PROCESS")("PANEL_WINDOW") = "hidden"
 sh.Run "cmd /c node src\index.js >> """ & panelDir & "\data\panel-stdout.log"" 2>&1", 0, False
