@@ -129,3 +129,82 @@ test('parses rcon_password and status players', () => {
   assert.equal(parsed.players[0].uniqueid, 'STEAM_1:0:42');
   assert.equal(parsed.players[0].ping, '40');
 });
+
+test('parses realistic L4D2 status output with slots, CJK names, short format, and bots', () => {
+  const raw = [
+    'hostname: 台灣合作服 #1',
+    'version : 2.2.3.8 9247 secure  (unknown)',
+    'udp/ip  : 192.168.8.169:27015 [ public 1.2.3.4:27015 ]',
+    'map     : c2m1_highway',
+    'players : 3 humans, 2 bots (8 max) (not hibernating) (unreserved)',
+    '',
+    '# userid name uniqueid connected ping loss state rate adr',
+    '#  2 1 "玩家 一號" STEAM_1:0:12345 01:23 45 0 active 30000 1.2.3.4:27005',
+    '#  5 "Short Format" [U:1:12345] 1:02:03 32 1 active 5.6.7.8:27005',
+    '#  7 3 "RateOnly" STEAM_1:1:999 00:45 18 0 spawning 60000',
+    '#  2 "Coach" BOT active',
+    '#  4 2 "Nick" BOT active',
+    '# some other comment line',
+    '#end',
+  ].join('\r\n');
+
+  const parsed = parseStatus(raw);
+  assert.equal(parsed.hostname, '台灣合作服 #1');
+  assert.equal(parsed.map, 'c2m1_highway');
+  assert.equal(parsed.humans, 3);
+  assert.equal(parsed.bots, 2);
+  assert.equal(parsed.maxPlayers, 8);
+  assert.equal(parsed.raw, raw);
+  assert.equal(parsed.players.length, 5);
+
+  assert.deepEqual(parsed.players[0], {
+    name: '玩家 一號',
+    uniqueid: 'STEAM_1:0:12345',
+    connected: '01:23',
+    ping: '45',
+    loss: '0',
+    state: 'active',
+    rate: '30000',
+    adr: '1.2.3.4:27005',
+  });
+  assert.deepEqual(parsed.players[1], {
+    name: 'Short Format',
+    uniqueid: '[U:1:12345]',
+    connected: '1:02:03',
+    ping: '32',
+    loss: '1',
+    state: 'active',
+    rate: '',
+    adr: '5.6.7.8:27005',
+  });
+  assert.deepEqual(parsed.players[2], {
+    name: 'RateOnly',
+    uniqueid: 'STEAM_1:1:999',
+    connected: '00:45',
+    ping: '18',
+    loss: '0',
+    state: 'spawning',
+    rate: '60000',
+    adr: '',
+  });
+  assert.deepEqual(parsed.players[3], {
+    name: 'Coach',
+    uniqueid: 'BOT',
+    connected: '',
+    ping: '',
+    loss: '',
+    state: 'active',
+    rate: '',
+    adr: '',
+  });
+  assert.deepEqual(parsed.players[4], {
+    name: 'Nick',
+    uniqueid: 'BOT',
+    connected: '',
+    ping: '',
+    loss: '',
+    state: 'active',
+    rate: '',
+    adr: '',
+  });
+});

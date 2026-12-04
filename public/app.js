@@ -1,10 +1,13 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const STATUS_POLL_MS = 15000;
   const state = {
     user: null,
     csrf: '',
     view: 'dashboard',
     statusTimer: null,
+    statusNextAt: 0,
+    statusInFlight: false,
     logTimer: null,
     history: [],
     histIndex: 0,
@@ -161,6 +164,7 @@
     if (view !== 'dashboard') stopStatus();
     if (view !== 'logs') stopLogs();
     if (view === 'dashboard') {
+      startStatus();
       refreshStatus();
       loadLaunch();
     }
@@ -170,7 +174,42 @@
     if (view === 'audit') loadAudit();
   }
 
+  function setStatusCountdown(text) {
+    const el = $('statusCountdown');
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function renderStatusCountdown() {
+    if (!state.statusTimer || !state.statusNextAt) {
+      setStatusCountdown('');
+      return;
+    }
+    if (state.statusInFlight) {
+      setStatusCountdown('更新中');
+      return;
+    }
+    const remainingMs = state.statusNextAt - Date.now();
+    if (remainingMs <= 0) {
+      setStatusCountdown('即將更新');
+      return;
+    }
+    setStatusCountdown(`${Math.ceil(remainingMs / 1000)} 秒後更新`);
+  }
+
+  function tickStatus() {
+    if (!state.statusTimer) return;
+    if (state.view === 'dashboard' && !document.hidden && !state.statusInFlight && state.statusNextAt && Date.now() >= state.statusNextAt) {
+      refreshStatus();
+      return;
+    }
+    renderStatusCountdown();
+  }
+
   async function refreshStatus() {
+    if (state.statusInFlight) return;
+    state.statusInFlight = true;
+    if (state.statusTimer) state.statusNextAt = Date.now() + STATUS_POLL_MS;
+    renderStatusCountdown();
     try {
       const data = await api('/api/status');
       const pill = $('connPill');
@@ -208,19 +247,26 @@
       }
     } catch (err) {
       if (err.status !== 401) banner(err.message);
+    } finally {
+      state.statusInFlight = false;
+      if (state.statusTimer) state.statusNextAt = Date.now() + STATUS_POLL_MS;
+      renderStatusCountdown();
     }
   }
 
   function startStatus() {
     stopStatus();
-    state.statusTimer = setInterval(() => {
-      if (state.view === 'dashboard' && !document.hidden) refreshStatus();
-    }, 8000);
+    if (state.view !== 'dashboard') return;
+    state.statusNextAt = Date.now() + STATUS_POLL_MS;
+    state.statusTimer = setInterval(tickStatus, 500);
+    renderStatusCountdown();
   }
 
   function stopStatus() {
     clearInterval(state.statusTimer);
     state.statusTimer = null;
+    state.statusNextAt = 0;
+    setStatusCountdown('');
   }
 
   async function loadMaps() {
@@ -958,6 +1004,9 @@
   });
   window.addEventListener('hashchange', () => {
     if (state.user) route();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.statusTimer) tickStatus();
   });
   $('refreshStatus').addEventListener('click', () => {
     refreshStatus();

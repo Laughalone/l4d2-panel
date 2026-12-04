@@ -66,7 +66,10 @@
         <section data-view="dashboard">
           <div class="section-head">
             <h2>總覽</h2>
-            <button id="refreshStatus" class="ghost" type="button">重新整理</button>
+            <div class="row">
+              <span id="statusCountdown" class="muted small" aria-live="polite"></span>
+              <button id="refreshStatus" class="ghost" type="button">重新整理</button>
+            </div>
           </div>
           <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。若 srcds 已在執行，啟動會被拒絕。停止會送出 RCON quit。</p>
           <form id="launchForm" class="card">
