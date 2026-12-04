@@ -7,6 +7,7 @@ const { normalizeRelative, isInside, assertPluginFileName } = require('./safe-pa
 const { parseStatus } = require('./status-parse');
 const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
+const { armPanelExit } = require('./update/restart');
 const {
   readCookies,
   serializeCookie,
@@ -550,15 +551,14 @@ function createApp(ctx) {
       throw new PanelError('只有管理員可以更新面板。', 'FORBIDDEN', 403);
     }
     const result = await ctx.updates.beginApply({ user: req.user.username, ip });
+    const kickExit = armPanelExit(res, ctx.requestPanelRestart);
     res.json({
       ok: true,
       restarting: true,
       targetVersion: result.targetVersion,
       notes: result.notes,
     });
-    if (typeof ctx.requestPanelRestart === 'function') {
-      res.on('finish', () => ctx.requestPanelRestart());
-    }
+    kickExit();
   }));
 
   app.use('/api', publicApi);

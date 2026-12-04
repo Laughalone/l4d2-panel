@@ -107,6 +107,106 @@ function startPanelProcess({
   });
 }
 
+function schedulePanelExit(server, {
+  exit = () => process.exit(0),
+  delayMs = 800,
+  setTimeoutImpl = setTimeout,
+} = {}) {
+  let exited = false;
+  const finish = () => {
+    if (exited) return;
+    exited = true;
+    exit();
+  };
+  try {
+    if (server && typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    else if (server && typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+  } catch {
+    // Closing sockets is best-effort. The timer below still ends the process.
+  }
+  try {
+    if (server && typeof server.close === 'function') server.close(() => finish());
+  } catch {
+    // Ignore a server that is already closing.
+  }
+  const timer = setTimeoutImpl(finish, delayMs);
+  // Must stay referenced. An unref'd timer never runs when the only other
+  // handles are idle keep-alive sockets or a Task Scheduler job, so the
+  // panel would stay up and the updater would time out.
+  if (timer && typeof timer.ref === 'function') timer.ref();
+  return finish;
+}
+
+function armPanelExit(res, restart, { setTimeoutImpl = setTimeout, fallbackMs = 1500 } = {}) {
+  if (!res || typeof restart !== 'function') return () => {};
+  let started = false;
+  const go = () => {
+    if (started) return;
+    started = true;
+    restart();
+  };
+  if (typeof res.on === 'function') {
+    res.on('finish', go);
+    res.on('close', go);
+  }
+  const timer = setTimeoutImpl(go, fallbackMs);
+  if (timer && typeof timer.ref === 'function') timer.ref();
+  return () => {
+    if (res.writableFinished || res.writableEnded) go();
+  };
+}
+
+function quoteWindowsArg(value) {
+  if (typeof value !== 'string' || !value || /[\r\n\0"&|<>^%!]/.test(value)) {
+    throw updateError('更新程式路徑含有不允許的字元。', 'UPDATE_PATH', 500);
+  }
+  return `"${value}"`;
+}
+
+function updaterCommandLine(nodePath, scriptPath, manifestPath) {
+  return [quoteWindowsArg(nodePath), quoteWindowsArg(scriptPath), quoteWindowsArg(manifestPath)].join(' ');
+}
+
+function buildUpdaterSpawn({
+  platform = process.platform,
+  nodePath,
+  scriptPath,
+  manifestPath,
+  panelRoot,
+  powershellPath,
+}) {
+  if (platform === 'win32') {
+    const helper = path.join(panelRoot, 'scripts', 'spawn-breakaway.ps1');
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    const powershell = powershellPath || path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    return {
+      command: powershell,
+      args: [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        helper,
+        '-CommandLine',
+        updaterCommandLine(nodePath, scriptPath, manifestPath),
+        '-WorkingDirectory',
+        panelRoot,
+      ],
+      detached: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    };
+  }
+  return {
+    command: nodePath,
+    args: [scriptPath, manifestPath],
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  };
+}
+
 function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid < 1) return false;
   try {
@@ -162,6 +262,10 @@ module.exports = {
   detectWindowMode,
   buildRestartSpec,
   startPanelProcess,
+  schedulePanelExit,
+  armPanelExit,
+  buildUpdaterSpawn,
+  updaterCommandLine,
   pidAlive,
   killPidOnly,
   readRuntimeStamp,

@@ -19,7 +19,7 @@ const {
 } = require('./probe');
 const { extractZipSafe } = require('./zip-safe');
 const { lockfileChanged, readStagedVersion, backupStamp } = require('./tree');
-const { detectWindowMode, pidAlive } = require('./restart');
+const { detectWindowMode, pidAlive, buildUpdaterSpawn } = require('./restart');
 
 function createUpdateService({
   config,
@@ -369,38 +369,55 @@ function createUpdateService({
   function spawnUpdater(manifestPath) {
     const script = path.join(paths.panelRoot, 'scripts', 'apply-update.js');
     if (!fs.existsSync(script)) throw updateError('找不到更新程式 scripts/apply-update.js。', 'UPDATE_SPAWN', 500);
-    const logFile = path.join(updateDir, 'updater.log');
     fs.mkdirSync(updateDir, { recursive: true });
-    const fd = fs.openSync(logFile, 'a');
+    const spec = buildUpdaterSpawn({
+      nodePath: process.execPath,
+      scriptPath: script,
+      manifestPath,
+      panelRoot: paths.panelRoot,
+    });
     return new Promise((resolve, reject) => {
       let child;
-      const closeFd = () => {
-        try { fs.closeSync(fd); } catch { /* already closed */ }
-      };
       try {
-        child = spawnImpl(process.execPath, [script, manifestPath], {
+        child = spawnImpl(spec.command, spec.args, {
           cwd: paths.panelRoot,
-          detached: true,
-          stdio: ['ignore', fd, fd],
+          detached: spec.detached,
+          stdio: spec.stdio,
           shell: false,
-          windowsHide: true,
+          windowsHide: spec.windowsHide,
         });
       } catch (err) {
-        closeFd();
         reject(err);
         return;
       }
       let settled = false;
-      child.once('error', (err) => {
+      const fail = (err) => {
         if (settled) return;
         settled = true;
-        closeFd();
         reject(err);
-      });
+      };
+      if (!spec.detached) {
+        const out = [];
+        const errOut = [];
+        if (child.stdout) child.stdout.on('data', (chunk) => out.push(chunk));
+        if (child.stderr) child.stderr.on('data', (chunk) => errOut.push(chunk));
+        child.once('error', fail);
+        child.once('close', (code) => {
+          if (settled) return;
+          settled = true;
+          if (code !== 0) {
+            fail(updateError(Buffer.concat(errOut).toString('utf8').trim() || '無法在工作排程之外啟動更新程式。', 'UPDATE_SPAWN', 500));
+            return;
+          }
+          const pid = Number(Buffer.concat(out).toString('utf8').trim());
+          resolve(Number.isInteger(pid) ? pid : 0);
+        });
+        return;
+      }
+      child.once('error', fail);
       child.once('spawn', () => {
         if (settled) return;
         settled = true;
-        closeFd();
         if (typeof child.unref === 'function') child.unref();
         resolve(child.pid || 0);
       });

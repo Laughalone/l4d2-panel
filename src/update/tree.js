@@ -156,10 +156,40 @@ async function readStagedVersion(stagingDir) {
   return parsed.raw;
 }
 
+function dependencySignature(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const clone = JSON.parse(JSON.stringify(data));
+  delete clone.version;
+  if (clone.packages && typeof clone.packages === 'object' && clone.packages['']) {
+    delete clone.packages[''].version;
+  }
+  return JSON.stringify(clone);
+}
+
+async function readText(file) {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 async function lockfileChanged(installRoot, stagingRoot) {
-  const current = await hashFile(path.join(installRoot, 'package-lock.json'));
-  const next = await hashFile(path.join(stagingRoot, 'package-lock.json'));
-  return current !== next;
+  const current = await readText(path.join(installRoot, 'package-lock.json'));
+  const next = await readText(path.join(stagingRoot, 'package-lock.json'));
+  if (current == null && next == null) return false;
+  if (current == null || next == null) return true;
+  const left = dependencySignature(current);
+  const right = dependencySignature(next);
+  if (left == null || right == null) return current !== next;
+  return left !== right;
 }
 
 function backupStamp(date = new Date()) {

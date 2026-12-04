@@ -2,25 +2,33 @@
 
 const { loadConfig } = require('./config');
 const { buildContext, listen } = require('./server');
-const { detectWindowMode, writeRuntimeStamp } = require('./update/restart');
+const fs = require('fs');
+const path = require('path');
+const { detectWindowMode, writeRuntimeStamp, schedulePanelExit } = require('./update/restart');
 
 async function main() {
   const config = loadConfig();
   const ctx = await buildContext(config);
   const windowMode = detectWindowMode();
-  await writeRuntimeStamp(require('path').join(ctx.paths.dataDir, 'panel-runtime.json'), {
+  const runtimeFile = path.join(ctx.paths.dataDir, 'panel-runtime.json');
+  await writeRuntimeStamp(runtimeFile, {
     version: ctx.version,
     windowMode,
   });
   let server;
   ctx.requestPanelRestart = () => {
-    const done = () => process.exit(0);
-    if (server) {
-      server.close(done);
-      setTimeout(done, 2000).unref();
-    } else {
-      done();
+    try {
+      fs.writeFileSync(runtimeFile, `${JSON.stringify({
+        pid: process.pid,
+        version: ctx.version,
+        windowMode,
+        exiting: true,
+        at: new Date().toISOString(),
+      })}\n`);
+    } catch {
+      // The updater can still see the process id from the manifest.
     }
+    schedulePanelExit(server);
   };
   const listened = await listen(ctx);
   server = listened.server;
@@ -46,10 +54,7 @@ async function main() {
     console.error(`自動啟動失敗：${err.message || err}`);
   });
   if (ctx.updates) ctx.updates.start();
-  const shutdown = () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
-  };
+  const shutdown = () => schedulePanelExit(server);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

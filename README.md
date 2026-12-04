@@ -244,7 +244,7 @@ git push origin v1.1.0
 3. 由一個獨立的更新程式等待目前這個面板行程結束。srcds 是另一個主控台，不會被關掉。
 4. 把目前安裝備份到 `data\update\backups`（不含 `node_modules`、`data`、`config.json`、`.env`、憑證），只保留最近幾份。
 5. 蓋上新檔，但不會改 `config.json`、`.env`、`data\`（含憑證與帳號）或 `node_modules`。
-6. 只有 `package-lock.json` 的內容變了，才執行 `npm ci --omit=dev`（透過 Node 旁邊的 `npm-cli.js`，不用 shell）。
+6. 只有依賴真的變了才執行 `npm ci --omit=dev`（透過 Node 旁邊的 `npm-cli.js`，不用 shell）。只改 `package.json` / lock 檔自己的版本號不會重裝。
 7. 用跟現在一樣的隱藏或顯示方式重新啟動面板。工作排程器若是直接跑 `node src\index.js`，有主控台就視為顯示；`start-panel-hidden.vbs` 會設 `PANEL_WINDOW=hidden`。重新註冊工作會改跑 `scripts\run-visible.js`，明確標成顯示視窗。
 8. 向 `https://127.0.0.1:<port>/api/health` 確認版本。沒有在時限內起來，就只結束新的面板行程（不用 `taskkill /T`），回復備份與原本的 `node_modules`，再把舊版拉起來。
 
@@ -314,11 +314,33 @@ curl.exe -k https://127.0.0.1:8443/api/health
 
 應看到 `"version":"1.0.0"`。登入頁也會顯示這個版本。
 
-## 從 1.0.0 到 1.0.1
+## 從 1.0.0 手動換成 1.0.2
 
-1.0.0 的「檢查更新」仍會打 `api.github.com`。若這台電腦的 IP 已經用完每小時 60 次，按鈕會一直 403，直到限制重置。1.0.0 **可以**安裝 1.0.1，但前提是那一次檢查成功：重置之後只按一次「檢查更新」，看到 1.0.1 再按「立即更新」。不要在限制還沒過的時候連按。
+1.0.0 的更新程式會等面板自己結束。1.0.0 那個結束動作不可靠（工作排程的連線還在時，行程不會退出），所以 1.0.0 裝不上後面的版本。請手動蓋上 1.0.2，不要按 1.0.0 的「立即更新」。
 
-若不想等，用跟上面相同的方式手動蓋上 1.0.1（下載 `v1.0.1` 的 zip 與 `SHA256SUMS`，核對後 `robocopy`，不要覆蓋 `config.json`、`.env`、`data`）。先停掉命令列含 `src\index.js` 的 node，蓋完再 `Start-ScheduledTask -TaskName 'L4D2Panel'`。`curl.exe -k https://127.0.0.1:8443/api/health` 應看到 `"version":"1.0.1"`。從這一版起，檢查更新不再消耗那 60 次 API 額度。
+依賴沒有變，**不必** `npm ci`。`node_modules` 留著即可。
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+  Where-Object { $_.CommandLine -match 'src\\index\.js' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+$zip = "$env:TEMP\l4d2-panel-102.zip"
+$sums = "$env:TEMP\SHA256SUMS-102"
+Invoke-WebRequest https://github.com/Laughalone/l4d2-panel/releases/download/v1.0.2/l4d2-panel.zip -OutFile $zip
+Invoke-WebRequest https://github.com/Laughalone/l4d2-panel/releases/download/v1.0.2/SHA256SUMS -OutFile $sums
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+$line = Get-Content $sums | Where-Object { $_ -match 'l4d2-panel\.zip' } | Select-Object -First 1
+if ($hash -ne ($line -split '\s+')[0].ToLower()) { throw "SHA-256 mismatch" }
+$stage = "$env:TEMP\l4d2-panel-102"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+Expand-Archive $zip -DestinationPath $stage -Force
+robocopy $stage D:\l4d2-panel /E /XD node_modules data certs .git /XF config.json .env
+powershell -ExecutionPolicy Bypass -File D:\l4d2-panel\scripts\register-logon-task.ps1
+Start-ScheduledTask -TaskName 'L4D2Panel'
+curl.exe -k https://127.0.0.1:8443/api/health
+```
+
+`robocopy` 的 0 到 7 都算成功。應看到 `"version":"1.0.2"`。註冊腳本若還是改不了現有工作，它會說明原因並正常結束；舊的動作 `node src\index.js` 一樣會跑這個資料夾裡的新檔，可以照樣 `Start-ScheduledTask`。srcds 不要關。
 
 ## 測試
 

@@ -17,7 +17,15 @@ const { extractZipSafe } = require('../src/update/zip-safe');
 const { lockfileChanged, pruneBackups, shouldSkipRel } = require('../src/update/tree');
 const { runPreparedUpdate } = require('../src/update/engine');
 const { assertPublicDownloadUrl } = require('../src/update/download');
-const { buildRestartSpec, detectWindowMode, killPidOnly } = require('../src/update/restart');
+const {
+  buildRestartSpec,
+  detectWindowMode,
+  killPidOnly,
+  schedulePanelExit,
+  armPanelExit,
+  buildUpdaterSpawn,
+  updaterCommandLine,
+} = require('../src/update/restart');
 const { selectReleaseAssets } = require('../src/update/release');
 const {
   parseLatestLocation,
@@ -787,4 +795,168 @@ test('release notes use ETag and a token only on the API request', async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('lockfile comparison ignores the package version and notices dependency changes', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-lock-'));
+  const install = path.join(root, 'install');
+  const staging = path.join(root, 'staging');
+  const base = {
+    name: 'l4d2-panel',
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'l4d2-panel', dependencies: { express: '^4.22.3' } },
+      'node_modules/express': { version: '4.22.3', resolved: 'https://example.test/express.tgz', integrity: 'sha512-same' },
+    },
+  };
+  await fs.mkdir(install, { recursive: true });
+  await fs.mkdir(staging, { recursive: true });
+  await fs.writeFile(path.join(install, 'package-lock.json'), JSON.stringify({ ...base, version: '1.0.0', packages: { ...base.packages, '': { ...base.packages[''], version: '1.0.0' } } }));
+  await fs.writeFile(path.join(staging, 'package-lock.json'), JSON.stringify({ ...base, version: '1.0.1', packages: { ...base.packages, '': { ...base.packages[''], version: '1.0.1' } } }));
+  assert.equal(await lockfileChanged(install, staging), false);
+  const changed = JSON.parse(await fs.readFile(path.join(staging, 'package-lock.json'), 'utf8'));
+  changed.packages['node_modules/express'].integrity = 'sha512-different';
+  await fs.writeFile(path.join(staging, 'package-lock.json'), JSON.stringify(changed));
+  assert.equal(await lockfileChanged(install, staging), true);
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('panel exit drops connections and force-exits without an unref timer', () => {
+  const calls = [];
+  let timerFn;
+  const server = {
+    closeAllConnections() { calls.push('all'); },
+    close(cb) { calls.push('close'); this.cb = cb; },
+  };
+  let exited = 0;
+  schedulePanelExit(server, {
+    exit: () => { exited += 1; },
+    delayMs: 800,
+    setTimeoutImpl: (fn) => {
+      timerFn = fn;
+      return { ref() { calls.push('ref'); }, unref() { calls.push('unref'); } };
+    },
+  });
+  assert.deepEqual(calls, ['all', 'close', 'ref']);
+  assert.equal(exited, 0);
+  timerFn();
+  timerFn();
+  assert.equal(exited, 1);
+  server.cb();
+  assert.equal(exited, 1);
+});
+
+test('restart is armed before the response finishes and still runs if finish was missed', () => {
+  const res = new EventEmitter();
+  res.writableFinished = false;
+  let timers = 0;
+  let ran = 0;
+  const kick = armPanelExit(res, () => { ran += 1; }, {
+    fallbackMs: 1500,
+    setTimeoutImpl: (fn) => {
+      timers += 1;
+      res.emitLater = fn;
+      return { ref() {} };
+    },
+  });
+  assert.equal(timers, 1);
+  kick();
+  assert.equal(ran, 0);
+  res.writableFinished = true;
+  kick();
+  assert.equal(ran, 1);
+  res.emit('finish');
+  res.emitLater();
+  assert.equal(ran, 1);
+});
+
+test('updater ends only the old panel pid when that process will not exit', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-wait-'));
+  const panel = path.join(root, 'panel');
+  const staging = path.join(root, 'staging');
+  const backup = path.join(panel, 'data', 'update', 'backups', '20260101T000000Z-1.0.0');
+  await fs.mkdir(path.join(panel, 'src'), { recursive: true });
+  await fs.writeFile(path.join(panel, 'package.json'), '{"version":"1.0.0"}\n');
+  await fs.writeFile(path.join(panel, 'src', 'index.js'), 'old\n');
+  await fs.mkdir(path.join(staging, 'src'), { recursive: true });
+  await fs.writeFile(path.join(staging, 'package.json'), '{"version":"1.0.2"}\n');
+  await fs.writeFile(path.join(staging, 'src', 'index.js'), 'new\n');
+  const killed = [];
+  const dead = new Set();
+  const stamps = {};
+  const result = await runPreparedUpdate({
+    panelRoot: panel,
+    stagingDir: staging,
+    backupDir: backup,
+    previousPid: 5648,
+    currentVersion: '1.0.0',
+    targetVersion: '1.0.2',
+    npmCi: false,
+    windowMode: 'visible',
+    nodePath: process.execPath,
+    port: 9,
+    healthTimeoutMs: 50,
+    stabilityMs: 0,
+    pollMs: 1,
+    waitTimeoutMs: 1000,
+    forceKillAfterMs: 0,
+    keepBackups: 2,
+    sleep: async () => {},
+    pidAlive: (pid) => !dead.has(pid) && (pid === 5648 || pid === 50),
+    killPid: (pid) => {
+      killed.push(pid);
+      dead.add(pid);
+    },
+    readStamp: async () => (stamps.pid ? { ...stamps } : null),
+    startPanel: async (version) => {
+      stamps.pid = 50;
+      stamps.version = version;
+    },
+    healthCheck: async (version) => version === '1.0.2',
+    logger: () => {},
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.rolledBack, false);
+  assert.deepEqual(killed, [5648]);
+  assert.equal(await fs.readFile(path.join(panel, 'src', 'index.js'), 'utf8'), 'new\n');
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('Windows updater spawn breaks out of the scheduled task with an argument array', () => {
+  const spec = buildUpdaterSpawn({
+    platform: 'win32',
+    nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+    scriptPath: 'D:\\l4d2-panel\\scripts\\apply-update.js',
+    manifestPath: 'D:\\l4d2-panel\\data\\update\\pending.json',
+    panelRoot: 'D:\\l4d2-panel',
+    powershellPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  });
+  assert.equal(spec.detached, false);
+  assert.equal(spec.args.includes('-File'), true);
+  assert.equal(spec.args.includes('-Command'), false);
+  assert.match(updaterCommandLine(
+    'C:\\Program Files\\nodejs\\node.exe',
+    'D:\\l4d2-panel\\scripts\\apply-update.js',
+    'D:\\l4d2-panel\\data\\update\\pending.json',
+  ), /"C:\\Program Files\\nodejs\\node.exe"/);
+  assert.throws(() => updaterCommandLine('C:\\evil&calc\\node.exe', 'D:\\l4d2-panel\\scripts\\apply-update.js', 'D:\\pending.json'));
+  const linux = buildUpdaterSpawn({
+    platform: 'linux',
+    nodePath: '/usr/bin/node',
+    scriptPath: '/opt/panel/scripts/apply-update.js',
+    manifestPath: '/opt/panel/data/update/pending.json',
+    panelRoot: '/opt/panel',
+  });
+  assert.equal(linux.detached, true);
+  assert.deepEqual(linux.args, ['/opt/panel/scripts/apply-update.js', '/opt/panel/data/update/pending.json']);
+  assert.equal(linux.stdio, 'ignore');
+});
+
+test('logon task update does not recreate a running task with Register -Force', async () => {
+  const text = await fs.readFile(path.join(__dirname, '..', 'scripts', 'register-logon-task.ps1'), 'utf8');
+  assert.match(text, /Set-ScheduledTask -TaskName 'L4D2Panel' -Action \$action/);
+  assert.equal(/Register-ScheduledTask[^\n]*-Force/.test(text), false);
+  const helper = await fs.readFile(path.join(__dirname, '..', 'scripts', 'spawn-breakaway.ps1'), 'utf8');
+  assert.match(helper, /Win32_Process/);
+  assert.equal(helper.includes('Invoke-Expression'), false);
 });

@@ -170,8 +170,24 @@ async function runPreparedUpdate(options) {
 
   try {
     phase = 'wait';
+    const waitStarted = Date.now();
+    const forceAfter = options.forceKillAfterMs == null ? 8000 : options.forceKillAfterMs;
+    let forced = false;
     const gone = await waitUntil(
-      async () => (alive(previousPid) ? null : true),
+      async () => {
+        if (!alive(previousPid)) return true;
+        if (!forced && Date.now() - waitStarted >= forceAfter) {
+          forced = true;
+          logger(`舊面板 ${previousPid} 還沒結束，只結束這個 PID。`);
+          try {
+            kill(previousPid);
+          } catch (err) {
+            logger(`無法結束舊面板：${err.message}`);
+          }
+          if (!alive(previousPid)) return true;
+        }
+        return null;
+      },
       options.waitTimeoutMs || 60000,
       pollMs,
       sleepFn,
@@ -338,8 +354,32 @@ function readManifest(file) {
   };
 }
 
+function attachUpdaterLog(panelRoot) {
+  try {
+    const file = path.join(panelRoot, 'data', 'update', 'updater.log');
+    require('fs').mkdirSync(path.dirname(file), { recursive: true });
+    const stream = require('fs').createWriteStream(file, { flags: 'a' });
+    const write = (args) => {
+      stream.write(`${args.map((item) => (typeof item === 'string' ? item : String(item))).join(' ')}\n`);
+    };
+    const log = console.log;
+    const error = console.error;
+    console.log = (...args) => {
+      write(args);
+      log.apply(console, args);
+    };
+    console.error = (...args) => {
+      write(args);
+      error.apply(console, args);
+    };
+  } catch {
+    // Console output still works when the log file cannot be opened.
+  }
+}
+
 async function runFromManifest(file, hooks = {}) {
   const manifest = readManifest(file);
+  attachUpdaterLog(manifest.panelRoot);
   const runningFile = path.join(manifest.panelRoot, 'data', 'update', 'running.json');
   await atomicWrite(runningFile, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`);
   const audit = createAudit(manifest.auditFile);
