@@ -179,7 +179,7 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - **開機自動啟動**：預設開啟。用系統開機時間（不需要系統管理員）判斷是不是同一次開機。總覽可關閉，或把延遲改成 0 到 180 秒。上次結果會顯示在啟動卡片上。
 - **插件**：列出 `.sp` 與 `.smx`（含 `plugins\disabled`）、修改時間，以及 `.smx` 是否比 `.sp` 舊。Git 狀態與 `git pull --ff-only`。用 `spcomp.exe` 編譯到面板自己的 `data\staging`（不在 `plugins` 裡），再部署進 `plugins`。被覆蓋的檔案會先做時間戳備份，可一鍵還原。部署後可選擇用 RCON 重新載入。啟用/停用是在 `plugins` 與 `plugins\disabled` 之間移動，移動前會備份。
 - **檔案**：只允許 `cfg\`、`addons\sourcemod\configs\`，以及（可關）`scripting\` 的文字檔。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案。**推送是獨立按鈕**，不會在儲存時一起執行。路徑不能跑出允許的根目錄，符號連結一律拒絕。
-- **日誌**：SourceMod 日誌、`logs\`（若存在）與 `console.log`（若存在）的尾端，可自動更新。
+- **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
 - **稽核**：每個寫入動作記錄誰、何時、做了什麼。檔案內容與 RCON 密碼不會寫進稽核。
 
 編譯輸出在 `data\staging`。備份清單在 `data\backups\manifest.json`，檔案在 `data\backups\files\`。稽核在 `data\audit.jsonl`。

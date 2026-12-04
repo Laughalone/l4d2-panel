@@ -53,6 +53,13 @@ async function main() {
   ctx.autoStart.runOnce().catch((err) => {
     console.error(`自動啟動失敗：${err.message || err}`);
   });
+  if (ctx.logs) {
+    try {
+      ctx.logs.startRetention();
+    } catch (err) {
+      console.error(`自動清除日誌啟動失敗：${err.message || err}`);
+    }
+  }
   if (ctx.updates) ctx.updates.start();
   const shutdown = () => schedulePanelExit(server);
   process.on('SIGINT', shutdown);

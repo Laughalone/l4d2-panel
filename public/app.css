@@ -107,7 +107,7 @@ input, select, textarea {
   min-height: 42px;
 }
 textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-height: 1.45; font-size: 14px; }
-.cards, .split, .file-layout, .launch-grid { display: grid; gap: 12px; margin: 12px 0; }
+.cards, .split, .file-layout, .log-layout, .launch-grid { display: grid; gap: 12px; margin: 12px 0; }
 .launch-grid { margin-top: 0; }
 .stat span { color: var(--faint); font-size: 0.85rem; }
 .stat strong { display: block; margin-top: 6px; font-size: 1.15rem; word-break: break-word; }
@@ -155,6 +155,12 @@ th { color: var(--faint); font-weight: 600; }
   border-radius: 10px;
   padding: 8px 10px;
 }
+.log-list { max-height: 460px; overflow: auto; margin-top: 10px; }
+.log-item { flex-direction: column; align-items: flex-start; gap: 4px; }
+.log-item:hover { border-color: var(--accent); }
+.log-item.active { border-color: var(--accent); background: var(--bg-3); }
+.log-item-name { font-family: var(--mono); font-size: 0.88rem; word-break: break-all; }
+.log-item-meta { display: flex; justify-content: space-between; gap: 8px; width: 100%; color: var(--faint); font-size: 0.8rem; }
 .badge { display: inline-block; border-radius: 999px; padding: 2px 8px; margin: 0 4px 4px 0; font-size: 0.75rem; background: var(--bg-3); }
 .badge.warn { background: rgba(230, 177, 90, 0.2); color: var(--warn); }
 .badge.bad { background: rgba(239, 116, 100, 0.18); color: #ffb2a8; }
@@ -191,4 +197,5 @@ dialog form { display: grid; gap: 10px; }
   .launch-grid .wide { grid-column: 1 / -1; }
   .split, .file-layout { grid-template-columns: 1fr 1fr; }
   .file-layout { grid-template-columns: 280px 1fr; align-items: start; }
+  .log-layout { grid-template-columns: 340px 1fr; align-items: start; }
 }

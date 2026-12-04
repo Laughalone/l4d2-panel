@@ -9,6 +9,10 @@
     statusNextAt: 0,
     statusInFlight: false,
     logTimer: null,
+    logGroup: 'server',
+    logGroupTouched: false,
+    logGroups: { server: [], sourcemod: [] },
+    logSelected: null,
     history: [],
     histIndex: 0,
     plugins: [],
@@ -43,6 +47,7 @@
     'update.check': '檢查更新',
     'update.apply': '更新面板',
     'update.rollback': '回復面板更新',
+    'logs.purge': '自動清除日誌',
   };
 
   function toast(message, kind) {
@@ -148,6 +153,20 @@
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return String(value);
     return date.toLocaleString('zh-TW', { hour12: false });
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return '—';
+    if (n < 1024) return `${n} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let value = n / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit += 1;
+    }
+    return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
   }
 
   function route() {
@@ -674,33 +693,132 @@
     }
   }
 
+  function renderLogTabs() {
+    const labels = {
+      server: `伺服器 (${state.logGroups.server.length})`,
+      sourcemod: `SourceMod (${state.logGroups.sourcemod.length})`,
+    };
+    document.querySelectorAll('#logTabs [data-log-group]').forEach((button) => {
+      const group = button.dataset.logGroup;
+      const active = group === state.logGroup;
+      button.textContent = labels[group] || group;
+      button.className = active ? 'primary' : 'ghost';
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  function renderLogList() {
+    const list = $('logList');
+    list.replaceChildren();
+    const files = state.logGroups[state.logGroup] || [];
+    $('logsEmpty').hidden = files.length > 0;
+    for (const file of files) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      const active = state.logSelected
+        && state.logSelected.root === file.root
+        && state.logSelected.name === file.name;
+      button.className = active ? 'file-btn log-item active' : 'file-btn log-item';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'log-item-name';
+      nameEl.textContent = file.name;
+      const metaEl = document.createElement('span');
+      metaEl.className = 'log-item-meta';
+      const timeEl = document.createElement('span');
+      timeEl.textContent = formatTime(file.mtime);
+      const sizeEl = document.createElement('span');
+      sizeEl.textContent = formatBytes(file.size);
+      metaEl.append(timeEl, sizeEl);
+      button.append(nameEl, metaEl);
+      button.addEventListener('click', () => selectLog(file));
+      list.appendChild(button);
+    }
+  }
+
+  function clearLogViewer() {
+    state.logSelected = null;
+    $('logTitle').textContent = '尚未選擇日誌';
+    $('logMeta').textContent = '';
+    $('logOut').textContent = '';
+  }
+
+  async function selectLog(file) {
+    state.logSelected = { root: file.root, name: file.name, size: file.size, mtime: file.mtime };
+    $('logTitle').textContent = file.name;
+    $('logMeta').textContent = `${formatTime(file.mtime)} · ${formatBytes(file.size)}`;
+    renderLogList();
+    await tailLog();
+  }
+
+  async function switchLogGroup(group) {
+    state.logGroup = group;
+    state.logGroupTouched = true;
+    renderLogTabs();
+    const files = state.logGroups[group] || [];
+    const kept = state.logSelected
+      && files.find((item) => item.root === state.logSelected.root && item.name === state.logSelected.name);
+    if (kept) {
+      await selectLog(kept);
+    } else if (files.length > 0) {
+      await selectLog(files[0]);
+    } else {
+      clearLogViewer();
+      renderLogList();
+    }
+  }
+
   async function loadLogList() {
     try {
       const data = await api('/api/logs');
-      const select = $('logSelect');
-      const current = select.value;
-      select.replaceChildren();
-      $('logsEmpty').hidden = data.files.length > 0;
-      for (const file of data.files) {
-        const option = document.createElement('option');
-        option.value = `${file.root}|${file.name}`;
-        option.textContent = `${file.root} / ${file.name}`;
-        select.appendChild(option);
+      const fallbackFiles = Array.isArray(data.files) ? data.files : [];
+      const sortNewest = (items) => [...items].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      const groups = data.groups
+        ? {
+          server: sortNewest(data.groups.server || []),
+          sourcemod: sortNewest(data.groups.sourcemod || []),
+        }
+        : {
+          server: sortNewest(fallbackFiles.filter((file) => file.root === 'server' || file.root === 'console')),
+          sourcemod: sortNewest(fallbackFiles.filter((file) => file.root === 'sourcemod')),
+        };
+      state.logGroups = groups;
+      const retention = data.retentionDays;
+      if (retention === 0) {
+        $('logRetentionNote').textContent = '未啟用自動清除日誌。';
+      } else if (Number.isInteger(retention) && retention > 0) {
+        $('logRetentionNote').textContent = `自動清除 ${retention} 天前的日誌（僅限伺服器與 SourceMod 日誌目錄的 .log / .txt）。`;
+      } else {
+        $('logRetentionNote').textContent = '';
       }
-      if (current) select.value = current;
-      if (select.value) await tailLog();
-      else $('logOut').textContent = '';
+      if (!state.logGroupTouched && groups.server.length === 0 && groups.sourcemod.length > 0) {
+        state.logGroup = 'sourcemod';
+      }
+      renderLogTabs();
+      const activeFiles = state.logGroups[state.logGroup] || [];
+      const kept = state.logSelected
+        && activeFiles.find((item) => item.root === state.logSelected.root && item.name === state.logSelected.name);
+      if (kept) {
+        await selectLog(kept);
+      } else if (activeFiles.length > 0) {
+        await selectLog(activeFiles[0]);
+      } else {
+        clearLogViewer();
+        renderLogList();
+      }
     } catch (err) {
       if (err.status !== 401) banner(err.message);
     }
   }
 
   async function tailLog() {
-    const value = $('logSelect').value;
-    if (!value) return;
-    const [root, name] = value.split('|');
+    const selected = state.logSelected;
+    if (!selected) return;
+    const { root, name } = selected;
     try {
       const data = await api(`/api/logs/tail?root=${encodeURIComponent(root)}&name=${encodeURIComponent(name)}&lines=200`);
+      if (!state.logSelected || state.logSelected.root !== root || state.logSelected.name !== name) return;
+      $('logTitle').textContent = data.name || name;
+      $('logMeta').textContent = `${formatTime(data.mtime)} · ${formatBytes(data.size)}`;
       const el = $('logOut');
       const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
       el.textContent = data.text || '';
@@ -1127,7 +1245,9 @@
     }
   });
   $('logRefresh').addEventListener('click', loadLogList);
-  $('logSelect').addEventListener('change', tailLog);
+  document.querySelectorAll('#logTabs [data-log-group]').forEach((button) => {
+    button.addEventListener('click', () => switchLogGroup(button.dataset.logGroup));
+  });
   $('logFollow').addEventListener('change', followLogs);
   $('auditRefresh').addEventListener('click', loadAudit);
   $('updateCheckBtn').addEventListener('click', async () => {

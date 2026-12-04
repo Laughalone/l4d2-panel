@@ -511,7 +511,13 @@ function createApp(ctx) {
   }));
 
   api.get('/logs', wrap(async (_req, res) => {
-    res.json({ ok: true, files: await ctx.logs.list() });
+    const listed = await ctx.logs.listGrouped();
+    res.json({
+      ok: true,
+      files: listed.files,
+      groups: listed.groups,
+      retentionDays: ctx.logs.retentionDays,
+    });
   }));
   api.get('/logs/tail', wrap(async (req, res) => {
     res.json({ ok: true, ...(await ctx.logs.tail(req.query.root, req.query.name, req.query.lines)) });

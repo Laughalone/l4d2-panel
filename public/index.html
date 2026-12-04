@@ -71,6 +71,26 @@
               <button id="refreshStatus" class="ghost" type="button">重新整理</button>
             </div>
           </div>
+          <div class="cards">
+            <article class="card stat"><span>主機名稱</span><strong id="hostname">—</strong></article>
+            <article class="card stat"><span>地圖</span><strong id="mapName">—</strong></article>
+            <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
+            <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
+          </div>
+          <div class="card">
+            <h3>玩家</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th></tr></thead>
+                <tbody id="playerRows"></tbody>
+              </table>
+            </div>
+            <p id="playersEmpty" class="muted">尚無玩家資料。</p>
+            <details>
+              <summary>原始 status</summary>
+              <pre id="statusRaw" class="terminal"></pre>
+            </details>
+          </div>
           <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。若 srcds 已在執行，啟動會被拒絕。停止會送出 RCON quit。</p>
           <form id="launchForm" class="card">
             <div class="section-head">
@@ -137,26 +157,6 @@
             <p id="autoStartResult" class="muted small">上次自動啟動：讀取中。</p>
             <button id="autoStartSave" class="ghost" type="button">儲存自動啟動</button>
           </form>
-          <div class="cards">
-            <article class="card stat"><span>主機名稱</span><strong id="hostname">—</strong></article>
-            <article class="card stat"><span>地圖</span><strong id="mapName">—</strong></article>
-            <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
-            <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
-          </div>
-          <div class="card">
-            <h3>玩家</h3>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th></tr></thead>
-                <tbody id="playerRows"></tbody>
-              </table>
-            </div>
-            <p id="playersEmpty" class="muted">尚無玩家資料。</p>
-            <details>
-              <summary>原始 status</summary>
-              <pre id="statusRaw" class="terminal"></pre>
-            </details>
-          </div>
           <div class="split">
             <form id="mapForm" class="card">
               <h3>更換地圖</h3>
@@ -273,12 +273,25 @@
             <h2>日誌</h2>
             <button id="logRefresh" class="ghost" type="button">重新整理</button>
           </div>
-          <div class="row">
-            <select id="logSelect"></select>
-            <label class="check"><input id="logFollow" type="checkbox">自動更新</label>
+          <p id="logRetentionNote" class="muted small"></p>
+          <div class="log-layout">
+            <div class="card log-list-card">
+              <div id="logTabs" class="row wrap" role="tablist" aria-label="日誌分類">
+                <button type="button" role="tab" data-log-group="server" class="primary" aria-selected="true">伺服器</button>
+                <button type="button" role="tab" data-log-group="sourcemod" class="ghost" aria-selected="false">SourceMod</button>
+              </div>
+              <p id="logsEmpty" class="muted" hidden>此分類尚無日誌檔。</p>
+              <div id="logList" class="stack log-list"></div>
+            </div>
+            <div class="card log-viewer-card">
+              <div class="section-head">
+                <h3 id="logTitle">尚未選擇日誌</h3>
+                <label class="check"><input id="logFollow" type="checkbox">自動更新</label>
+              </div>
+              <p id="logMeta" class="muted small"></p>
+              <pre id="logOut" class="terminal tall"></pre>
+            </div>
           </div>
-          <p id="logsEmpty" class="muted" hidden>尚無日誌檔。</p>
-          <pre id="logOut" class="terminal tall"></pre>
         </section>
 
         <section data-view="audit" hidden>

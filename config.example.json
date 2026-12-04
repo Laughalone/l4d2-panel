@@ -47,6 +47,9 @@
     "maxEditBytes": 1500000,
     "rconQueue": 8
   },
+  "logs": {
+    "retentionDays": 180
+  },
   "update": {
     "enabled": true,
     "repo": "Laughalone/l4d2-panel",

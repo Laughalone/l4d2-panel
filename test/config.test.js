@@ -34,3 +34,30 @@ test('rejects an unknown editor root', async () => {
   assert.throws(() => loadConfig({ panelRoot: dir, skipEnv: true, configPath }), /editorRoots/);
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+test('defaults logs.retentionDays to 180 and rejects invalid values', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-cfg-logs-'));
+  try {
+    const defaultConfig = loadConfig({ panelRoot: dir, skipEnv: true, quiet: true });
+    assert.equal(defaultConfig.logs.retentionDays, 180);
+
+    const zeroPath = path.join(dir, 'zero.json');
+    await fs.writeFile(zeroPath, JSON.stringify({ logs: { retentionDays: 0 } }));
+    const zeroConfig = loadConfig({ panelRoot: dir, skipEnv: true, configPath: zeroPath });
+    assert.equal(zeroConfig.logs.retentionDays, 0);
+
+    const negPath = path.join(dir, 'neg.json');
+    await fs.writeFile(negPath, JSON.stringify({ logs: { retentionDays: -1 } }));
+    assert.throws(() => loadConfig({ panelRoot: dir, skipEnv: true, configPath: negPath }), /retentionDays/);
+
+    const highPath = path.join(dir, 'high.json');
+    await fs.writeFile(highPath, JSON.stringify({ logs: { retentionDays: 3651 } }));
+    assert.throws(() => loadConfig({ panelRoot: dir, skipEnv: true, configPath: highPath }), /retentionDays/);
+
+    const floatPath = path.join(dir, 'float.json');
+    await fs.writeFile(floatPath, JSON.stringify({ logs: { retentionDays: 30.5 } }));
+    assert.throws(() => loadConfig({ panelRoot: dir, skipEnv: true, configPath: floatPath }), /retentionDays/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

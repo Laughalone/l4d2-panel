@@ -60,7 +60,14 @@ async function buildContext(config, extras = {}) {
   compiler.assertStagingSafe();
   const plugins = createPlugins({ paths });
   const files = createFileService({ paths, config });
-  const logs = createLogs({ paths });
+  const logs = createLogs({
+    paths,
+    retentionDays: config.logs.retentionDays,
+    audit,
+    dataDir: paths.dataDir,
+    panelRoot: paths.panelRoot,
+    quiet: config.quiet,
+  });
   const rcon = extras.rcon || createRconService({ config, paths, rconExecImpl: extras.rconExecImpl });
   const launch = extras.launch || createServerLaunch({
     paths,
@@ -108,7 +115,7 @@ async function buildContext(config, extras = {}) {
     publicDir,
     updates,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, launch, autoStart, updates, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, version };
 }
 
 async function listen(ctx) {
