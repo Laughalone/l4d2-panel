@@ -21,6 +21,8 @@
     dir: '',
     update: null,
     updateTimer: null,
+    tls: null,
+    tlsAuthAction: null,
   };
   const ACTIONS = {
     'login.ok': '登入成功',
@@ -48,6 +50,9 @@
     'update.apply': '更新面板',
     'update.rollback': '回復面板更新',
     'logs.purge': '自動清除日誌',
+    'tls.settings': '儲存 HTTPS 設定',
+    'tls.issue': '申請 HTTPS 憑證',
+    'duckdns.update': '更新 DuckDNS IP',
   };
 
   function toast(message, kind) {
@@ -171,7 +176,7 @@
 
   function route() {
     const name = (location.hash || '#/dashboard').replace(/^#\//, '');
-    const view = ['dashboard', 'plugins', 'files', 'logs', 'audit'].includes(name) ? name : 'dashboard';
+    const view = ['dashboard', 'plugins', 'files', 'logs', 'tls', 'audit'].includes(name) ? name : 'dashboard';
     state.view = view;
     document.querySelectorAll('[data-view]').forEach((el) => {
       el.hidden = el.dataset.view !== view;
@@ -190,6 +195,7 @@
     if (view === 'plugins') loadPlugins();
     if (view === 'files') loadFileRoots();
     if (view === 'logs') loadLogList();
+    if (view === 'tls') loadTls();
     if (view === 'audit') loadAudit();
   }
 
@@ -842,6 +848,168 @@
     }
   }
 
+  function renderTls(data) {
+    state.tls = data;
+    const settings = data.settings || {};
+    const cert = data.cert || {};
+    const duck = data.duckdns || null;
+    const acme = data.acme || {};
+
+    $('tlsPackageWarn').hidden = acme.packageAvailable !== false;
+    if (acme.lastError) {
+      $('tlsAcmeError').hidden = false;
+      $('tlsAcmeError').textContent = `上次 ACME 錯誤：${acme.lastError}`;
+    } else {
+      $('tlsAcmeError').hidden = true;
+      $('tlsAcmeError').textContent = '';
+    }
+
+    $('tlsSource').textContent = cert.sourceLabel || '—';
+    $('tlsIssuer').textContent = cert.issuer || '—';
+    $('tlsDomains').textContent = Array.isArray(cert.domains) && cert.domains.length ? cert.domains.join('、') : '—';
+    if (cert.notAfter) {
+      const rem = cert.expired ? '已過期' : `剩餘 ${cert.daysRemaining} 天`;
+      $('tlsExpiry').textContent = `${formatTime(cert.notAfter)}（${rem}）`;
+    } else {
+      $('tlsExpiry').textContent = '—';
+    }
+
+    if (duck) {
+      const statusText = duck.ok ? '成功' : '失敗';
+      $('tlsDuckStatus').textContent = `DuckDNS 更新：${statusText}（${formatTime(duck.at)}）${duck.message ? `— ${duck.message}` : ''}`;
+    } else {
+      $('tlsDuckStatus').textContent = 'DuckDNS 更新：尚未執行（設定子網域與 token 後每 5 分鐘更新一次）。';
+    }
+
+    if (acme.issuing) {
+      $('tlsAcmeStatus').textContent = 'ACME 狀態：正在申請／更新憑證（等待 DNS TXT 生效最多約 2 分鐘）…';
+    } else if (acme.lastSuccessAt) {
+      $('tlsAcmeStatus').textContent = `ACME 狀態：待命，上次簽發於 ${formatTime(acme.lastSuccessAt)}（低於 30 天自動續期，每 12 小時檢查一次）。`;
+    } else {
+      $('tlsAcmeStatus').textContent = 'ACME 狀態：待命（低於 30 天自動續期，每 12 小時檢查一次；DuckDNS IP 每 5 分鐘更新一次）。';
+    }
+
+    const tokenPill = $('tlsTokenPill');
+    tokenPill.textContent = settings.hasToken ? 'Token 已設定' : 'Token 未設定';
+    tokenPill.className = settings.hasToken ? 'pill ok' : 'pill';
+
+    $('tlsSubdomain').value = settings.subdomain || '';
+    $('tlsEmail').value = settings.email || '';
+    $('tlsStaging').checked = settings.staging === true;
+    $('tlsToken').value = '';
+    $('tlsClearToken').checked = false;
+
+    const portPart = location.port ? `:${location.port}` : '';
+    if (settings.domain) {
+      $('tlsDomainHint').textContent = `取得憑證後，可改用 https://${settings.domain}${portPart} 開啟面板。`;
+    } else {
+      $('tlsDomainHint').textContent = `設定並取得憑證後，可改用 https://<子網域>.duckdns.org${portPart || ':27025'} 開啟面板。`;
+    }
+    $('tlsIssueBtn').disabled = Boolean(acme.issuing);
+  }
+
+  async function loadTls() {
+    try {
+      const data = await api('/api/tls');
+      renderTls(data);
+    } catch (err) {
+      if (err.status !== 401) banner(err.message);
+    }
+  }
+
+  function tlsSettingsPayload() {
+    return {
+      subdomain: $('tlsSubdomain').value,
+      email: $('tlsEmail').value,
+      staging: $('tlsStaging').checked,
+      token: $('tlsToken').value,
+      clearToken: $('tlsClearToken').checked,
+    };
+  }
+
+  function openTlsAuth({ title, body, confirmLabel, onSubmit }) {
+    state.tlsAuthAction = onSubmit;
+    $('tlsAuthTitle').textContent = title;
+    $('tlsAuthBody').textContent = body;
+    $('tlsAuthConfirm').textContent = confirmLabel || '確定';
+    $('tlsAuthPassword').value = '';
+    $('tlsAuthError').hidden = true;
+    $('tlsAuthError').textContent = '';
+    $('tlsAuthDialog').showModal();
+  }
+
+  async function submitTlsSettings(payload, password) {
+    const body = password !== undefined ? { ...payload, password } : payload;
+    const data = await api('/api/tls/settings', {
+      method: 'POST',
+      allow401: password !== undefined,
+      body,
+    });
+    renderTls(data);
+    toast('已儲存 HTTPS 憑證設定。', 'ok');
+  }
+
+  async function handleTlsSave(event) {
+    event.preventDefault();
+    const payload = tlsSettingsPayload();
+    const touchesToken = payload.clearToken || Boolean(payload.token.trim());
+    if (payload.clearToken && payload.token.trim()) {
+      toast('請勿同時填入新 token 與勾選清除 token。', 'bad');
+      return;
+    }
+    if (!touchesToken) {
+      $('tlsSaveBtn').disabled = true;
+      try {
+        await submitTlsSettings(payload);
+      } catch (err) {
+        toast(err.message, 'bad');
+      } finally {
+        $('tlsSaveBtn').disabled = false;
+      }
+      return;
+    }
+    openTlsAuth({
+      title: payload.clearToken ? '清除 DuckDNS Token' : '儲存 DuckDNS Token',
+      body: payload.clearToken
+        ? '清除已儲存的 DuckDNS token 需要重新輸入面板密碼。'
+        : '新增或更換 DuckDNS token 需要重新輸入面板密碼。',
+      confirmLabel: '確認儲存',
+      onSubmit: async (password) => {
+        await submitTlsSettings(payload, password);
+      },
+    });
+  }
+
+  function handleTlsIssue() {
+    openTlsAuth({
+      title: '申請／更新憑證',
+      body: '將透過 DuckDNS DNS-01 向 Let\'s Encrypt 申請憑證並熱切換，不需重啟面板。等待 DNS 生效可能需要最多 2 分鐘。請再輸入面板密碼。',
+      confirmLabel: '開始申請',
+      onSubmit: async (password) => {
+        $('tlsIssueBtn').disabled = true;
+        $('tlsAcmeStatus').textContent = 'ACME 狀態：正在申請／更新憑證（等待 DNS TXT 生效最多約 2 分鐘）…';
+        try {
+          const data = await api('/api/tls/issue', {
+            method: 'POST',
+            allow401: true,
+            body: { password },
+          });
+          renderTls(data);
+          toast('憑證已簽發並套用完成。', 'ok');
+        } catch (err) {
+          if (err.code === 'BAD_PASSWORD' || err.code === 'LOCKED') {
+            throw err;
+          }
+          await loadTls().catch(() => {});
+          toast(err.message, 'bad');
+          return;
+        } finally {
+          $('tlsIssueBtn').disabled = false;
+        }
+      },
+    });
+  }
+
   async function loadAudit() {
     try {
       const data = await api('/api/audit?limit=200');
@@ -1250,6 +1418,42 @@
   });
   $('logFollow').addEventListener('change', followLogs);
   $('auditRefresh').addEventListener('click', loadAudit);
+  $('tlsRefresh').addEventListener('click', loadTls);
+  $('tlsForm').addEventListener('submit', handleTlsSave);
+  $('tlsIssueBtn').addEventListener('click', handleTlsIssue);
+  $('tlsAuthCancel').addEventListener('click', () => {
+    $('tlsAuthPassword').value = '';
+    state.tlsAuthAction = null;
+    $('tlsAuthDialog').close();
+  });
+  $('tlsAuthForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const action = state.tlsAuthAction;
+    if (!action) return;
+    const password = $('tlsAuthPassword').value;
+    const prevLabel = $('tlsAuthConfirm').textContent;
+    $('tlsAuthConfirm').disabled = true;
+    $('tlsAuthConfirm').textContent = '處理中…';
+    $('tlsAuthError').hidden = true;
+    try {
+      await action(password);
+      $('tlsAuthPassword').value = '';
+      state.tlsAuthAction = null;
+      $('tlsAuthDialog').close();
+    } catch (err) {
+      if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
+        $('tlsAuthDialog').close();
+        showLogin();
+        return;
+      }
+      $('tlsAuthError').hidden = false;
+      $('tlsAuthError').textContent = err.message;
+    } finally {
+      $('tlsAuthPassword').value = '';
+      $('tlsAuthConfirm').disabled = false;
+      $('tlsAuthConfirm').textContent = prevLabel;
+    }
+  });
   $('updateCheckBtn').addEventListener('click', async () => {
     $('updateCheckBtn').disabled = true;
     try {

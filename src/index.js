@@ -40,7 +40,12 @@ async function main() {
   console.log(`版本：${ctx.version}（${windowMode === 'hidden' ? '隱藏視窗' : '顯示視窗'}）`);
   console.log(`遊戲目錄：${ctx.paths.gameDir}`);
   console.log(`RCON：${config.server.rcon.host}:${config.server.rcon.port}`);
-  console.log(`TLS：${tls.generated ? '本次產生的自簽憑證' : '使用既有憑證'}`);
+  const tlsDesc = tls.source === 'le-production'
+    ? "Let's Encrypt 正式憑證"
+    : tls.source === 'le-staging'
+      ? "Let's Encrypt 測試憑證"
+      : (tls.generated ? '本次產生的自簽憑證' : '使用既有憑證');
+  console.log(`TLS：${tlsDesc}`);
   if (config.server.rcon.password) console.log('RCON 密碼來源：設定檔');
   else if (config.server.rcon.autoReadFromServerCfg) console.log('RCON 密碼來源：cfg/server.cfg（自動讀取）');
   if (config.meta.usingExample) {
@@ -61,6 +66,13 @@ async function main() {
     }
   }
   if (ctx.updates) ctx.updates.start();
+  if (ctx.tls) {
+    try {
+      ctx.tls.start();
+    } catch (err) {
+      console.error(`TLS 背景任務啟動失敗：${err.message || err}`);
+    }
+  }
   const shutdown = () => schedulePanelExit(server);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

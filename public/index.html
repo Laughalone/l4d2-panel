@@ -48,6 +48,7 @@
         <button type="button" data-nav="plugins">插件</button>
         <button type="button" data-nav="files">檔案</button>
         <button type="button" data-nav="logs">日誌</button>
+        <button type="button" data-nav="tls">HTTPS 憑證</button>
         <button type="button" data-nav="audit">稽核</button>
       </nav>
       <main>
@@ -294,6 +295,55 @@
           </div>
         </section>
 
+        <section data-view="tls" hidden>
+          <div class="section-head">
+            <h2>HTTPS 憑證</h2>
+            <button id="tlsRefresh" class="ghost" type="button">重新整理</button>
+          </div>
+          <p class="muted">透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 取得瀏覽器信任的 HTTPS 憑證。未申請或申請失敗時，面板仍會沿用原本的自簽／既有憑證。</p>
+          <p id="tlsPackageWarn" class="banner warn" hidden>缺少 acme-client 套件，目前無法申請 Let's Encrypt 憑證。</p>
+          <p id="tlsAcmeError" class="banner" hidden></p>
+          <div class="cards">
+            <article class="card stat"><span>目前憑證來源</span><strong id="tlsSource">—</strong></article>
+            <article class="card stat"><span>簽發者</span><strong id="tlsIssuer">—</strong></article>
+            <article class="card stat"><span>網域 (SAN / CN)</span><strong id="tlsDomains">—</strong></article>
+            <article class="card stat"><span>到期與剩餘天數</span><strong id="tlsExpiry">—</strong></article>
+          </div>
+          <div class="card">
+            <h3>DuckDNS 與自動續期狀態</h3>
+            <p id="tlsDuckStatus" class="muted">DuckDNS 更新：尚未執行。</p>
+            <p id="tlsAcmeStatus" class="muted small">ACME 狀態：待命（低於 30 天自動續期，每 12 小時檢查一次；DuckDNS IP 每 5 分鐘更新一次）。</p>
+          </div>
+          <form id="tlsForm" class="card">
+            <div class="section-head">
+              <h3>DuckDNS 與 Let's Encrypt 設定</h3>
+              <span id="tlsTokenPill" class="pill">未設定</span>
+            </div>
+            <div class="launch-grid">
+              <div>
+                <label for="tlsSubdomain">DuckDNS 子網域（不含 .duckdns.org）</label>
+                <input id="tlsSubdomain" placeholder="例如：laughl4d2" autocomplete="off" spellcheck="false">
+              </div>
+              <div>
+                <label for="tlsEmail">Let's Encrypt 聯絡 Email（選填）</label>
+                <input id="tlsEmail" type="email" placeholder="you@example.com" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="wide">
+                <label for="tlsToken">DuckDNS Token（唯寫，留空表示保留現有 token）</label>
+                <input id="tlsToken" type="password" placeholder="僅在新增或更換時填入" autocomplete="new-password" spellcheck="false">
+              </div>
+              <label class="check wide"><input id="tlsClearToken" type="checkbox">清除已儲存的 token</label>
+              <label class="check wide"><input id="tlsStaging" type="checkbox">使用 Let's Encrypt 測試環境（Staging，測試用，瀏覽器不會信任）</label>
+            </div>
+            <p id="tlsDomainHint" class="muted small">設定並取得憑證後，可改用 <code>https://&lt;子網域&gt;.duckdns.org:&lt;連接埠&gt;</code> 開啟面板。</p>
+            <p class="muted small">僅修改子網域、Email 或測試開關不需重輸密碼；新增／更換／清除 token 或申請憑證需要重新驗證面板密碼。</p>
+            <div class="row">
+              <button id="tlsSaveBtn" class="primary" type="submit">儲存</button>
+              <button id="tlsIssueBtn" class="ghost" type="button">申請/更新憑證</button>
+            </div>
+          </form>
+        </section>
+
         <section data-view="audit" hidden>
           <div class="section-head">
             <h2>稽核</h2>
@@ -349,6 +399,20 @@
       <div class="row end">
         <button id="updateCancel" class="ghost" type="button">取消</button>
         <button id="updateConfirm" class="primary" type="submit">立即更新</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="tlsAuthDialog">
+    <form id="tlsAuthForm">
+      <h3 id="tlsAuthTitle">確認面板密碼</h3>
+      <p id="tlsAuthBody">這個操作需要重新輸入面板密碼。</p>
+      <label for="tlsAuthPassword">面板密碼</label>
+      <input id="tlsAuthPassword" type="password" autocomplete="current-password">
+      <p id="tlsAuthError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="tlsAuthCancel" class="ghost" type="button">取消</button>
+        <button id="tlsAuthConfirm" class="primary" type="submit">確定</button>
       </div>
     </form>
   </dialog>

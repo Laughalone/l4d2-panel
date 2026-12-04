@@ -526,6 +526,63 @@ function createApp(ctx) {
     res.json({ ok: true, entries: await ctx.audit.read(req.query.limit) });
   }));
 
+  api.get('/tls', wrap(async (_req, res) => {
+    res.json({ ok: true, ...ctx.tls.status() });
+  }));
+  api.post('/tls/settings', wrap(async (req, res) => {
+    const body = req.body || {};
+    const validated = ctx.tls.validateSettingsInput(body);
+    if (validated.touchesToken) {
+      const ip = clientIp(req);
+      const check = await verifyReauth({
+        users: ctx.users,
+        lockout: ctx.lockout,
+        username: req.user.username,
+        ip,
+        password: body.password,
+      });
+      if (!check.ok) {
+        await record(req, 'tls.settings', false, { code: check.code });
+        res.status(check.status).json({
+          ok: false,
+          error: check.status === 429 ? lockMessage(check.retryAfterMs) : '面板密碼錯誤。',
+          code: check.code,
+        });
+        return;
+      }
+    }
+    const saved = await ctx.tls.saveSettings(body);
+    await record(req, 'tls.settings', true, {
+      subdomain: saved.settings.subdomain,
+      emailSet: Boolean(saved.settings.email),
+      staging: saved.settings.staging,
+      tokenUpdated: saved.tokenUpdated,
+      tokenCleared: saved.tokenCleared,
+    });
+    res.json({ ok: true, ...ctx.tls.status() });
+  }));
+  api.post('/tls/issue', wrap(async (req, res) => {
+    const ip = clientIp(req);
+    const check = await verifyReauth({
+      users: ctx.users,
+      lockout: ctx.lockout,
+      username: req.user.username,
+      ip,
+      password: req.body?.password,
+    });
+    if (!check.ok) {
+      await record(req, 'tls.issue', false, { code: check.code });
+      res.status(check.status).json({
+        ok: false,
+        error: check.status === 429 ? lockMessage(check.retryAfterMs) : '面板密碼錯誤。',
+        code: check.code,
+      });
+      return;
+    }
+    const result = await ctx.tls.issue({ manual: true, user: req.user.username, ip });
+    res.json({ ok: true, ...result });
+  }));
+
   api.get('/update', wrap(async (_req, res) => {
     res.json({ ok: true, ...(await ctx.updates.status()) });
   }));

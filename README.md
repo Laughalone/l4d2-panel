@@ -180,11 +180,30 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - **插件**：列出 `.sp` 與 `.smx`（含 `plugins\disabled`）、修改時間，以及 `.smx` 是否比 `.sp` 舊。Git 狀態與 `git pull --ff-only`。用 `spcomp.exe` 編譯到面板自己的 `data\staging`（不在 `plugins` 裡），再部署進 `plugins`。被覆蓋的檔案會先做時間戳備份，可一鍵還原。部署後可選擇用 RCON 重新載入。啟用/停用是在 `plugins` 與 `plugins\disabled` 之間移動，移動前會備份。
 - **檔案**：只允許 `cfg\`、`addons\sourcemod\configs\`，以及（可關）`scripting\` 的文字檔。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案。**推送是獨立按鈕**，不會在儲存時一起執行。路徑不能跑出允許的根目錄，符號連結一律拒絕。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
-- **稽核**：每個寫入動作記錄誰、何時、做了什麼。檔案內容與 RCON 密碼不會寫進稽核。
+- **HTTPS 憑證**：透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
+- **稽核**：每個寫入動作記錄誰、何時、做了什麼。檔案內容、RCON 密碼與 DuckDNS token 不會寫進稽核。
 
 編譯輸出在 `data\staging`。備份清單在 `data\backups\manifest.json`，檔案在 `data\backups\files\`。稽核在 `data\audit.jsonl`。
 
 提交時只會加入允許編輯的那個檔，不會 `git add -A`，所以 sqlite 等執行期檔案不會被一起提交。若追蹤中的檔案有本機修改，快轉拉取會失敗，面板不會自動 stash。
+
+## HTTPS 憑證（DuckDNS + Let's Encrypt）
+
+若對外連線的 ISP 主機名稱無法自行控制 DNS 或 80/443 埠，可透過免費的 DuckDNS 子網域搭配 Let's Encrypt DNS-01 驗證，讓瀏覽器不再跳出憑證警告：
+
+1. 前往 [DuckDNS](https://www.duckdns.org/) 註冊一個子網域（例如 `laughl4d2`，對應 `laughl4d2.duckdns.org`）並記下帳號的 token。
+2. 登入面板後開啟左側「HTTPS 憑證」。
+3. 填入 DuckDNS 子網域（不含 `.duckdns.org`）、token 與選填的聯絡 Email。
+4. 按「儲存」（新增、更換或清除 token 時需再輸入面板密碼）。
+5. 按「申請/更新憑證」（需再輸入面板密碼），面板會自動設定 DuckDNS TXT 記錄、等待公開 DNS 生效並完成 DNS-01 驗證，簽發後直接熱切換憑證，不需重啟面板。
+6. 完成後改用 `https://<子網域>.duckdns.org:27025`（或你的面板連接埠）開啟即可。
+
+重點說明：
+
+- **自動更新與續期**：設定好子網域與 token 後，面板會每 5 分鐘更新一次 DuckDNS 公開 IP；憑證剩餘效期低於 30 天時會自動續期（啟動時與每 12 小時檢查一次）。
+- **測試環境（Staging）**：初次測試可先勾選「使用 Let's Encrypt 測試環境（Staging）」，避免觸及正式環境的申請次數限制；確認流程沒問題再取消勾選並重新申請正式憑證。
+- **金鑰與備援**：DuckDNS token 只儲存在 `data\tls.json`（權限 0600，寫入後介面與 API 不再回傳，也不會寫入日誌或稽核）；ACME 帳號金鑰與憑證存在 `data\tls\`。既有的自簽憑證（`data\certs\`）完全保留作為備援，未申請或憑證異常時仍可正常啟動。
+- **自我更新依賴安裝**：本功能新增 `acme-client` 套件，因 `package-lock.json` 相依清單有變動，面板自我更新時會自動執行 `npm ci --omit=dev` 安裝，不需手動處理。
 
 ## 安全性
 

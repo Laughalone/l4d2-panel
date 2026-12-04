@@ -174,6 +174,8 @@ function finalize(config, panelRoot, meta) {
     certFile: config.tls.cert ? resolveUnder(panelRoot, config.tls.cert, 'tls.cert') : path.join(dataDir, 'certs', 'cert.pem'),
     keyFile: config.tls.key ? resolveUnder(panelRoot, config.tls.key, 'tls.key') : path.join(dataDir, 'certs', 'key.pem'),
     tlsProvided: Boolean(config.tls.cert && config.tls.key),
+    tlsSettingsFile: path.join(dataDir, 'tls.json'),
+    tlsDir: path.join(dataDir, 'tls'),
     plugins: path.resolve(gameDir, p.plugins),
     pluginsDisabled: path.resolve(gameDir, p.pluginsDisabled),
     scripting: path.resolve(gameDir, p.scripting),

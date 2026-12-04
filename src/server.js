@@ -19,6 +19,7 @@ const { createServerLaunch } = require('./launch');
 const { createAutoStart } = require('./autostart');
 const { createKiller } = require('./kill');
 const { createUpdateService } = require('./update/service');
+const { createTlsManager } = require('./tls');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
 
@@ -94,6 +95,19 @@ async function buildContext(config, extras = {}) {
     spawnImpl: extras.spawnImpl,
     downloadImpl: extras.downloadImpl,
   });
+  const tls = extras.tls || createTlsManager({
+    paths,
+    audit,
+    quiet: config.quiet,
+    fetchImpl: extras.tlsFetchImpl,
+    acmeLoader: extras.acmeLoader,
+    resolverFactory: extras.resolverFactory,
+    resolveTxtImpl: extras.resolveTxtImpl,
+    sleepImpl: extras.tlsSleepImpl,
+    dnsTimeoutMs: extras.dnsTimeoutMs,
+    dnsIntervalMs: extras.dnsIntervalMs,
+  });
+  if (!extras.tls) await tls.load();
   const app = createApp({
     config,
     paths,
@@ -114,13 +128,18 @@ async function buildContext(config, extras = {}) {
     version,
     publicDir,
     updates,
+    tls,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, version };
 }
 
 async function listen(ctx) {
-  const tls = await loadTls(ctx.config);
+  const fallbackTls = await loadTls(ctx.config);
+  const tls = ctx.tls
+    ? await ctx.tls.loadInitialTls(fallbackTls, { tlsProvided: ctx.config.resolved.tlsProvided })
+    : fallbackTls;
   const server = https.createServer({ cert: tls.cert, key: tls.key }, ctx.app);
+  if (ctx.tls) ctx.tls.attachServer(server);
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(ctx.config.port, ctx.config.host, () => {

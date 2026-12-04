@@ -1,6 +1,6 @@
 {
   "name": "l4d2-panel",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "Self-hosted admin panel for a Left 4 Dead 2 Source dedicated server",
   "engines": {
@@ -13,6 +13,7 @@
     "set-password": "node scripts/set-password.js"
   },
   "dependencies": {
+    "acme-client": "^5.4.0",
     "express": "^4.22.3",
     "selfsigned": "^2.4.1"
   }
