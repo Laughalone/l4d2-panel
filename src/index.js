@@ -73,6 +73,13 @@ async function main() {
       console.error(`TLS 背景任務啟動失敗：${err.message || err}`);
     }
   }
+  if (ctx.publicStatus) {
+    try {
+      ctx.publicStatus.start();
+    } catch (err) {
+      console.error(`公開狀態背景輪詢啟動失敗：${err.message || err}`);
+    }
+  }
   const shutdown = () => schedulePanelExit(server);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

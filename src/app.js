@@ -4,7 +4,6 @@ const path = require('path');
 const express = require('express');
 const { PanelError, explainFsError } = require('./errors');
 const { normalizeRelative, isInside, assertPluginFileName } = require('./safe-path');
-const { parseStatus } = require('./status-parse');
 const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { armPanelExit } = require('./update/restart');
@@ -125,6 +124,17 @@ function createApp(ctx) {
   publicApi.get('/health', (_req, res) => {
     res.json({ ok: true, version: ctx.version });
   });
+  publicApi.get('/public/status', (req, res) => {
+    if (ctx.publicRateLimit) {
+      const limit = ctx.publicRateLimit.check(clientIp(req));
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))));
+        res.status(429).json({ ok: false, error: '請求過於頻繁，請稍後再試。', code: 'RATE_LIMITED' });
+        return;
+      }
+    }
+    res.json(ctx.publicStatus.get());
+  });
   publicApi.get('/setup-status', wrap(async (_req, res) => {
     res.json({ ok: true, needsPasswordSetup: !ctx.users.hasUsers(), version: ctx.version });
   }));
@@ -203,14 +213,11 @@ function createApp(ctx) {
     res.json({ ok: true });
   }));
 
-  api.get('/status', wrap(async (_req, res) => {
-    try {
-      const raw = await ctx.rcon.exec('status');
-      const parsed = parseStatus(raw);
-      res.json({ ok: true, online: true, ...parsed });
-    } catch (err) {
-      res.json({ ok: true, online: false, error: err.message, raw: '' });
-    }
+  api.get('/status', (_req, res) => {
+    res.json(ctx.publicStatus.getAdmin());
+  });
+  api.post('/status/refresh', wrap(async (_req, res) => {
+    res.json(await ctx.publicStatus.forceRefresh());
   }));
   api.get('/maps', wrap(async (_req, res) => {
     res.json({ ok: true, groups: await listMaps(ctx.paths.gameDir) });

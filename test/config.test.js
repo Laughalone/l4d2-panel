@@ -61,3 +61,37 @@ test('defaults logs.retentionDays to 180 and rejects invalid values', async () =
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('defaults status.pollSeconds to 15, accepts 3-120, and rejects invalid values', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-cfg-status-'));
+  try {
+    // Missing status key inherits default 15 via deep merge.
+    const existingPath = path.join(dir, 'existing.json');
+    await fs.writeFile(existingPath, JSON.stringify({ port: 8443 }));
+    const defaultConfig = loadConfig({ panelRoot: dir, skipEnv: true, quiet: true, configPath: existingPath });
+    assert.equal(defaultConfig.status.pollSeconds, 15);
+
+    for (const valid of [3, 120]) {
+      const p = path.join(dir, `valid-${valid}.json`);
+      await fs.writeFile(p, JSON.stringify({ status: { pollSeconds: valid } }));
+      const cfg = loadConfig({ panelRoot: dir, skipEnv: true, quiet: true, configPath: p });
+      assert.equal(cfg.status.pollSeconds, valid);
+    }
+
+    const invalidCases = [
+      ['low', { status: { pollSeconds: 2 } }],
+      ['high', { status: { pollSeconds: 121 } }],
+      ['float', { status: { pollSeconds: 15.5 } }],
+      ['string', { status: { pollSeconds: '15' } }],
+      ['negative', { status: { pollSeconds: -5 } }],
+      ['non-object', { status: 15 }],
+    ];
+    for (const [label, body] of invalidCases) {
+      const p = path.join(dir, `invalid-${label}.json`);
+      await fs.writeFile(p, JSON.stringify(body));
+      assert.throws(() => loadConfig({ panelRoot: dir, skipEnv: true, quiet: true, configPath: p }), /status/, `should reject ${label}`);
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

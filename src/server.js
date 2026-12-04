@@ -20,6 +20,7 @@ const { createAutoStart } = require('./autostart');
 const { createKiller } = require('./kill');
 const { createUpdateService } = require('./update/service');
 const { createTlsManager } = require('./tls');
+const { createPublicStatusService, createPublicRateLimiter } = require('./public-status');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
 
@@ -70,6 +71,19 @@ async function buildContext(config, extras = {}) {
     quiet: config.quiet,
   });
   const rcon = extras.rcon || createRconService({ config, paths, rconExecImpl: extras.rconExecImpl });
+  const publicStatus = extras.publicStatus || createPublicStatusService({
+    rcon,
+    intervalMs: extras.publicStatusIntervalMs != null
+      ? extras.publicStatusIntervalMs
+      : config.status.pollSeconds * 1000,
+    minForcedIntervalMs: extras.publicStatusMinForcedMs,
+    now: extras.publicStatusNow,
+    setTimeoutImpl: extras.publicStatusSetTimeout,
+    clearTimeoutImpl: extras.publicStatusClearTimeout,
+  });
+  const publicRateLimit = extras.publicRateLimit && typeof extras.publicRateLimit.check === 'function'
+    ? extras.publicRateLimit
+    : createPublicRateLimiter(extras.publicRateLimit || {});
   const launch = extras.launch || createServerLaunch({
     paths,
     spawnImpl: extras.spawnImpl,
@@ -122,6 +136,8 @@ async function buildContext(config, extras = {}) {
     files,
     logs,
     rcon,
+    publicStatus,
+    publicRateLimit,
     launch,
     autoStart,
     killer,
@@ -130,7 +146,7 @@ async function buildContext(config, extras = {}) {
     updates,
     tls,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, version };
 }
 
 async function listen(ctx) {

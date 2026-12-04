@@ -9,20 +9,49 @@
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-  <div id="loginView" class="login-wrap">
-    <form id="loginForm" class="card login-card">
-      <p class="eyebrow">Left 4 Dead 2</p>
-      <h1>指揮面板</h1>
-      <p class="muted">Source 專用伺服器管理。可從總覽啟動 srcds，並用 RCON 操作插件與換圖。</p>
-      <p id="setupHint" class="banner warn" hidden>尚未設定管理員密碼。請在伺服器上執行 <code>npm run set-password -- admin</code></p>
-      <label for="username">帳號</label>
-      <input id="username" name="username" autocomplete="username" required>
-      <label for="password">密碼</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" required>
-      <p id="loginError" class="form-error" hidden></p>
-      <button class="primary" type="submit">登入</button>
-      <p class="muted small">版本 <span id="loginVersion">—</span></p>
-    </form>
+  <div id="publicView">
+    <header class="top public-top">
+      <div class="brand">
+        <img src="/favicon.svg" alt="" width="36" height="36">
+        <div>
+          <strong>L4D2 伺服器狀態</strong>
+          <div class="muted small">Left 4 Dead 2</div>
+        </div>
+      </div>
+      <div class="top-meta">
+        <span id="publicStatusPill" class="pill">檢查中</span>
+        <button id="publicAdminBtn" class="primary" type="button">管理員登入</button>
+      </div>
+    </header>
+    <main class="public-main">
+      <div class="section-head">
+        <h2>伺服器資訊</h2>
+        <div class="row">
+          <span id="publicCountdown" class="muted small" aria-live="polite"></span>
+          <button id="publicRefreshBtn" class="ghost" type="button">重新整理</button>
+        </div>
+      </div>
+      <p id="publicBanner" class="banner" hidden></p>
+      <div class="cards">
+        <article class="card stat"><span>主機名稱</span><strong id="publicHostname">—</strong></article>
+        <article class="card stat"><span>目前地圖</span><strong id="publicMap">—</strong></article>
+        <article class="card stat"><span>線上人數</span><strong id="publicPlayers">—</strong></article>
+        <article class="card stat"><span>伺服器狀態</span><strong id="publicOnlineText">檢查中</strong></article>
+      </div>
+      <div class="card">
+        <div class="section-head">
+          <h3>線上玩家</h3>
+          <span id="publicUpdatedAt" class="muted small"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="publicPlayersTable" class="public-players-table" hidden>
+            <thead><tr><th>名稱</th><th>延遲</th><th>連線時間</th></tr></thead>
+            <tbody id="publicPlayerRows"></tbody>
+          </table>
+        </div>
+        <p id="publicPlayersEmpty" class="muted">正在取得伺服器狀態…</p>
+      </div>
+    </main>
   </div>
 
   <div id="appView" hidden>
@@ -39,6 +68,7 @@
         <button id="updateCheckBtn" class="ghost" type="button">檢查更新</button>
         <span id="connPill" class="pill">連線中</span>
         <span id="who" class="muted"></span>
+        <button id="publicHomeBtn" class="ghost" type="button">公開首頁</button>
         <button id="logoutBtn" class="ghost" type="button">登出</button>
       </div>
     </header>
@@ -362,6 +392,29 @@
   </div>
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <dialog id="loginDialog" class="login-dialog">
+    <form id="loginForm">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Left 4 Dead 2</p>
+          <h2>管理員登入</h2>
+        </div>
+        <button id="loginCancel" class="ghost" type="button">關閉</button>
+      </div>
+      <p class="muted small">登入後可使用伺服器管理、換圖、RCON、插件、檔案、日誌與憑證功能。</p>
+      <p id="setupHint" class="banner warn" hidden>尚未設定管理員密碼。請在伺服器上執行 <code>npm run set-password -- admin</code></p>
+      <label for="username">帳號</label>
+      <input id="username" name="username" autocomplete="username" required>
+      <label for="password">密碼</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p id="loginError" class="form-error" hidden></p>
+      <div class="row login-actions">
+        <span class="muted small">版本 <span id="loginVersion">—</span></span>
+        <button class="primary" type="submit">登入</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="confirmDialog">
     <form method="dialog">

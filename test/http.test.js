@@ -214,3 +214,484 @@ test('https login, cookies, csrf, lockout, and headers', async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+async function setupPublicTestServer(extras = {}, configOverrides = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-public-'));
+  const game = path.join(root, 'game');
+  const panel = path.join(root, 'panel');
+  await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+  await fs.writeFile(path.join(game, 'cfg', 'server.cfg'), 'hostname "x"\n');
+  const config = loadConfig({
+    panelRoot: panel,
+    skipEnv: true,
+    quiet: true,
+    overrides: {
+      host: '127.0.0.1',
+      port: 0,
+      server: {
+        root: game,
+        gameDir: game,
+        rcon: {
+          host: '192.168.8.169',
+          port: 27015,
+          password: 'super-secret-rcon-pass',
+          autoReadFromServerCfg: false,
+          timeoutMs: 1000,
+        },
+      },
+      dataDir: path.join(panel, 'data'),
+      stagingDir: path.join(panel, 'staging'),
+      ...configOverrides,
+    },
+  });
+  const ctx = await buildContext(config, {
+    publicDir: path.join(__dirname, '..', 'public'),
+    ...extras,
+  });
+  await ctx.users.setPassword('admin', 'correcthorsebattery');
+  const { server } = await listen(ctx);
+  return {
+    root,
+    ctx,
+    server,
+    port: server.address().port,
+    async close() {
+      ctx.publicStatus.stop();
+      await new Promise((resolve) => server.close(resolve));
+      await fs.rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test('public status is unauthenticated, cached, privacy-filtered, and admin endpoints stay 401', async () => {
+  let rconCalls = 0;
+  let mode = 'online';
+  let holdFirst = null;
+  const realisticStatus = [
+    'hostname: 台灣合作服 #1',
+    'version : 2.2.3.8 9247 secure  (unknown)',
+    'udp/ip  : 192.168.8.169:27015 [ public 9.8.7.6:27015 ]',
+    'map     : c2m1_highway at: 0 x, 0 y, 0 z',
+    'players : 2 humans, 1 bots (8 max) (not hibernating)',
+    '# userid name uniqueid connected ping loss state rate adr',
+    '#  2 1 "玩家 一號" STEAM_1:0:12345 01:23 45 0 active 30000 1.2.3.4:27005',
+    '#  5 "Second" [U:1:54321] 10:05 32 1 active 5.6.7.8:27005',
+    '#  9 "Coach" BOT active',
+    '#end',
+  ].join('\r\n');
+
+  const mockRcon = {
+    async exec(cmd) {
+      assert.equal(cmd, 'status');
+      rconCalls += 1;
+      if (holdFirst) {
+        await holdFirst;
+      }
+      if (mode === 'offline') {
+        throw new Error('connect ECONNREFUSED 192.168.8.169:27015 (super-secret-rcon-pass)');
+      }
+      return realisticStatus;
+    },
+  };
+
+  const env = await setupPublicTestServer({ rcon: mockRcon });
+  try {
+    // 1. Before any background poll completes, returns neutral checking state without calling RCON.
+    const initial = await request(env.port, { path: '/api/public/status' });
+    assert.equal(initial.status, 200);
+    assert.equal(rconCalls, 0);
+    assert.equal(typeof initial.json.serverNow, 'number');
+    assert.deepEqual(initial.json, {
+      ok: true,
+      online: null,
+      hostname: '',
+      map: '',
+      players: null,
+      maxPlayers: null,
+      list: [],
+      updatedAt: null,
+      nextUpdateAt: null,
+      serverNow: initial.json.serverNow,
+    });
+
+    // 2. Concurrent polls do not overlap (only 1 RCON call).
+    let releaseHold;
+    holdFirst = new Promise((resolve) => { releaseHold = resolve; });
+    const p1 = env.ctx.publicStatus.poll();
+    const p2 = env.ctx.publicStatus.poll();
+    releaseHold();
+    await Promise.all([p1, p2]);
+    holdFirst = null;
+    assert.equal(rconCalls, 1);
+
+    // 3. Repeated public requests read cache and make no extra RCON calls.
+    const r1 = await request(env.port, { path: '/api/public/status' });
+    const r2 = await request(env.port, { path: '/api/public/status' });
+    const r3 = await request(env.port, { path: '/api/public/status' });
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r3.status, 200);
+    assert.equal(rconCalls, 1);
+
+    // 4. Privacy & exact allowlisted shape check (bots included with bot flag, no uniqueid).
+    const data = r1.json;
+    assert.deepEqual(
+      Object.keys(data).sort(),
+      ['hostname', 'list', 'map', 'maxPlayers', 'nextUpdateAt', 'ok', 'online', 'players', 'serverNow', 'updatedAt'],
+    );
+    assert.equal(data.ok, true);
+    assert.equal(data.online, true);
+    assert.equal(data.hostname, '台灣合作服 #1');
+    assert.equal(data.map, 'c2m1_highway');
+    assert.equal(data.players, 2);
+    assert.equal(data.maxPlayers, 8);
+    assert.equal(typeof data.updatedAt, 'number');
+    assert.equal(data.nextUpdateAt, null);
+    assert.equal(typeof data.serverNow, 'number');
+    assert.deepEqual(data.list, [
+      { name: '玩家 一號', ping: '45', connected: '01:23', bot: false },
+      { name: 'Second', ping: '32', connected: '10:05', bot: false },
+      { name: 'Coach', ping: '', connected: '', bot: true },
+    ]);
+    for (const item of data.list) {
+      assert.deepEqual(Object.keys(item).sort(), ['bot', 'connected', 'name', 'ping']);
+    }
+
+    const rawJson = r1.raw;
+    for (const forbidden of [
+      'STEAM_1:0:12345',
+      '[U:1:54321]',
+      '1.2.3.4:27005',
+      '5.6.7.8:27005',
+      '192.168.8.169',
+      '9.8.7.6',
+      '27015',
+      'super-secret-rcon-pass',
+      'uniqueid',
+      'steamid',
+      'adr',
+      'userid',
+      'version',
+      '"raw"',
+      'BOT',
+    ]) {
+      assert.equal(rawJson.includes(forbidden), false, `public response must not contain ${forbidden}`);
+    }
+
+    // 5. RCON failure => offline response without error details or host/port.
+    mode = 'offline';
+    await env.ctx.publicStatus.poll();
+    assert.equal(rconCalls, 2);
+    const offline = await request(env.port, { path: '/api/public/status' });
+    assert.equal(offline.status, 200);
+    assert.equal(rconCalls, 2);
+    assert.deepEqual(
+      Object.keys(offline.json).sort(),
+      ['hostname', 'list', 'map', 'maxPlayers', 'nextUpdateAt', 'ok', 'online', 'players', 'serverNow', 'updatedAt'],
+    );
+    assert.equal(offline.json.ok, true);
+    assert.equal(offline.json.online, false);
+    assert.equal(offline.json.hostname, '');
+    assert.equal(offline.json.map, '');
+    assert.equal(offline.json.players, null);
+    assert.equal(offline.json.maxPlayers, null);
+    assert.deepEqual(offline.json.list, []);
+    assert.equal(typeof offline.json.updatedAt, 'number');
+    assert.equal(typeof offline.json.serverNow, 'number');
+    assert.equal(offline.raw.includes('ECONNREFUSED'), false);
+    assert.equal(offline.raw.includes('192.168.8.169'), false);
+    assert.equal(offline.raw.includes('27015'), false);
+    assert.equal(offline.raw.includes('super-secret-rcon-pass'), false);
+    assert.equal('error' in offline.json, false);
+
+    // 6. Admin endpoints still require a session (401).
+    for (const adminPath of ['/api/status', '/api/logs', '/api/tls', '/api/me', '/api/plugins', '/api/update', '/api/audit']) {
+      const res = await request(env.port, { path: adminPath });
+      assert.equal(res.status, 401, `${adminPath} should return 401 without auth`);
+    }
+    const refreshNoAuth = await request(env.port, { method: 'POST', path: '/api/status/refresh' });
+    assert.equal(refreshNoAuth.status, 401);
+  } finally {
+    await env.close();
+  }
+});
+
+test('public status rate limit returns 429 without blocking admin or login', async () => {
+  const mockRcon = {
+    async exec() {
+      return 'hostname: RateTest\nmap     : c1m1_hotel\nplayers : 0 humans, 0 bots (8 max)\n';
+    },
+  };
+  const env = await setupPublicTestServer({
+    rcon: mockRcon,
+    publicRateLimit: { maxRequests: 3, windowMs: 60000 },
+  });
+  try {
+    await env.ctx.publicStatus.poll();
+    for (let i = 0; i < 3; i += 1) {
+      const ok = await request(env.port, { path: '/api/public/status' });
+      assert.equal(ok.status, 200);
+    }
+    const limited = await request(env.port, { path: '/api/public/status' });
+    assert.equal(limited.status, 429);
+    assert.equal(limited.json.ok, false);
+    assert.equal(limited.json.code, 'RATE_LIMITED');
+    assert.match(limited.json.error, /頻繁/);
+    assert.ok(Number(limited.headers['retry-after']) >= 1);
+
+    // Rate limit on /api/public/status must not affect login or admin APIs.
+    const jar = {};
+    const setup = await request(env.port, { path: '/api/setup-status' });
+    assert.equal(setup.status, 200);
+    cookieJar(setup, jar);
+    const login = await request(env.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const adminStatus = await request(env.port, {
+      path: '/api/status',
+      headers: { cookie: cookieHeader(jar) },
+    });
+    assert.equal(adminStatus.status, 200);
+    assert.equal(adminStatus.json.online, true);
+  } finally {
+    await env.close();
+  }
+});
+
+test('admin status reads shared cache, exposes schedule timing, and POST /api/status/refresh enforces auth, csrf, rate limit, and schedule reset', async () => {
+  let currentTime = 1_700_000_000_000;
+  let rconCalls = 0;
+  let currentMap = 'c2m1_highway';
+  let holdPoll = null;
+  const scheduled = new Map();
+  let nextTimerId = 1;
+
+  const fakeSetTimeout = (fn, delay) => {
+    const id = nextTimerId;
+    nextTimerId += 1;
+    const handle = { id, fn, delay, cleared: false, unref() {} };
+    scheduled.set(id, handle);
+    return handle;
+  };
+  const fakeClearTimeout = (handle) => {
+    if (handle && scheduled.has(handle.id)) {
+      handle.cleared = true;
+      scheduled.delete(handle.id);
+    }
+  };
+
+  const mockRcon = {
+    async exec(cmd) {
+      assert.equal(cmd, 'status');
+      rconCalls += 1;
+      if (holdPoll) await holdPoll;
+      return [
+        'hostname: Schedule Test',
+        `map     : ${currentMap} at: 0 x, 0 y, 0 z`,
+        'players : 1 humans, 1 bots (8 max)',
+        '# userid name uniqueid connected ping loss state rate adr',
+        '#  2 "AdminOne" STEAM_1:0:999 05:00 20 0 active 30000 10.0.0.2:27005',
+        '#  3 "Ellis" BOT active',
+        '#end',
+      ].join('\r\n');
+    },
+  };
+
+  const env = await setupPublicTestServer(
+    {
+      rcon: mockRcon,
+      publicStatusNow: () => currentTime,
+      publicStatusSetTimeout: fakeSetTimeout,
+      publicStatusClearTimeout: fakeClearTimeout,
+    },
+    { status: { pollSeconds: 10 } },
+  );
+
+  try {
+    // Login as admin.
+    const jar = {};
+    const setup = await request(env.port, { path: '/api/setup-status' });
+    cookieJar(setup, jar);
+    const login = await request(env.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const csrf = login.json.csrfToken;
+
+    // 1. Before start/poll, admin GET /api/status returns checking without calling RCON.
+    const checkingAdmin = await request(env.port, {
+      path: '/api/status',
+      headers: { cookie: cookieHeader(jar) },
+    });
+    assert.equal(checkingAdmin.status, 200);
+    assert.equal(rconCalls, 0);
+    assert.equal(checkingAdmin.json.online, null);
+    assert.equal(checkingAdmin.json.checking, true);
+    assert.equal(checkingAdmin.json.updatedAt, null);
+    assert.equal(checkingAdmin.json.nextUpdateAt, null);
+    assert.equal(checkingAdmin.json.serverNow, currentTime);
+
+    // 2. Unauthenticated POST /api/status/refresh => 401; missing CSRF => 403.
+    const unauthRefresh = await request(env.port, {
+      method: 'POST',
+      path: '/api/status/refresh',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(unauthRefresh.status, 401);
+
+    const noCsrfRefresh = await request(env.port, {
+      method: 'POST',
+      path: '/api/status/refresh',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar) },
+      body: '{}',
+    });
+    assert.equal(noCsrfRefresh.status, 403);
+    assert.equal(noCsrfRefresh.json.code, 'CSRF');
+    assert.equal(rconCalls, 0);
+
+    // 3. Start server polling (10s interval) -> runs initial poll and schedules nextUpdateAt = now + 10000.
+    env.ctx.publicStatus.start();
+    // Wait for the initial microtask poll to complete.
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(rconCalls, 1);
+    assert.equal(scheduled.size, 1);
+    const firstTimer = [...scheduled.values()][0];
+    assert.equal(firstTimer.delay, 10000);
+
+    // 4. Admin GET /api/status and public GET /api/public/status read cache without extra RCON calls.
+    currentTime += 3000;
+    const admin1 = await request(env.port, {
+      path: '/api/status',
+      headers: { cookie: cookieHeader(jar) },
+    });
+    const pub1 = await request(env.port, { path: '/api/public/status' });
+    assert.equal(rconCalls, 1);
+    assert.equal(admin1.status, 200);
+    assert.equal(admin1.json.online, true);
+    assert.equal(admin1.json.hostname, 'Schedule Test');
+    assert.equal(admin1.json.map, 'c2m1_highway');
+    assert.equal(admin1.json.humans, 1);
+    assert.equal(admin1.json.bots, 1);
+    assert.equal(admin1.json.maxPlayers, 8);
+    assert.equal(admin1.json.players.length, 2);
+    assert.equal(admin1.json.players[0].uniqueid, 'STEAM_1:0:999');
+    assert.ok(admin1.json.raw.includes('Schedule Test'));
+    assert.equal(admin1.json.updatedAt, 1_700_000_000_000);
+    assert.equal(admin1.json.nextUpdateAt, 1_700_000_010_000);
+    assert.equal(admin1.json.serverNow, 1_700_000_003_000);
+
+    assert.equal(pub1.status, 200);
+    assert.equal(pub1.json.updatedAt, 1_700_000_000_000);
+    assert.equal(pub1.json.nextUpdateAt, 1_700_000_010_000);
+    assert.equal(pub1.json.serverNow, 1_700_000_003_000);
+
+    // 5. Forced refresh triggers exactly one extra RCON call, updates shared cache, and resets nextUpdateAt.
+    currentTime += 1000; // 1_700_000_004_000
+    currentMap = 'c2m2_fairgrounds';
+    const forced1 = await request(env.port, {
+      method: 'POST',
+      path: '/api/status/refresh',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': csrf,
+      },
+      body: '{}',
+    });
+    assert.equal(forced1.status, 200);
+    assert.equal(rconCalls, 2);
+    assert.equal(forced1.json.refreshed, true);
+    assert.equal(forced1.json.map, 'c2m2_fairgrounds');
+    assert.equal(forced1.json.updatedAt, 1_700_000_004_000);
+    assert.equal(forced1.json.nextUpdateAt, 1_700_000_014_000);
+    assert.equal(forced1.json.serverNow, 1_700_000_004_000);
+    assert.equal(firstTimer.cleared, true, 'previous background timer must be cleared on forced refresh');
+    assert.equal(scheduled.size, 1);
+
+    // Public endpoint immediately sees the updated map and new schedule without calling RCON.
+    const pubAfterForce = await request(env.port, { path: '/api/public/status' });
+    assert.equal(rconCalls, 2);
+    assert.equal(pubAfterForce.json.map, 'c2m2_fairgrounds');
+    assert.equal(pubAfterForce.json.updatedAt, 1_700_000_004_000);
+    assert.equal(pubAfterForce.json.nextUpdateAt, 1_700_000_014_000);
+
+    // 6. Second forced refresh within 2s does NOT issue another RCON call and returns refreshed: false.
+    currentTime += 1500; // 1_700_000_005_500 (< 2000ms since 004_000)
+    currentMap = 'c2m3_coaster';
+    const forcedTooSoon = await request(env.port, {
+      method: 'POST',
+      path: '/api/status/refresh',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': csrf,
+      },
+      body: '{}',
+    });
+    assert.equal(forcedTooSoon.status, 200);
+    assert.equal(rconCalls, 2);
+    assert.equal(forcedTooSoon.json.refreshed, false);
+    assert.equal(forcedTooSoon.json.map, 'c2m2_fairgrounds');
+    assert.equal(forcedTooSoon.json.updatedAt, 1_700_000_004_000);
+    assert.equal(forcedTooSoon.json.nextUpdateAt, 1_700_000_014_000);
+    assert.equal(forcedTooSoon.json.serverNow, 1_700_000_005_500);
+
+    // 7. After >= 2s, forced refresh works again; concurrent in-flight poll is joined without extra RCON.
+    currentTime += 500; // 1_700_000_006_000 (2000ms since 004_000)
+    let releaseHold;
+    holdPoll = new Promise((resolve) => { releaseHold = resolve; });
+    const reqA = request(env.port, {
+      method: 'POST',
+      path: '/api/status/refresh',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': csrf,
+      },
+      body: '{}',
+    });
+    const reqB = request(env.port, {
+      method: 'POST',
+      path: '/api/status/refresh',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': csrf,
+      },
+      body: '{}',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    releaseHold();
+    const [resA, resB] = await Promise.all([reqA, reqB]);
+    holdPoll = null;
+    assert.equal(rconCalls, 3, 'concurrent forced refresh should join the in-flight poll');
+    assert.equal(resA.status, 200);
+    assert.equal(resB.status, 200);
+    assert.equal(resA.json.map, 'c2m3_coaster');
+    assert.equal(resB.json.map, 'c2m3_coaster');
+    assert.equal(resA.json.nextUpdateAt, 1_700_000_016_000);
+  } finally {
+    await env.close();
+  }
+});

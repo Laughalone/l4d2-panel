@@ -43,6 +43,7 @@ function defaults() {
     lockout: { maxFailures: 5, windowMinutes: 15, lockoutMinutes: 15, ipMaxFailures: 30 },
     limits: { maxEditBytes: 1500000, rconQueue: 8 },
     logs: { retentionDays: 180 },
+    status: { pollSeconds: 15 },
     update: {
       enabled: true,
       repo: 'Laughalone/l4d2-panel',
@@ -149,6 +150,12 @@ function finalize(config, panelRoot, meta) {
   }
   if (!Number.isInteger(config.logs.retentionDays) || config.logs.retentionDays < 0 || config.logs.retentionDays > 3650) {
     throw new PanelError('logs.retentionDays 必須是 0 到 3650 的整數。', 'CONFIG', 500);
+  }
+  if (!isPlainObject(config.status)) {
+    throw new PanelError('status 必須是物件。', 'CONFIG', 500);
+  }
+  if (!Number.isInteger(config.status.pollSeconds) || config.status.pollSeconds < 3 || config.status.pollSeconds > 120) {
+    throw new PanelError('status.pollSeconds 必須是 3 到 120 的整數。', 'CONFIG', 500);
   }
   const gameDir = path.resolve(config.server.gameDir);
   const serverRoot = path.resolve(config.server.root);

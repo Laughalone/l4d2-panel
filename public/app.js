@@ -1,13 +1,16 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const STATUS_POLL_MS = 15000;
+  const FALLBACK_STATUS_MS = 15000;
+  const MIN_STATUS_DELAY_MS = 1000;
+  const STATUS_JITTER_MS = 500;
+  const ADMIN_VIEWS = ['dashboard', 'plugins', 'files', 'logs', 'tls', 'audit'];
   const state = {
+    mode: 'public',
     user: null,
     csrf: '',
+    me: null,
+    mapsLoaded: false,
     view: 'dashboard',
-    statusTimer: null,
-    statusNextAt: 0,
-    statusInFlight: false,
     logTimer: null,
     logGroup: 'server',
     logGroupTouched: false,
@@ -102,9 +105,10 @@
     }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && !options.allow401) {
-      showLogin();
+      if (data.code !== 'BAD_PASSWORD') handleAuthExpired();
       const err = new Error(data.error || '尚未登入');
       err.status = 401;
+      err.code = data.code;
       throw err;
     }
     if (!res.ok) {
@@ -121,21 +125,355 @@
     state.updateTimer = null;
   }
 
-  function showLogin() {
+  function hashView() {
+    const name = (location.hash || '').replace(/^#\/?/, '');
+    return ADMIN_VIEWS.includes(name) ? name : null;
+  }
+
+  function updatePublicAdminButton() {
+    const btn = $('publicAdminBtn');
+    if (btn) btn.textContent = state.user ? '管理後台' : '管理員登入';
+  }
+
+  function publicBanner(message) {
+    const el = $('publicBanner');
+    if (!el) return;
+    if (!message) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = message;
+  }
+
+  function setPublicCountdown(text) {
+    const el = $('publicCountdown');
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function computeStatusSchedule(data, nowMs) {
+    if (data && typeof data.nextUpdateAt === 'number' && typeof data.serverNow === 'number') {
+      const remainingMs = data.nextUpdateAt - data.serverNow;
+      return {
+        targetLocalAt: nowMs + remainingMs,
+        fetchDelayMs: Math.max(MIN_STATUS_DELAY_MS, remainingMs + STATUS_JITTER_MS),
+      };
+    }
+    return {
+      targetLocalAt: nowMs + FALLBACK_STATUS_MS,
+      fetchDelayMs: FALLBACK_STATUS_MS,
+    };
+  }
+
+  function createStatusScheduler({ fetcher, onData, onError, setCountdown }) {
+    let active = false;
+    let fetchTimer = null;
+    let countdownTimer = null;
+    let targetLocalAt = 0;
+    let inFlight = false;
+    let generation = 0;
+
+    function clearTimers() {
+      if (fetchTimer) {
+        clearTimeout(fetchTimer);
+        fetchTimer = null;
+      }
+      if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    }
+
+    function renderCountdown() {
+      if (!active) {
+        setCountdown('');
+        return;
+      }
+      if (inFlight) {
+        setCountdown('更新中');
+        return;
+      }
+      if (document.hidden || !targetLocalAt) {
+        setCountdown('');
+        return;
+      }
+      const remainingMs = targetLocalAt - Date.now();
+      if (remainingMs <= 0) {
+        setCountdown('即將更新');
+        return;
+      }
+      setCountdown(`${Math.ceil(remainingMs / 1000)} 秒後更新`);
+    }
+
+    function ensureCountdownTimer() {
+      if (countdownTimer || !active || document.hidden) return;
+      countdownTimer = setInterval(renderCountdown, 500);
+    }
+
+    function scheduleFetch(delayMs) {
+      if (fetchTimer) {
+        clearTimeout(fetchTimer);
+        fetchTimer = null;
+      }
+      if (!active || document.hidden) return;
+      const gen = generation;
+      fetchTimer = setTimeout(() => {
+        fetchTimer = null;
+        if (active && gen === generation && !document.hidden) refresh();
+      }, delayMs);
+    }
+
+    async function refresh(options) {
+      if (!active || inFlight) return;
+      if (fetchTimer) {
+        clearTimeout(fetchTimer);
+        fetchTimer = null;
+      }
+      inFlight = true;
+      const gen = generation;
+      renderCountdown();
+      let delayMs = FALLBACK_STATUS_MS;
+      try {
+        const data = await fetcher(options);
+        if (!active || gen !== generation) return;
+        onData(data);
+        const sched = computeStatusSchedule(data, Date.now());
+        targetLocalAt = sched.targetLocalAt;
+        delayMs = sched.fetchDelayMs;
+      } catch (err) {
+        if (!active || gen !== generation) return;
+        onError(err);
+        targetLocalAt = Date.now() + FALLBACK_STATUS_MS;
+        delayMs = FALLBACK_STATUS_MS;
+      } finally {
+        if (!active || gen !== generation) return;
+        inFlight = false;
+        if (!document.hidden) {
+          ensureCountdownTimer();
+          scheduleFetch(delayMs);
+        }
+        renderCountdown();
+      }
+    }
+
+    function start() {
+      stop();
+      active = true;
+      if (!document.hidden) {
+        ensureCountdownTimer();
+        refresh();
+      }
+    }
+
+    function stop() {
+      active = false;
+      generation += 1;
+      clearTimers();
+      targetLocalAt = 0;
+      inFlight = false;
+      setCountdown('');
+    }
+
+    function handleVisibilityChange() {
+      if (!active) return;
+      if (document.hidden) {
+        clearTimers();
+        renderCountdown();
+      } else {
+        ensureCountdownTimer();
+        refresh();
+      }
+    }
+
+    return { start, stop, refresh, handleVisibilityChange };
+  }
+
+  function renderPublicStatus(data) {
+    const pill = $('publicStatusPill');
+    if (data.online === true) {
+      pill.textContent = '線上';
+      pill.className = 'pill ok';
+      $('publicHostname').textContent = data.hostname || '—';
+      $('publicMap').textContent = data.map || '—';
+      if (data.players != null && data.maxPlayers != null) {
+        $('publicPlayers').textContent = `${data.players} / ${data.maxPlayers}`;
+      } else if (data.players != null) {
+        $('publicPlayers').textContent = String(data.players);
+      } else {
+        $('publicPlayers').textContent = '—';
+      }
+      $('publicOnlineText').textContent = '線上';
+    } else if (data.online === false) {
+      pill.textContent = '離線';
+      pill.className = 'pill bad';
+      $('publicHostname').textContent = '—';
+      $('publicMap').textContent = '—';
+      $('publicPlayers').textContent = '—';
+      $('publicOnlineText').textContent = '離線';
+    } else {
+      pill.textContent = '檢查中';
+      pill.className = 'pill';
+      $('publicHostname').textContent = '—';
+      $('publicMap').textContent = '—';
+      $('publicPlayers').textContent = '—';
+      $('publicOnlineText').textContent = '檢查中';
+    }
+    $('publicUpdatedAt').textContent = data.updatedAt ? `更新於 ${formatTime(data.updatedAt)}` : '';
+
+    const list = Array.isArray(data.list) ? data.list : [];
+    const body = $('publicPlayerRows');
+    body.replaceChildren();
+    const table = $('publicPlayersTable');
+    const empty = $('publicPlayersEmpty');
+    if (list.length > 0) {
+      table.hidden = false;
+      empty.hidden = true;
+      for (const player of list) {
+        const tr = document.createElement('tr');
+        const nameTd = document.createElement('td');
+        nameTd.dataset.label = '名稱';
+        const nameWrap = document.createElement('span');
+        nameWrap.appendChild(document.createTextNode(player.name || '—'));
+        if (player.bot) {
+          const botTag = document.createElement('span');
+          botTag.className = 'muted small';
+          botTag.textContent = ' (Bot)';
+          nameWrap.appendChild(botTag);
+        }
+        nameTd.appendChild(nameWrap);
+        tr.appendChild(nameTd);
+
+        const cells = [
+          ['延遲', player.ping !== '' && player.ping != null ? `${player.ping} ms` : '—'],
+          ['連線時間', player.connected || '—'],
+        ];
+        for (const [label, value] of cells) {
+          const td = document.createElement('td');
+          td.dataset.label = label;
+          td.textContent = value;
+          tr.appendChild(td);
+        }
+        body.appendChild(tr);
+      }
+    } else {
+      table.hidden = true;
+      empty.hidden = false;
+      if (data.online === true) empty.textContent = '目前沒有玩家在線。';
+      else if (data.online === false) empty.textContent = '伺服器目前離線。';
+      else empty.textContent = '正在取得伺服器狀態…';
+    }
+  }
+
+  const publicStatusScheduler = createStatusScheduler({
+    fetcher: () => api('/api/public/status', { allow401: true }),
+    onData: (data) => {
+      publicBanner('');
+      renderPublicStatus(data);
+    },
+    onError: (err) => {
+      publicBanner(err.message);
+    },
+    setCountdown: setPublicCountdown,
+  });
+
+  function refreshPublicStatus() {
+    return publicStatusScheduler.refresh();
+  }
+
+  function startPublicStatus() {
+    if (state.mode !== 'public') {
+      publicStatusScheduler.stop();
+      return;
+    }
+    publicStatusScheduler.start();
+  }
+
+  function stopPublicStatus() {
+    publicStatusScheduler.stop();
+  }
+
+  function closeLoginModal() {
+    const dialog = $('loginDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openLoginModal() {
+    $('loginError').hidden = true;
+    $('loginError').textContent = '';
+    $('password').value = '';
+    prepareLogin();
+    const dialog = $('loginDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    $('username').focus();
+  }
+
+  function clearSessionState() {
     state.user = null;
     state.csrf = '';
+    state.me = null;
+    state.mapsLoaded = false;
+  }
+
+  function showPublic() {
+    state.mode = 'public';
     stopStatus();
     stopLogs();
     stopUpdatePoll();
     $('appView').hidden = true;
-    $('loginView').hidden = false;
+    $('publicView').hidden = false;
+    updatePublicAdminButton();
+    startPublicStatus();
+  }
+
+  function handleAuthExpired() {
+    clearSessionState();
+    showPublic();
+    openLoginModal();
+  }
+
+  function applyMe(me) {
+    state.user = me.user.username;
+    state.csrf = me.csrfToken;
+    state.me = me;
+    $('who').textContent = state.user;
+    $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
+    $('versionPill').textContent = `版本 ${me.version || '—'}`;
+    updatePublicAdminButton();
   }
 
   function showApp() {
-    $('loginView').hidden = true;
+    state.mode = 'admin';
+    stopPublicStatus();
+    closeLoginModal();
+    $('publicView').hidden = true;
     $('appView').hidden = false;
     $('who').textContent = state.user;
     route();
+    refreshUpdate().catch(() => {});
+    startUpdatePoll();
+    if (!state.mapsLoaded) {
+      state.mapsLoaded = true;
+      loadMaps().catch((err) => {
+        state.mapsLoaded = false;
+        toast(err.message, 'bad');
+      });
+    }
+  }
+
+  function syncNavigation() {
+    const target = hashView();
+    if (target) {
+      if (state.user) {
+        if (state.mode !== 'admin') showApp();
+        else route();
+      } else {
+        if (state.mode !== 'public') showPublic();
+        openLoginModal();
+      }
+      return;
+    }
+    if (state.mode !== 'public') showPublic();
   }
 
   function confirmAction({ title, body, danger }) {
@@ -189,7 +527,6 @@
     if (view !== 'logs') stopLogs();
     if (view === 'dashboard') {
       startStatus();
-      refreshStatus();
       loadLaunch();
     }
     if (view === 'plugins') loadPlugins();
@@ -204,94 +541,84 @@
     if (el && el.textContent !== text) el.textContent = text;
   }
 
-  function renderStatusCountdown() {
-    if (!state.statusTimer || !state.statusNextAt) {
-      setStatusCountdown('');
-      return;
+  function renderAdminStatus(data) {
+    const pill = $('connPill');
+    if (data.online === true) {
+      banner('');
+      pill.textContent = '線上';
+      pill.className = 'pill ok';
+      $('hostname').textContent = data.hostname || '—';
+      $('mapName').textContent = data.map || '—';
+      const humans = data.humans == null ? '?' : data.humans;
+      const max = data.maxPlayers == null ? '?' : data.maxPlayers;
+      $('playerCount').textContent = `${humans} / ${max}`;
+      $('onlineText').textContent = 'RCON 已連線';
+    } else if (data.online === false) {
+      pill.textContent = '離線';
+      pill.className = 'pill bad';
+      $('onlineText').textContent = '無法連線';
+      $('hostname').textContent = '—';
+      $('mapName').textContent = '—';
+      $('playerCount').textContent = '—';
+      banner(data.error || '無法連線至 RCON。');
+    } else {
+      banner('');
+      pill.textContent = '檢查中';
+      pill.className = 'pill';
+      $('onlineText').textContent = '檢查中';
+      $('hostname').textContent = '—';
+      $('mapName').textContent = '—';
+      $('playerCount').textContent = '—';
     }
-    if (state.statusInFlight) {
-      setStatusCountdown('更新中');
-      return;
+    $('statusRaw').textContent = data.raw || data.error || '';
+    const body = $('playerRows');
+    body.replaceChildren();
+    const players = data.players || [];
+    const empty = $('playersEmpty');
+    empty.hidden = players.length > 0;
+    if (players.length === 0) {
+      empty.textContent = data.online == null ? '正在取得伺服器狀態…' : '尚無玩家資料。';
     }
-    const remainingMs = state.statusNextAt - Date.now();
-    if (remainingMs <= 0) {
-      setStatusCountdown('即將更新');
-      return;
+    for (const player of players) {
+      const tr = document.createElement('tr');
+      for (const value of [player.name, player.uniqueid, player.connected, player.ping, player.state]) {
+        const td = document.createElement('td');
+        td.textContent = value || '';
+        tr.appendChild(td);
+      }
+      body.appendChild(tr);
     }
-    setStatusCountdown(`${Math.ceil(remainingMs / 1000)} 秒後更新`);
   }
 
-  function tickStatus() {
-    if (!state.statusTimer) return;
-    if (state.view === 'dashboard' && !document.hidden && !state.statusInFlight && state.statusNextAt && Date.now() >= state.statusNextAt) {
-      refreshStatus();
-      return;
-    }
-    renderStatusCountdown();
-  }
-
-  async function refreshStatus() {
-    if (state.statusInFlight) return;
-    state.statusInFlight = true;
-    if (state.statusTimer) state.statusNextAt = Date.now() + STATUS_POLL_MS;
-    renderStatusCountdown();
-    try {
-      const data = await api('/api/status');
-      const pill = $('connPill');
-      if (data.online) {
-        pill.textContent = '線上';
-        pill.className = 'pill ok';
-        $('hostname').textContent = data.hostname || '—';
-        $('mapName').textContent = data.map || '—';
-        const humans = data.humans == null ? '?' : data.humans;
-        const max = data.maxPlayers == null ? '?' : data.maxPlayers;
-        $('playerCount').textContent = `${humans} / ${max}`;
-        $('onlineText').textContent = 'RCON 已連線';
-      } else {
-        pill.textContent = '離線';
-        pill.className = 'pill bad';
-        $('onlineText').textContent = '無法連線';
-        $('hostname').textContent = '—';
-        $('mapName').textContent = '—';
-        $('playerCount').textContent = '—';
-        banner(data.error || '無法連線至 RCON。');
-      }
-      $('statusRaw').textContent = data.raw || data.error || '';
-      const body = $('playerRows');
-      body.replaceChildren();
-      const players = data.players || [];
-      $('playersEmpty').hidden = players.length > 0;
-      for (const player of players) {
-        const tr = document.createElement('tr');
-        for (const value of [player.name, player.uniqueid, player.connected, player.ping, player.state]) {
-          const td = document.createElement('td');
-          td.textContent = value || '';
-          tr.appendChild(td);
-        }
-        body.appendChild(tr);
-      }
-    } catch (err) {
+  const adminStatusScheduler = createStatusScheduler({
+    fetcher: (options) => (
+      options && options.force
+        ? api('/api/status/refresh', { method: 'POST', body: {} })
+        : api('/api/status')
+    ),
+    onData: (data) => {
+      renderAdminStatus(data);
+    },
+    onError: (err) => {
       if (err.status !== 401) banner(err.message);
-    } finally {
-      state.statusInFlight = false;
-      if (state.statusTimer) state.statusNextAt = Date.now() + STATUS_POLL_MS;
-      renderStatusCountdown();
-    }
+    },
+    setCountdown: setStatusCountdown,
+  });
+
+  function refreshStatus(options) {
+    return adminStatusScheduler.refresh(options);
   }
 
   function startStatus() {
-    stopStatus();
-    if (state.view !== 'dashboard') return;
-    state.statusNextAt = Date.now() + STATUS_POLL_MS;
-    state.statusTimer = setInterval(tickStatus, 500);
-    renderStatusCountdown();
+    if (state.mode !== 'admin' || state.view !== 'dashboard') {
+      adminStatusScheduler.stop();
+      return;
+    }
+    adminStatusScheduler.start();
   }
 
   function stopStatus() {
-    clearInterval(state.statusTimer);
-    state.statusTimer = null;
-    state.statusNextAt = 0;
-    setStatusCountdown('');
+    adminStatusScheduler.stop();
   }
 
   async function loadMaps() {
@@ -1245,6 +1572,29 @@
     }
   }
 
+  $('publicAdminBtn').addEventListener('click', () => {
+    if (state.user) {
+      history.pushState(null, '', '/#/dashboard');
+      showApp();
+      return;
+    }
+    openLoginModal();
+  });
+
+  $('publicHomeBtn').addEventListener('click', () => {
+    if (location.hash) history.pushState(null, '', '/');
+    showPublic();
+  });
+
+  $('publicRefreshBtn').addEventListener('click', () => {
+    refreshPublicStatus();
+  });
+
+  $('loginCancel').addEventListener('click', () => {
+    $('password').value = '';
+    closeLoginModal();
+  });
+
   $('loginForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     $('loginError').hidden = true;
@@ -1258,15 +1608,10 @@
       state.user = data.user.username;
       state.csrf = data.csrfToken;
       $('password').value = '';
-      if (data.rcon) $('hostLine').textContent = '';
-      showApp();
       const me = await api('/api/me');
-      $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
-      $('versionPill').textContent = `版本 ${me.version || '—'}`;
-      await loadMaps();
-      startStatus();
-      refreshUpdate().catch(() => {});
-      startUpdatePoll();
+      applyMe(me);
+      if (!hashView()) history.pushState(null, '', '/#/dashboard');
+      showApp();
     } catch (err) {
       $('loginError').hidden = false;
       $('loginError').textContent = err.message;
@@ -1279,8 +1624,9 @@
     } catch {
       // The session is cleared locally either way.
     }
-    showLogin();
-    prepareLogin();
+    clearSessionState();
+    if (location.hash) history.replaceState(null, '', '/');
+    showPublic();
   });
 
   document.querySelectorAll('[data-nav]').forEach((button) => {
@@ -1288,14 +1634,14 @@
       location.hash = `#/${button.dataset.nav}`;
     });
   });
-  window.addEventListener('hashchange', () => {
-    if (state.user) route();
-  });
+  window.addEventListener('hashchange', syncNavigation);
+  window.addEventListener('popstate', syncNavigation);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.statusTimer) tickStatus();
+    publicStatusScheduler.handleVisibilityChange();
+    adminStatusScheduler.handleVisibilityChange();
   });
   $('refreshStatus').addEventListener('click', () => {
-    refreshStatus();
+    refreshStatus({ force: true });
     loadLaunch();
   });
   $('launchSave').addEventListener('click', () => saveLaunch(false));
@@ -1343,7 +1689,7 @@
       const data = await api('/api/actions/changelevel', { method: 'POST', body: { map, confirm: true } });
       $('quickOut').textContent = data.output || '已送出。';
       toast('已送出換圖。', 'ok');
-      refreshStatus();
+      refreshStatus({ force: true });
     } catch (err) {
       toast(err.message, 'bad');
     }
@@ -1443,7 +1789,7 @@
     } catch (err) {
       if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
         $('tlsAuthDialog').close();
-        showLogin();
+        handleAuthExpired();
         return;
       }
       $('tlsAuthError').hidden = false;
@@ -1581,7 +1927,7 @@
 
   async function prepareLogin() {
     try {
-      const status = await api('/api/setup-status');
+      const status = await api('/api/setup-status', { allow401: true });
       $('setupHint').hidden = !status.needsPasswordSetup;
       $('loginVersion').textContent = status.version || '—';
     } catch (err) {
@@ -1592,30 +1938,29 @@
 
   async function boot() {
     loadHistory();
+    const target = hashView();
+    if (!target) {
+      showPublic();
+      try {
+        const me = await api('/api/me', { allow401: true });
+        if (me && me.user) applyMe(me);
+      } catch {
+        // Not logged in; stay on the public homepage.
+      }
+      return;
+    }
     try {
       const me = await api('/api/me', { allow401: true });
-      if (!me.user) {
-        showLogin();
-        await prepareLogin();
+      if (me && me.user) {
+        applyMe(me);
+        showApp();
         return;
       }
-      state.user = me.user.username;
-      state.csrf = me.csrfToken;
-      $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
-      $('versionPill').textContent = `版本 ${me.version || '—'}`;
-      showApp();
-      refreshUpdate().catch(() => {});
-      startUpdatePoll();
-      try {
-        await loadMaps();
-      } catch (err) {
-        toast(err.message, 'bad');
-      }
-      startStatus();
     } catch {
-      showLogin();
-      await prepareLogin();
+      // Not logged in.
     }
+    showPublic();
+    openLoginModal();
   }
 
   boot();

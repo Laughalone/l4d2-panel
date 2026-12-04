@@ -50,6 +50,9 @@
   "logs": {
     "retentionDays": 180
   },
+  "status": {
+    "pollSeconds": 15
+  },
   "update": {
     "enabled": true,
     "repo": "Laughalone/l4d2-panel",
