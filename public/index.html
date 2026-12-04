@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>L4D2 指揮面板</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="loginView" class="login-wrap">
+    <form id="loginForm" class="card login-card">
+      <p class="eyebrow">Left 4 Dead 2</p>
+      <h1>指揮面板</h1>
+      <p class="muted">Source 專用伺服器管理。可從總覽啟動 srcds，並用 RCON 操作插件與換圖。</p>
+      <p id="setupHint" class="banner warn" hidden>尚未設定管理員密碼。請在伺服器上執行 <code>npm run set-password -- admin</code></p>
+      <label for="username">帳號</label>
+      <input id="username" name="username" autocomplete="username" required>
+      <label for="password">密碼</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <p id="loginError" class="form-error" hidden></p>
+      <button class="primary" type="submit">登入</button>
+      <p class="muted small">版本 <span id="loginVersion">—</span></p>
+    </form>
+  </div>
+
+  <div id="appView" hidden>
+    <header class="top">
+      <div class="brand">
+        <img src="/favicon.svg" alt="" width="36" height="36">
+        <div>
+          <strong>L4D2 指揮面板</strong>
+          <div class="muted small" id="hostLine">RCON</div>
+        </div>
+      </div>
+      <div class="top-meta">
+        <span id="connPill" class="pill">連線中</span>
+        <span id="who" class="muted"></span>
+        <button id="logoutBtn" class="ghost" type="button">登出</button>
+      </div>
+    </header>
+    <div class="shell">
+      <nav class="nav" aria-label="主要">
+        <button type="button" data-nav="dashboard" class="active">總覽</button>
+        <button type="button" data-nav="plugins">插件</button>
+        <button type="button" data-nav="files">檔案</button>
+        <button type="button" data-nav="logs">日誌</button>
+        <button type="button" data-nav="audit">稽核</button>
+      </nav>
+      <main>
+        <p id="banner" class="banner" hidden></p>
+
+        <section data-view="dashboard">
+          <div class="section-head">
+            <h2>總覽</h2>
+            <button id="refreshStatus" class="ghost" type="button">重新整理</button>
+          </div>
+          <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。若 srcds 已在執行，啟動會被拒絕。停止會送出 RCON quit。</p>
+          <form id="launchForm" class="card">
+            <div class="section-head">
+              <h3>啟動伺服器</h3>
+              <span id="launchState" class="pill">檢查中</span>
+            </div>
+            <p id="launchExe" class="muted small"></p>
+            <div class="launch-grid">
+              <label class="check"><input id="launchConsole" type="checkbox" checked>顯示主控台 (-console)</label>
+              <label class="check"><input id="launchTables" type="checkbox" checked>字串表 (-stringtables)</label>
+              <div>
+                <label for="launchGame">遊戲</label>
+                <input id="launchGame" value="left4dead2" autocomplete="off" spellcheck="false">
+              </div>
+              <div>
+                <label for="launchMap">地圖 (+map)</label>
+                <input id="launchMap" value="c2m1_highway" autocomplete="off" spellcheck="false">
+              </div>
+              <div>
+                <label for="launchMax">人數 (-maxplayers)</label>
+                <input id="launchMax" type="number" min="1" max="32" value="31">
+              </div>
+              <div>
+                <label for="launchPort">連接埠 (-port)</label>
+                <input id="launchPort" type="number" min="1" max="65535" value="27015">
+              </div>
+              <div>
+                <label for="launchTick">Tick (-tickrate)</label>
+                <input id="launchTick" type="number" min="10" max="128" value="64">
+              </div>
+              <div>
+                <label for="launchLan">sv_lan</label>
+                <select id="launchLan">
+                  <option value="0" selected>0（網際網路）</option>
+                  <option value="1">1（僅區網）</option>
+                </select>
+              </div>
+              <div class="wide">
+                <label for="launchExec">要 exec 的 cfg（逗號分隔）</label>
+                <input id="launchExec" value="server.cfg, ban.cfg" autocomplete="off" spellcheck="false">
+              </div>
+              <label class="check"><input id="launchLog" type="checkbox" checked>寫入日誌 (+log on)</label>
+              <div class="wide">
+                <label for="launchExtra">額外參數</label>
+                <input id="launchExtra" placeholder="+ip 192.168.8.169" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <p class="muted small">預覽與實際參數相同；遊戲名與地圖名會加引號，只是顯示用。Windows 會開一個新的主控台視窗。啟動後會再確認約 8 秒，若行程立刻結束會顯示失敗，而不是當成已啟動。</p>
+            <pre id="launchPreview" class="terminal"></pre>
+            <div class="row">
+              <button id="launchSave" class="ghost" type="button">儲存參數</button>
+              <button id="launchStart" class="primary" type="button">啟動伺服器</button>
+              <button id="launchStop" class="danger" type="button">停止伺服器</button>
+              <button id="launchKill" class="danger" type="button">強制結束伺服器</button>
+            </div>
+            <div class="launch-grid">
+              <label class="check wide"><input id="autoStartEnabled" type="checkbox" checked>開機登入後自動啟動</label>
+              <div>
+                <label for="autoStartDelay">延遲秒數</label>
+                <input id="autoStartDelay" type="number" min="0" max="180" value="20">
+              </div>
+            </div>
+            <p class="muted small">每個開機時段只會自動啟動一次。之後若只是重開面板（例如更新檔案），不會再啟動 srcds。預設延遲 20 秒，等網路起來。</p>
+            <p id="autoStartResult" class="muted small">上次自動啟動：讀取中。</p>
+            <button id="autoStartSave" class="ghost" type="button">儲存自動啟動</button>
+          </form>
+          <div class="cards">
+            <article class="card stat"><span>主機名稱</span><strong id="hostname">—</strong></article>
+            <article class="card stat"><span>地圖</span><strong id="mapName">—</strong></article>
+            <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
+            <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
+          </div>
+          <div class="card">
+            <h3>玩家</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th></tr></thead>
+                <tbody id="playerRows"></tbody>
+              </table>
+            </div>
+            <p id="playersEmpty" class="muted">尚無玩家資料。</p>
+            <details>
+              <summary>原始 status</summary>
+              <pre id="statusRaw" class="terminal"></pre>
+            </details>
+          </div>
+          <div class="split">
+            <form id="mapForm" class="card">
+              <h3>更換地圖</h3>
+              <label for="mapSelect">地圖</label>
+              <select id="mapSelect"></select>
+              <p class="muted small">官方戰役一律列出。maps 資料夾裡的其他 .bsp 會出現在「其他 / 自訂」。打包在 VPK 裡的圖可用下方主控台 changelevel。</p>
+              <button class="primary" type="submit">更換地圖</button>
+            </form>
+            <div class="card">
+              <h3>插件快捷</h3>
+              <div class="row">
+                <button id="btnPluginList" class="ghost" type="button">sm plugins list</button>
+                <button id="btnPluginRefresh" class="ghost" type="button">重新整理插件</button>
+              </div>
+              <label for="reloadName">重新載入</label>
+              <div class="row">
+                <input id="reloadName" placeholder="plugin.smx" autocomplete="off">
+                <button id="btnReload" class="primary" type="button">重新載入</button>
+              </div>
+              <pre id="quickOut" class="terminal"></pre>
+            </div>
+          </div>
+          <div class="card">
+            <h3>RCON 主控台</h3>
+            <p class="muted small">主控台拒絕 quit、exit、_restart、crash、shutdown。要關伺服器請用上方的停止按鈕。方向鍵可翻歷史指令。</p>
+            <pre id="consoleOut" class="terminal tall"></pre>
+            <form id="consoleForm" class="row">
+              <input id="consoleIn" placeholder="status" autocomplete="off" spellcheck="false">
+              <button class="primary" type="submit">執行</button>
+            </form>
+          </div>
+        </section>
+
+        <section data-view="plugins" hidden>
+          <div class="section-head">
+            <h2>插件</h2>
+            <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
+          </div>
+          <div class="card" id="gitCard">
+            <div class="section-head">
+              <h3>Git</h3>
+              <div class="row">
+                <button id="gitStatusBtn" class="ghost" type="button">查看狀態</button>
+                <button id="gitPullBtn" class="primary" type="button">快轉拉取</button>
+              </div>
+            </div>
+            <p id="gitSummary" class="muted">尚未讀取。</p>
+            <pre id="gitOut" class="terminal" hidden></pre>
+          </div>
+          <div class="row filters">
+            <input id="pluginFilter" placeholder="篩選檔名" autocomplete="off">
+            <label class="check"><input id="pluginNeeds" type="checkbox">只看需要處理</label>
+          </div>
+          <div id="pluginWarnings"></div>
+          <div class="table-wrap">
+            <table class="plugins">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>原始碼</th>
+                  <th>插件</th>
+                  <th>狀態</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="pluginRows"></tbody>
+            </table>
+          </div>
+          <p id="pluginsEmpty" class="muted" hidden>沒有符合的插件。</p>
+          <div class="card">
+            <div class="row">
+              <button id="compileBtn" class="primary" type="button">編譯選取的原始碼</button>
+              <span class="muted small">輸出到面板的 staging，不會直接覆蓋 plugins。</span>
+            </div>
+            <pre id="compileOut" class="terminal tall"></pre>
+          </div>
+          <div class="card">
+            <h3>備份與還原</h3>
+            <div class="row">
+              <input id="backupName" placeholder="plugin.smx" autocomplete="off">
+              <button id="loadBackups" class="ghost" type="button">查看備份</button>
+            </div>
+            <div id="backupList" class="stack"></div>
+          </div>
+        </section>
+
+        <section data-view="files" hidden>
+          <div class="section-head">
+            <h2>檔案</h2>
+            <div class="row">
+              <button id="fileRefresh" class="ghost" type="button">重新整理</button>
+              <button id="pushBtn" class="danger" type="button">推送到遠端</button>
+            </div>
+          </div>
+          <p class="muted">可編輯 cfg、addons/sourcemod/configs，以及 scripting 的 .sp / .inc。儲存前會顯示差異並先備份。推送是獨立按鈕，不會在儲存時執行。</p>
+          <div class="file-layout">
+            <div class="card file-tree">
+              <div id="rootTabs" class="row wrap"></div>
+              <p id="crumb" class="muted small"></p>
+              <div id="fileList" class="stack"></div>
+            </div>
+            <div class="card editor-card">
+              <div class="section-head">
+                <h3 id="editorTitle">尚未開啟檔案</h3>
+                <button id="diffBtn" class="primary" type="button" disabled>預覽並儲存</button>
+              </div>
+              <textarea id="editor" spellcheck="false" disabled></textarea>
+            </div>
+          </div>
+        </section>
+
+        <section data-view="logs" hidden>
+          <div class="section-head">
+            <h2>日誌</h2>
+            <button id="logRefresh" class="ghost" type="button">重新整理</button>
+          </div>
+          <div class="row">
+            <select id="logSelect"></select>
+            <label class="check"><input id="logFollow" type="checkbox">自動更新</label>
+          </div>
+          <p id="logsEmpty" class="muted" hidden>尚無日誌檔。</p>
+          <pre id="logOut" class="terminal tall"></pre>
+        </section>
+
+        <section data-view="audit" hidden>
+          <div class="section-head">
+            <h2>稽核</h2>
+            <button id="auditRefresh" class="ghost" type="button">重新整理</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>時間</th><th>使用者</th><th>IP</th><th>動作</th><th>結果</th><th>詳細</th></tr></thead>
+              <tbody id="auditRows"></tbody>
+            </table>
+          </div>
+          <p id="auditEmpty" class="muted" hidden>尚無紀錄。</p>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <dialog id="confirmDialog">
+    <form method="dialog">
+      <h3 id="confirmTitle"></h3>
+      <p id="confirmBody"></p>
+      <div class="row end">
+        <button value="cancel" class="ghost" type="submit">取消</button>
+        <button id="confirmOk" value="ok" class="primary" type="submit">確定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="killDialog">
+    <form id="killForm">
+      <h3>強制結束伺服器</h3>
+      <p>這會強制結束設定檔裡那個 srcds.exe 及其子行程。只在伺服器當掉、或 RCON 的 quit 沒有反應時使用。其他路徑的 srcds 不會被結束。請再輸入面板密碼。</p>
+      <label for="killPassword">面板密碼</label>
+      <input id="killPassword" type="password" autocomplete="current-password">
+      <p id="killError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="killCancel" class="ghost" type="button">取消</button>
+        <button id="killConfirm" class="danger" type="submit">強制結束</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="diffDialog">
+    <form id="diffForm">
+      <h3>儲存前的差異</h3>
+      <div id="diffBody" class="diff"></div>
+      <label class="check"><input id="commitBox" type="checkbox">同時以 Git 提交這個檔案</label>
+      <label for="commitMsg">提交訊息</label>
+      <input id="commitMsg" maxlength="200" autocomplete="off" placeholder="調整 server.cfg 的主機名稱">
+      <div class="row end">
+        <button id="diffCancel" class="ghost" type="button">取消</button>
+        <button id="diffSave" class="primary" type="submit">確認儲存</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/app.js" defer></script>
+</body>
+</html>

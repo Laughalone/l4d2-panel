@@ -1,0 +1,50 @@
+{
+  "host": "0.0.0.0",
+  "port": 8443,
+  "tls": {
+    "cert": "",
+    "key": "",
+    "autoGenerate": true
+  },
+  "server": {
+    "root": "D:\\l4d2_server_steamcmd",
+    "gameDir": "D:\\l4d2_server_steamcmd\\left4dead2",
+    "srcds": "",
+    "rcon": {
+      "host": "192.168.8.169",
+      "port": 27015,
+      "password": "",
+      "autoReadFromServerCfg": true,
+      "timeoutMs": 8000
+    }
+  },
+  "paths": {
+    "plugins": "addons/sourcemod/plugins",
+    "pluginsDisabled": "addons/sourcemod/plugins/disabled",
+    "scripting": "addons/sourcemod/scripting",
+    "includes": "addons/sourcemod/scripting/include",
+    "spcomp": "addons/sourcemod/scripting/spcomp.exe",
+    "sourcemodConfigs": "addons/sourcemod/configs",
+    "cfg": "cfg",
+    "sourcemodLogs": "addons/sourcemod/logs",
+    "serverLogs": "logs",
+    "consoleLog": "console.log"
+  },
+  "editorRoots": ["cfg", "sourcemod-configs", "scripting"],
+  "stagingDir": "data/staging",
+  "dataDir": "data",
+  "session": {
+    "ttlHours": 12,
+    "cookieName": "l4d2_session"
+  },
+  "lockout": {
+    "maxFailures": 5,
+    "windowMinutes": 15,
+    "lockoutMinutes": 15,
+    "ipMaxFailures": 30
+  },
+  "limits": {
+    "maxEditBytes": 1500000,
+    "rconQueue": 8
+  }
+}

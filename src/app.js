@@ -1,0 +1,553 @@
+'use strict';
+
+const path = require('path');
+const express = require('express');
+const { PanelError, explainFsError } = require('./errors');
+const { normalizeRelative, isInside, assertPluginFileName } = require('./safe-path');
+const { parseStatus } = require('./status-parse');
+const { listMaps } = require('./maps');
+const { verifyReauth } = require('./reauth');
+const {
+  readCookies,
+  serializeCookie,
+  appendSetCookie,
+  clientIp,
+  sameOrigin,
+  timingEqual,
+  securityHeaders,
+} = require('./http-util');
+
+function wrap(fn) {
+  return (req, res, next) => {
+    try {
+      Promise.resolve(fn(req, res, next)).catch(next);
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+function requireConfirm(body) {
+  if (!body || body.confirm !== true) {
+    throw new PanelError('請在介面上確認後再執行這個動作。', 'CONFIRM', 400);
+  }
+}
+
+function assertMapName(name) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9_]{1,64}$/.test(name)) {
+    throw new PanelError('地圖名稱不合法。', 'MAP', 400);
+  }
+}
+
+function redactCommand(command) {
+  return String(command).replace(/(rcon_password\s+)("[^"]*"|\S+)/gi, '$1***');
+}
+
+function asGitError(err) {
+  if (err instanceof PanelError) return err;
+  const detail = [err.stderr, err.stdout, err.message].filter(Boolean).join('\n').trim();
+  return new PanelError(detail.slice(0, 4000) || 'Git 指令失敗。', 'GIT', 502);
+}
+
+function lockMessage(retryAfterMs) {
+  const minutes = Math.max(1, Math.ceil(retryAfterMs / 60000));
+  return `登入失敗次數過多，請於 ${minutes} 分鐘後再試。`;
+}
+
+function createApp(ctx) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', false);
+  app.set('etag', false);
+  app.use(securityHeaders);
+  app.use(express.json({ limit: '1500kb' }));
+  app.use((req, res, next) => {
+    req.cookies = readCookies(req.headers.cookie);
+    if (!req.cookies.l4d2_csrf) {
+      const token = require('crypto').randomBytes(32).toString('hex');
+      appendSetCookie(res, serializeCookie('l4d2_csrf', token, { httpOnly: false, maxAge: 3600 }));
+    }
+    next();
+  });
+  if (!ctx.config.quiet) {
+    app.use((req, res, next) => {
+      const started = Date.now();
+      res.on('finish', () => {
+        if (req.path === '/api/health') return;
+        console.log(`${req.method} ${req.originalUrl} ${res.statusCode} ${Date.now() - started}ms`);
+      });
+      next();
+    });
+  }
+
+  async function record(req, action, ok, detail) {
+    try {
+      await ctx.audit.write({
+        user: req.user?.username || detail?.username || '',
+        ip: clientIp(req),
+        action,
+        ok,
+        detail: detail || {},
+      });
+    } catch (err) {
+      if (!ctx.config.quiet) console.error(`稽核寫入失敗：${err.message}`);
+    }
+  }
+
+  function editableGameRel(gameRel) {
+    const parts = normalizeRelative(gameRel);
+    const abs = path.resolve(ctx.paths.gameDir, ...parts);
+    if (!isInside(ctx.paths.gameDir, abs)) throw new PanelError('路徑超出遊戲目錄。', 'PATH_ESCAPE', 400);
+    const allowed = Object.values(ctx.paths.allow).some((root) => isInside(root, abs));
+    if (!allowed) throw new PanelError('只能提交允許編輯目錄內的檔案。', 'GIT_PATH', 400);
+    return parts.join('/');
+  }
+
+  function restorableGameRel(gameRel) {
+    const parts = normalizeRelative(gameRel);
+    const abs = path.resolve(ctx.paths.gameDir, ...parts);
+    if (!isInside(ctx.paths.gameDir, abs)) throw new PanelError('路徑不在允許的目錄內。', 'PATH_ESCAPE', 400);
+    const allowed = isInside(ctx.paths.plugins, abs) || Object.values(ctx.paths.allow).some((root) => isInside(root, abs));
+    if (!allowed) throw new PanelError('這個備份不能從面板還原。', 'PATH_ESCAPE', 400);
+    return parts.join('/');
+  }
+
+  async function tryRcon(command) {
+    try {
+      return { ok: true, output: await ctx.rcon.exec(command) };
+    } catch (err) {
+      return { ok: false, error: err.message, code: err.code || 'RCON' };
+    }
+  }
+
+  const publicApi = express.Router();
+  publicApi.get('/health', (_req, res) => {
+    res.json({ ok: true, version: ctx.version });
+  });
+  publicApi.get('/setup-status', wrap(async (_req, res) => {
+    res.json({ ok: true, needsPasswordSetup: !ctx.users.hasUsers(), version: ctx.version });
+  }));
+  publicApi.post('/login', wrap(async (req, res) => {
+    if (!sameOrigin(req)) throw new PanelError('來源不符。', 'ORIGIN', 403);
+    if (!timingEqual(req.get('x-csrf-token') || '', req.cookies.l4d2_csrf || '')) {
+      throw new PanelError('CSRF 驗證失敗，請重新整理頁面。', 'CSRF', 403);
+    }
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const ip = clientIp(req);
+    const locked = ctx.lockout.status(username || 'unknown', ip);
+    if (locked.locked) {
+      await record(req, 'login.lock', false, { username });
+      res.status(429).json({ ok: false, error: lockMessage(locked.retryAfterMs), code: 'LOCKED' });
+      return;
+    }
+    const user = username ? await ctx.users.verify(username, password) : null;
+    if (!user) {
+      const next = await ctx.lockout.fail(username || 'unknown', ip);
+      await record(req, 'login.fail', false, { username });
+      if (next.locked) {
+        res.status(429).json({ ok: false, error: lockMessage(next.retryAfterMs), code: 'LOCKED' });
+        return;
+      }
+      res.status(401).json({ ok: false, error: '帳號或密碼錯誤。', code: 'BAD_LOGIN' });
+      return;
+    }
+    await ctx.lockout.success(user.username, ip);
+    const session = await ctx.sessions.create(user.username);
+    appendSetCookie(res, serializeCookie(ctx.config.session.cookieName, session.token, {
+      httpOnly: true,
+      maxAge: ctx.config.session.ttlHours * 3600,
+    }));
+    req.user = { username: user.username };
+    await record(req, 'login.ok', true, { username: user.username });
+    res.json({ ok: true, user: { username: user.username }, csrfToken: session.csrf });
+  }));
+
+  async function requireAuth(req, res, next) {
+    try {
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameOrigin(req)) {
+        throw new PanelError('來源不符。', 'ORIGIN', 403);
+      }
+      const session = await ctx.sessions.get(req.cookies[ctx.config.session.cookieName]);
+      if (!session) {
+        res.status(401).json({ ok: false, error: '尚未登入或工作階段已過期。', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      req.user = { username: session.username };
+      req.session = session;
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !timingEqual(req.get('x-csrf-token') || '', session.csrf)) {
+        throw new PanelError('CSRF 驗證失敗，請重新整理頁面。', 'CSRF', 403);
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  const api = express.Router();
+  api.use(requireAuth);
+  api.get('/me', (req, res) => {
+    res.json({
+      ok: true,
+      user: req.user,
+      csrfToken: req.session.csrf,
+      version: ctx.version,
+      rcon: { host: ctx.config.server.rcon.host, port: ctx.config.server.rcon.port },
+    });
+  });
+  api.post('/logout', wrap(async (req, res) => {
+    await ctx.sessions.destroy(req.cookies[ctx.config.session.cookieName]);
+    appendSetCookie(res, serializeCookie(ctx.config.session.cookieName, '', { httpOnly: true, maxAge: 0 }));
+    await record(req, 'logout', true, {});
+    res.json({ ok: true });
+  }));
+
+  api.get('/status', wrap(async (_req, res) => {
+    try {
+      const raw = await ctx.rcon.exec('status');
+      const parsed = parseStatus(raw);
+      res.json({ ok: true, online: true, ...parsed });
+    } catch (err) {
+      res.json({ ok: true, online: false, error: err.message, raw: '' });
+    }
+  }));
+  api.get('/maps', wrap(async (_req, res) => {
+    res.json({ ok: true, groups: await listMaps(ctx.paths.gameDir) });
+  }));
+  api.get('/server/launch', wrap(async (_req, res) => {
+    const settings = await ctx.launch.load();
+    const state = await ctx.launch.inspect(settings);
+    res.json({
+      ok: true,
+      settings,
+      args: ctx.launch.buildArgs(settings),
+      commandLine: ctx.launch.renderCommandLine(ctx.launch.buildArgs(settings)),
+      srcds: ctx.paths.srcds,
+      autostart: await ctx.autoStart.load(),
+      ...state,
+    });
+  }));
+  api.post('/server/autostart', wrap(async (req, res) => {
+    const saved = await ctx.autoStart.savePrefs(req.body || {});
+    await record(req, 'server.autostart.save', true, { enabled: saved.enabled, delaySec: saved.delaySec });
+    res.json({ ok: true, autostart: saved });
+  }));
+  api.post('/server/launch', wrap(async (req, res) => {
+    const settings = await ctx.launch.save(req.body || {});
+    const args = ctx.launch.buildArgs(settings);
+    await record(req, 'server.save', true, { args });
+    res.json({ ok: true, settings, args, commandLine: ctx.launch.renderCommandLine(args) });
+  }));
+  api.post('/server/start', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    try {
+      const started = await ctx.launch.start(req.body || {});
+      await record(req, 'server.start', true, { args: started.args, pid: started.pid, portOpen: started.portOpen });
+      res.json({
+        ok: true,
+        pid: started.pid,
+        args: started.args,
+        commandLine: started.commandLine,
+        settings: started.settings,
+        portOpen: started.portOpen,
+        processSeen: started.processSeen,
+      });
+    } catch (err) {
+      await record(req, 'server.start', false, { error: err.code || 'START' });
+      throw err;
+    }
+  }));
+  api.post('/server/kill', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const ip = clientIp(req);
+    const check = await verifyReauth({
+      users: ctx.users,
+      lockout: ctx.lockout,
+      username: req.user.username,
+      ip,
+      password: req.body?.password,
+    });
+    if (!check.ok) {
+      await record(req, 'server.kill', false, { code: check.code });
+      res.status(check.status).json({
+        ok: false,
+        error: check.status === 429 ? lockMessage(check.retryAfterMs) : '面板密碼錯誤。',
+        code: check.code,
+      });
+      return;
+    }
+    try {
+      const killed = await ctx.killer.killMatching();
+      await record(req, 'server.kill', true, { pids: killed.pids, port: killed.port, matchedBy: killed.matchedBy });
+      res.json({ ok: true, pids: killed.pids, port: killed.port });
+    } catch (err) {
+      await record(req, 'server.kill', false, { code: err.code || 'KILL' });
+      throw err;
+    }
+  }));
+  api.post('/server/stop', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    try {
+      const output = await ctx.rcon.exec('quit', { allowStop: true });
+      await record(req, 'server.stop', true, {});
+      res.json({ ok: true, output });
+    } catch (err) {
+      await record(req, 'server.stop', false, { error: err.code || 'STOP' });
+      throw err;
+    }
+  }));
+  api.post('/rcon', wrap(async (req, res) => {
+    const command = typeof req.body?.command === 'string' ? req.body.command : '';
+    try {
+      const output = await ctx.rcon.exec(command);
+      await record(req, 'rcon', true, { command: redactCommand(command) });
+      res.json({ ok: true, output });
+    } catch (err) {
+      await record(req, 'rcon', false, { command: redactCommand(command), error: err.code || 'RCON' });
+      throw err;
+    }
+  }));
+  api.post('/actions/changelevel', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    assertMapName(req.body?.map);
+    const command = `changelevel ${req.body.map}`;
+    const output = await ctx.rcon.exec(command);
+    await record(req, 'changelevel', true, { map: req.body.map });
+    res.json({ ok: true, output });
+  }));
+  api.post('/actions/plugins-list', wrap(async (req, res) => {
+    const output = await ctx.rcon.exec('sm plugins list');
+    await record(req, 'rcon', true, { command: 'sm plugins list' });
+    res.json({ ok: true, output });
+  }));
+  api.post('/actions/plugins-refresh', wrap(async (req, res) => {
+    const output = await ctx.rcon.exec('sm plugins refresh');
+    await record(req, 'rcon', true, { command: 'sm plugins refresh' });
+    res.json({ ok: true, output });
+  }));
+  api.post('/actions/plugins-reload', wrap(async (req, res) => {
+    const name = assertPluginFileName(req.body?.name, '.smx');
+    const output = await ctx.rcon.exec(`sm plugins reload ${name}`);
+    await record(req, 'rcon', true, { command: `sm plugins reload ${name}` });
+    res.json({ ok: true, output });
+  }));
+
+  api.get('/plugins', wrap(async (_req, res) => {
+    res.json({ ok: true, ...(await ctx.plugins.list()) });
+  }));
+  api.post('/plugins/compile', wrap(async (req, res) => {
+    const names = req.body?.names;
+    if (!Array.isArray(names) || names.length === 0 || names.length > 8 || names.some((name) => typeof name !== 'string')) {
+      throw new PanelError('請選擇 1 到 8 個 .sp 檔。', 'COMPILE', 400);
+    }
+    const results = [];
+    for (const name of names) {
+      try {
+        const result = await ctx.compiler.compile(name);
+        results.push({ name: result.name, ok: result.ok, output: result.output, staged: result.staged });
+      } catch (err) {
+        results.push({ name, ok: false, output: err.message, staged: null });
+      }
+    }
+    await record(req, 'plugin.compile', results.every((item) => item.ok), {
+      results: results.map((item) => ({ name: item.name, ok: item.ok })),
+    });
+    res.json({ ok: true, results });
+  }));
+  api.post('/plugins/deploy', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const name = assertPluginFileName(req.body?.name, '.smx');
+    const deployed = await ctx.plugins.deploy({ name, user: req.user.username, backups: ctx.backups });
+    let reload = null;
+    if (req.body.reload === true) {
+      const refresh = await tryRcon('sm plugins refresh');
+      const reloaded = await tryRcon(`sm plugins reload ${name}`);
+      reload = { refresh, reload: reloaded };
+    }
+    await record(req, 'plugin.deploy', true, { name, reload: req.body.reload === true, backup: deployed.backup?.id || null });
+    res.json({ ok: true, ...deployed, reload });
+  }));
+  api.post('/plugins/enabled', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    if (typeof req.body?.enabled !== 'boolean') throw new PanelError('請指定啟用或停用。', 'PLUGIN', 400);
+    const name = assertPluginFileName(req.body.name, '.smx');
+    let rconBefore = null;
+    if (req.body.rcon !== false && req.body.enabled === false) rconBefore = await tryRcon(`sm plugins unload ${name}`);
+    const moved = await ctx.plugins.setEnabled({
+      name,
+      enabled: req.body.enabled,
+      user: req.user.username,
+      backups: ctx.backups,
+    });
+    let rconAfter = null;
+    if (req.body.rcon !== false && req.body.enabled === true) rconAfter = await tryRcon(`sm plugins load ${name}`);
+    await record(req, req.body.enabled ? 'plugin.enable' : 'plugin.disable', true, { name });
+    res.json({ ok: true, ...moved, rconBefore, rconAfter });
+  }));
+  api.get('/backups', wrap(async (req, res) => {
+    let rows;
+    if (typeof req.query.name === 'string' && req.query.name) {
+      const name = assertPluginFileName(req.query.name, '.smx');
+      rows = ctx.backups.list((entry) => entry.gameRel.split('/').pop() === name);
+    } else if (typeof req.query.root === 'string' && typeof req.query.path === 'string') {
+      const file = await ctx.files.read(req.query.root, req.query.path).catch((err) => {
+        if (err.code === 'NOT_FOUND') return null;
+        throw err;
+      });
+      const gameRel = file ? file.gameRel : null;
+      rows = gameRel ? ctx.backups.list((entry) => entry.gameRel === gameRel) : [];
+    } else {
+      throw new PanelError('請指定要查詢的備份。', 'BACKUP', 400);
+    }
+    res.json({
+      ok: true,
+      backups: rows.map((entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        gameRel: entry.gameRel,
+        at: entry.at,
+        user: entry.user,
+        bytes: entry.bytes,
+      })),
+    });
+  }));
+  api.post('/plugins/rollback', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const found = await ctx.backups.readFile(req.body?.id);
+    const gameRel = restorableGameRel(found.entry.gameRel);
+    const restored = await ctx.plugins.rollback({
+      backupAbs: found.abs,
+      gameRel,
+      user: req.user.username,
+      backups: ctx.backups,
+    });
+    await record(req, 'plugin.rollback', true, { id: found.entry.id, gameRel });
+    res.json({ ok: true, ...restored });
+  }));
+
+  api.get('/git/status', wrap(async (_req, res) => {
+    try {
+      res.json({ ok: true, ...(await ctx.git.status()) });
+    } catch (err) {
+      throw asGitError(err);
+    }
+  }));
+  api.post('/git/pull', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    try {
+      const result = await ctx.git.pull();
+      await record(req, 'git.pull', true, {});
+      res.json({ ok: true, stdout: result.stdout, stderr: result.stderr });
+    } catch (err) {
+      const wrapped = asGitError(err);
+      await record(req, 'git.pull', false, { error: wrapped.code });
+      throw wrapped;
+    }
+  }));
+  api.post('/git/commit', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const paths = Array.isArray(req.body?.paths) ? req.body.paths.map(editableGameRel) : [];
+    try {
+      const result = await ctx.git.commit(paths, req.body?.message);
+      await record(req, 'git.commit', true, { paths, nothing: Boolean(result.nothing) });
+      res.json({ ok: true, stdout: result.stdout, stderr: result.stderr, nothing: Boolean(result.nothing) });
+    } catch (err) {
+      const wrapped = asGitError(err);
+      await record(req, 'git.commit', false, { paths, error: wrapped.code });
+      throw wrapped;
+    }
+  }));
+  api.post('/git/push', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    try {
+      const result = await ctx.git.push();
+      await record(req, 'git.push', true, {});
+      res.json({ ok: true, stdout: result.stdout, stderr: result.stderr });
+    } catch (err) {
+      const wrapped = asGitError(err);
+      await record(req, 'git.push', false, { error: wrapped.code });
+      throw wrapped;
+    }
+  }));
+
+  api.get('/files/roots', (_req, res) => {
+    res.json({ ok: true, roots: ctx.files.roots() });
+  });
+  api.get('/files/list', wrap(async (req, res) => {
+    res.json({ ok: true, ...(await ctx.files.list(req.query.root, typeof req.query.path === 'string' ? req.query.path : '')) });
+  }));
+  api.get('/files/read', wrap(async (req, res) => {
+    res.json({ ok: true, ...(await ctx.files.read(req.query.root, req.query.path)) });
+  }));
+  api.post('/files/diff', wrap(async (req, res) => {
+    res.json({ ok: true, ...(await ctx.files.preview(req.body?.root, req.body?.path, req.body || {})) });
+  }));
+  api.post('/files/save', wrap(async (req, res) => {
+    const saved = await ctx.files.save(req.body?.root, req.body?.path, req.body || {}, {
+      user: req.user.username,
+      backups: ctx.backups,
+    });
+    let commit = null;
+    if (req.body?.commit === true) {
+      try {
+        const rel = editableGameRel(saved.gameRel);
+        const result = await ctx.git.commit([rel], req.body.message);
+        commit = { ok: true, nothing: Boolean(result.nothing), stdout: result.stdout, stderr: result.stderr };
+        await record(req, 'git.commit', true, { paths: [rel], nothing: Boolean(result.nothing) });
+      } catch (err) {
+        const wrapped = asGitError(err);
+        commit = { ok: false, error: wrapped.message };
+        await record(req, 'git.commit', false, { error: wrapped.code });
+      }
+    }
+    await record(req, 'file.save', true, {
+      path: saved.gameRel,
+      unchanged: saved.unchanged,
+      backup: saved.backup?.id || null,
+      commit: req.body?.commit === true,
+    });
+    res.json({ ok: true, ...saved, commit });
+  }));
+
+  api.get('/logs', wrap(async (_req, res) => {
+    res.json({ ok: true, files: await ctx.logs.list() });
+  }));
+  api.get('/logs/tail', wrap(async (req, res) => {
+    res.json({ ok: true, ...(await ctx.logs.tail(req.query.root, req.query.name, req.query.lines)) });
+  }));
+  api.get('/audit', wrap(async (req, res) => {
+    res.json({ ok: true, entries: await ctx.audit.read(req.query.limit) });
+  }));
+
+  app.use('/api', publicApi);
+  app.use('/api', api);
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ ok: false, error: '找不到此 API。', code: 'NOT_FOUND' });
+  });
+  app.use(express.static(ctx.publicDir, {
+    index: 'index.html',
+    dotfiles: 'deny',
+    fallthrough: true,
+  }));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(ctx.publicDir, 'index.html'));
+  });
+  app.use((err, _req, res, _next) => {
+    let error = err;
+    if (!(error instanceof PanelError)) {
+      const explained = explainFsError(error);
+      if (explained) error = explained;
+      else {
+        if (!ctx.config.quiet) console.error(err);
+        error = new PanelError('內部錯誤', 'INTERNAL', 500);
+      }
+    }
+    if (res.headersSent) return;
+    res.status(error.status || 500).json({ ok: false, error: error.message, code: error.code || 'INTERNAL' });
+  });
+  return app;
+}
+
+module.exports = { createApp };

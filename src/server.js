@@ -1,0 +1,116 @@
+'use strict';
+
+const fs = require('fs/promises');
+const https = require('https');
+const { createApp } = require('./app');
+const { loadTls } = require('./certs');
+const { createUserStore } = require('./users');
+const { createSessions } = require('./sessions');
+const { createLockout } = require('./lockout');
+const { createAudit } = require('./audit');
+const { createBackups } = require('./backups');
+const { createGit } = require('./gitops');
+const { createCompiler } = require('./compiler');
+const { createPlugins } = require('./plugins');
+const { createFileService } = require('./files');
+const { createLogs } = require('./logs');
+const { createRconService } = require('./rcon-service');
+const { createServerLaunch } = require('./launch');
+const { createAutoStart } = require('./autostart');
+const { createKiller } = require('./kill');
+const { isInside } = require('./safe-path');
+const { PanelError } = require('./errors');
+
+async function buildContext(config, extras = {}) {
+  const paths = config.resolved;
+  if (isInside(paths.plugins, paths.stagingDir)) {
+    throw new PanelError('編譯輸出目錄不可放在 plugins 內。請修改 stagingDir。', 'STAGING', 500);
+  }
+  await fs.mkdir(paths.dataDir, { recursive: true });
+  await fs.mkdir(paths.stagingDir, { recursive: true });
+  await fs.mkdir(paths.backupDir, { recursive: true });
+  const users = createUserStore(paths.usersFile);
+  await users.load();
+  const sessions = createSessions({
+    file: paths.sessionsFile,
+    ttlMs: config.session.ttlHours * 3600 * 1000,
+  });
+  await sessions.load();
+  const lockout = extras.lockout || createLockout({
+    file: paths.lockoutFile,
+    maxFailures: config.lockout.maxFailures,
+    windowMs: config.lockout.windowMinutes * 60 * 1000,
+    lockoutMs: config.lockout.lockoutMinutes * 60 * 1000,
+    ipMaxFailures: config.lockout.ipMaxFailures,
+  });
+  if (!extras.lockout) await lockout.load();
+  const audit = createAudit(paths.auditFile);
+  const backups = createBackups(paths.backupDir);
+  await backups.load();
+  const git = extras.git || createGit({ repoDir: paths.gameDir, execFileImpl: extras.execFileImpl });
+  const compiler = extras.compiler || createCompiler({
+    spcomp: paths.spcomp,
+    scriptingDir: paths.scripting,
+    includeDirs: [paths.includes, paths.scripting],
+    stagingDir: paths.stagingDir,
+    pluginsDir: paths.plugins,
+    execFileImpl: extras.execFileImpl,
+  });
+  compiler.assertStagingSafe();
+  const plugins = createPlugins({ paths });
+  const files = createFileService({ paths, config });
+  const logs = createLogs({ paths });
+  const rcon = extras.rcon || createRconService({ config, paths, rconExecImpl: extras.rconExecImpl });
+  const launch = extras.launch || createServerLaunch({
+    paths,
+    spawnImpl: extras.spawnImpl,
+    execFileImpl: extras.execFileImpl,
+    isPortOpen: extras.isPortOpen,
+    isProcessRunning: extras.isProcessRunning,
+  });
+  const autoStart = extras.autoStart || createAutoStart({
+    paths,
+    launch,
+    audit,
+    quiet: config.quiet,
+  });
+  const killer = extras.killer || createKiller({ paths, launch, execFileImpl: extras.execFileImpl });
+  const version = extras.version || require('../package.json').version;
+  const publicDir = extras.publicDir || require('path').join(paths.panelRoot, 'public');
+  const app = createApp({
+    config,
+    paths,
+    users,
+    sessions,
+    lockout,
+    audit,
+    backups,
+    git,
+    compiler,
+    plugins,
+    files,
+    logs,
+    rcon,
+    launch,
+    autoStart,
+    killer,
+    version,
+    publicDir,
+  });
+  return { app, config, paths, users, sessions, lockout, audit, backups, launch, autoStart };
+}
+
+async function listen(ctx) {
+  const tls = await loadTls(ctx.config);
+  const server = https.createServer({ cert: tls.cert, key: tls.key }, ctx.app);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(ctx.config.port, ctx.config.host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  return { server, tls };
+}
+
+module.exports = { buildContext, listen };

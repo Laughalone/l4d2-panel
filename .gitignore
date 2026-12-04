@@ -1,0 +1,15 @@
+node_modules/
+config.json
+.env
+data/
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+*.panel-tmp
+*.pem
+*.key
+*.pfx
+*.p12
+certs/
+secrets/

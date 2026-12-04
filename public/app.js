@@ -1,0 +1,1108 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    user: null,
+    csrf: '',
+    view: 'dashboard',
+    statusTimer: null,
+    logTimer: null,
+    history: [],
+    histIndex: 0,
+    plugins: [],
+    file: null,
+    root: '',
+    dir: '',
+  };
+  const ACTIONS = {
+    'login.ok': '登入成功',
+    'login.fail': '登入失敗',
+    'login.lock': '登入鎖定',
+    logout: '登出',
+    rcon: 'RCON 指令',
+    changelevel: '更換地圖',
+    'plugin.compile': '編譯插件',
+    'plugin.deploy': '部署插件',
+    'plugin.rollback': '還原備份',
+    'plugin.enable': '啟用插件',
+    'plugin.disable': '停用插件',
+    'file.save': '儲存檔案',
+    'git.commit': 'Git 提交',
+    'git.pull': 'Git 拉取',
+    'git.push': 'Git 推送',
+    'server.start': '啟動伺服器',
+    'server.stop': '停止伺服器',
+    'server.save': '儲存啟動參數',
+    'server.autostart': '開機自動啟動',
+    'server.autostart.save': '儲存自動啟動',
+    'server.kill': '強制結束伺服器',
+  };
+
+  function toast(message, kind) {
+    const el = document.createElement('div');
+    el.className = `toast ${kind || ''}`;
+    el.textContent = message;
+    $('toasts').appendChild(el);
+    setTimeout(() => el.remove(), 5200);
+  }
+
+  function banner(message) {
+    const el = $('banner');
+    if (!message) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    el.hidden = false;
+    el.textContent = message;
+  }
+
+  function readCookie(name) {
+    for (const part of document.cookie.split(';')) {
+      const index = part.indexOf('=');
+      if (index === -1) continue;
+      if (part.slice(0, index).trim() === name) return decodeURIComponent(part.slice(index + 1).trim());
+    }
+    return '';
+  }
+
+  async function api(path, options = {}) {
+    const method = options.method || 'GET';
+    const headers = {};
+    if (options.body) headers['Content-Type'] = 'application/json';
+    const csrf = options.csrf || state.csrf;
+    if (csrf && method !== 'GET' && method !== 'HEAD') headers['X-CSRF-Token'] = csrf;
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        headers,
+        body: options.body ? JSON.stringify(options.body) : undefined,
+        credentials: 'same-origin',
+      });
+    } catch {
+      throw new Error('無法連線到面板。');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !options.allow401) {
+      showLogin();
+      const err = new Error(data.error || '尚未登入');
+      err.status = 401;
+      throw err;
+    }
+    if (!res.ok) {
+      const err = new Error(data.error || '請求失敗');
+      err.status = res.status;
+      err.code = data.code;
+      throw err;
+    }
+    return data;
+  }
+
+  function showLogin() {
+    state.user = null;
+    state.csrf = '';
+    stopStatus();
+    stopLogs();
+    $('appView').hidden = true;
+    $('loginView').hidden = false;
+  }
+
+  function showApp() {
+    $('loginView').hidden = true;
+    $('appView').hidden = false;
+    $('who').textContent = state.user;
+    route();
+  }
+
+  function confirmAction({ title, body, danger }) {
+    $('confirmTitle').textContent = title;
+    $('confirmBody').textContent = body;
+    $('confirmOk').className = danger ? 'danger' : 'primary';
+    const dialog = $('confirmDialog');
+    return new Promise((resolve) => {
+      const onClose = () => {
+        dialog.removeEventListener('close', onClose);
+        resolve(dialog.returnValue === 'ok');
+      };
+      dialog.addEventListener('close', onClose);
+      dialog.showModal();
+    });
+  }
+
+  function formatTime(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return date.toLocaleString('zh-TW', { hour12: false });
+  }
+
+  function route() {
+    const name = (location.hash || '#/dashboard').replace(/^#\//, '');
+    const view = ['dashboard', 'plugins', 'files', 'logs', 'audit'].includes(name) ? name : 'dashboard';
+    state.view = view;
+    document.querySelectorAll('[data-view]').forEach((el) => {
+      el.hidden = el.dataset.view !== view;
+    });
+    document.querySelectorAll('[data-nav]').forEach((el) => {
+      el.classList.toggle('active', el.dataset.nav === view);
+    });
+    banner('');
+    if (view !== 'dashboard') stopStatus();
+    if (view !== 'logs') stopLogs();
+    if (view === 'dashboard') {
+      refreshStatus();
+      loadLaunch();
+    }
+    if (view === 'plugins') loadPlugins();
+    if (view === 'files') loadFileRoots();
+    if (view === 'logs') loadLogList();
+    if (view === 'audit') loadAudit();
+  }
+
+  async function refreshStatus() {
+    try {
+      const data = await api('/api/status');
+      const pill = $('connPill');
+      if (data.online) {
+        pill.textContent = '線上';
+        pill.className = 'pill ok';
+        $('hostname').textContent = data.hostname || '—';
+        $('mapName').textContent = data.map || '—';
+        const humans = data.humans == null ? '?' : data.humans;
+        const max = data.maxPlayers == null ? '?' : data.maxPlayers;
+        $('playerCount').textContent = `${humans} / ${max}`;
+        $('onlineText').textContent = 'RCON 已連線';
+      } else {
+        pill.textContent = '離線';
+        pill.className = 'pill bad';
+        $('onlineText').textContent = '無法連線';
+        $('hostname').textContent = '—';
+        $('mapName').textContent = '—';
+        $('playerCount').textContent = '—';
+        banner(data.error || '無法連線至 RCON。');
+      }
+      $('statusRaw').textContent = data.raw || data.error || '';
+      const body = $('playerRows');
+      body.replaceChildren();
+      const players = data.players || [];
+      $('playersEmpty').hidden = players.length > 0;
+      for (const player of players) {
+        const tr = document.createElement('tr');
+        for (const value of [player.name, player.uniqueid, player.connected, player.ping, player.state]) {
+          const td = document.createElement('td');
+          td.textContent = value || '';
+          tr.appendChild(td);
+        }
+        body.appendChild(tr);
+      }
+    } catch (err) {
+      if (err.status !== 401) banner(err.message);
+    }
+  }
+
+  function startStatus() {
+    stopStatus();
+    state.statusTimer = setInterval(() => {
+      if (state.view === 'dashboard' && !document.hidden) refreshStatus();
+    }, 8000);
+  }
+
+  function stopStatus() {
+    clearInterval(state.statusTimer);
+    state.statusTimer = null;
+  }
+
+  async function loadMaps() {
+    const data = await api('/api/maps');
+    const select = $('mapSelect');
+    select.replaceChildren();
+    for (const group of data.groups) {
+      const optgroup = document.createElement('optgroup');
+      optgroup.label = group.title;
+      for (const map of group.maps) {
+        const option = document.createElement('option');
+        option.value = map.name;
+        option.textContent = map.installed ? `${map.name}（已安裝）` : map.name;
+        optgroup.appendChild(option);
+      }
+      select.appendChild(optgroup);
+    }
+  }
+
+  function appendConsole(command, output, ok) {
+    const el = $('consoleOut');
+    el.textContent += `${ok ? '>' : '!'} ${command}\n${output || ''}\n`;
+    el.scrollTop = el.scrollHeight;
+  }
+
+  async function sendRcon(command, target) {
+    const data = await api('/api/rcon', { method: 'POST', body: { command } });
+    if (target) target.textContent = data.output || '（沒有輸出）';
+    return data.output || '';
+  }
+
+  function pluginBadges(item) {
+    const flags = [];
+    if (item.uncompiled) flags.push(['尚未編譯', 'warn']);
+    if (item.stale) flags.push(['原始碼較新', 'warn']);
+    if (item.pendingDeploy) flags.push(['待部署', 'ok']);
+    if (item.binaryWhere === 'enabled') flags.push(['啟用中', 'ok']);
+    if (item.binaryWhere === 'disabled') flags.push(['已停用', '']);
+    if (item.binaryWhere === 'both') flags.push(['兩邊都有同名檔', 'bad']);
+    if (item.basenameConflict) flags.push(['檔名重複', 'bad']);
+    return flags;
+  }
+
+  function renderPlugins() {
+    const q = $('pluginFilter').value.trim().toLowerCase();
+    const needs = $('pluginNeeds').checked;
+    const body = $('pluginRows');
+    body.replaceChildren();
+    let shown = 0;
+    for (const item of state.plugins) {
+      const blob = `${item.sourceRel || ''} ${item.binaryName || ''}`.toLowerCase();
+      if (q && !blob.includes(q)) continue;
+      const interesting = item.stale || item.pendingDeploy || item.uncompiled || item.binaryWhere === 'both';
+      if (needs && !interesting) continue;
+      shown += 1;
+      const tr = document.createElement('tr');
+      const check = document.createElement('td');
+      if (item.sourceRel) {
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.dataset.source = item.sourceRel;
+        check.appendChild(box);
+      }
+      const source = document.createElement('td');
+      source.textContent = item.sourceRel ? `${item.sourceRel}\n${formatTime(item.sourceMtime)}` : '—';
+      const binary = document.createElement('td');
+      binary.textContent = item.binaryWhere === 'missing' ? '—' : `${item.binaryName}\n${formatTime(item.binaryMtime)}`;
+      const status = document.createElement('td');
+      for (const [label, kind] of pluginBadges(item)) {
+        const badge = document.createElement('span');
+        badge.className = `badge ${kind}`;
+        badge.textContent = label;
+        status.appendChild(badge);
+      }
+      const actions = document.createElement('td');
+      if (item.pendingDeploy && item.stagedName) {
+        const deploy = document.createElement('button');
+        deploy.className = 'primary';
+        deploy.type = 'button';
+        deploy.textContent = '部署';
+        deploy.addEventListener('click', () => deployPlugin(item.stagedName));
+        actions.appendChild(deploy);
+      }
+      if (item.binaryWhere === 'enabled' || item.binaryWhere === 'disabled') {
+        const toggle = document.createElement('button');
+        toggle.className = 'ghost';
+        toggle.type = 'button';
+        toggle.textContent = item.binaryWhere === 'enabled' ? '停用' : '啟用';
+        toggle.addEventListener('click', () => togglePlugin(item.binaryName, item.binaryWhere !== 'enabled'));
+        actions.appendChild(toggle);
+      }
+      tr.append(check, source, binary, status, actions);
+      body.appendChild(tr);
+    }
+    $('pluginsEmpty').hidden = shown !== 0;
+  }
+
+  async function loadPlugins() {
+    try {
+      const data = await api('/api/plugins');
+      state.plugins = data.items || [];
+      const box = $('pluginWarnings');
+      box.replaceChildren();
+      for (const warning of data.warnings || []) {
+        const p = document.createElement('p');
+        p.className = 'banner warn';
+        p.textContent = warning;
+        box.appendChild(p);
+      }
+      renderPlugins();
+    } catch (err) {
+      if (err.status !== 401) banner(err.message);
+    }
+  }
+
+  async function compileSelected() {
+    const names = [...document.querySelectorAll('#pluginRows input[type="checkbox"]:checked')].map((el) => el.dataset.source);
+    if (!names.length) {
+      toast('請先勾選原始碼。', 'bad');
+      return;
+    }
+    try {
+      const data = await api('/api/plugins/compile', { method: 'POST', body: { names } });
+      const lines = [];
+      for (const result of data.results) {
+        lines.push(`# ${result.name} ${result.ok ? '成功' : '失敗'}`);
+        lines.push(result.output || '（沒有輸出）');
+      }
+      $('compileOut').textContent = lines.join('\n');
+      toast('編譯完成。', 'ok');
+      await loadPlugins();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function deployPlugin(name) {
+    const ok = await confirmAction({
+      title: '部署插件',
+      body: `把暫存的 ${name} 複製到 plugins。若已有同名檔會先做時間戳備份。`,
+    });
+    if (!ok) return;
+    const reload = await confirmAction({ title: 'RCON 重新載入', body: '部署後要立刻 sm plugins refresh 並 reload 嗎？' });
+    try {
+      const data = await api('/api/plugins/deploy', { method: 'POST', body: { name, confirm: true, reload } });
+      let extra = data.disabledAlso ? 'disabled 資料夾仍有同名檔。' : '部署完成。';
+      if (reload && data.reload) {
+        extra += `\nrefresh: ${data.reload.refresh.ok ? data.reload.refresh.output : data.reload.refresh.error}`;
+        extra += `\nreload: ${data.reload.reload.ok ? data.reload.reload.output : data.reload.reload.error}`;
+      }
+      $('compileOut').textContent = extra;
+      toast('已部署。', 'ok');
+      await loadPlugins();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function togglePlugin(name, enabled) {
+    const ok = await confirmAction({
+      title: enabled ? '啟用插件' : '停用插件',
+      body: enabled
+        ? `把 ${name} 從 disabled 移回 plugins，並嘗試用 RCON 載入。`
+        : `先嘗試用 RCON 卸載 ${name}，再移到 disabled。移動前會備份。`,
+    });
+    if (!ok) return;
+    try {
+      const data = await api('/api/plugins/enabled', { method: 'POST', body: { name, enabled, confirm: true, rcon: true } });
+      const bits = [];
+      if (data.rconBefore) bits.push(data.rconBefore.ok ? data.rconBefore.output : data.rconBefore.error);
+      if (data.rconAfter) bits.push(data.rconAfter.ok ? data.rconAfter.output : data.rconAfter.error);
+      if (bits.length) $('compileOut').textContent = bits.join('\n');
+      toast(enabled ? '已啟用。' : '已停用。', 'ok');
+      await loadPlugins();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function loadGit() {
+    try {
+      const data = await api('/api/git/status');
+      const ahead = data.ahead ? `，超前 ${data.ahead}` : '';
+      const behind = data.behind ? `，落後 ${data.behind}` : '';
+      $('gitSummary').textContent = `${data.branch || '未知分支'}${data.upstream ? ` → ${data.upstream}` : ''}${ahead}${behind}，未提交 ${data.dirty} 項`;
+      const lines = (data.entries || []).map((entry) => `${entry.code} ${entry.path}`);
+      $('gitOut').hidden = lines.length === 0;
+      $('gitOut').textContent = lines.join('\n');
+    } catch (err) {
+      $('gitSummary').textContent = err.message;
+    }
+  }
+
+  async function gitPull() {
+    const ok = await confirmAction({
+      title: '快轉拉取',
+      body: '只會執行 git pull --ff-only。若追蹤中的檔案有本機修改，拉取會失敗而不會自動暫存。',
+    });
+    if (!ok) return;
+    try {
+      const data = await api('/api/git/pull', { method: 'POST', body: { confirm: true } });
+      $('gitOut').hidden = false;
+      $('gitOut').textContent = [data.stdout, data.stderr].filter(Boolean).join('\n');
+      toast('拉取完成。', 'ok');
+      await loadGit();
+      await loadPlugins();
+    } catch (err) {
+      $('gitOut').hidden = false;
+      $('gitOut').textContent = err.message;
+      toast('拉取失敗。', 'bad');
+    }
+  }
+
+  async function loadFileRoots() {
+    try {
+      const data = await api('/api/files/roots');
+      const tabs = $('rootTabs');
+      tabs.replaceChildren();
+      if (!state.root && data.roots[0]) state.root = data.roots[0].id;
+      for (const root of data.roots) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = root.id === state.root ? 'primary' : 'ghost';
+        button.textContent = root.label;
+        button.addEventListener('click', () => {
+          state.root = root.id;
+          state.dir = '';
+          loadFileRoots();
+        });
+        tabs.appendChild(button);
+      }
+      await loadFileList();
+    } catch (err) {
+      if (err.status !== 401) banner(err.message);
+    }
+  }
+
+  async function loadFileList() {
+    const data = await api(`/api/files/list?root=${encodeURIComponent(state.root)}&path=${encodeURIComponent(state.dir)}`);
+    $('crumb').textContent = data.path ? `${state.root} / ${data.path}` : state.root;
+    const list = $('fileList');
+    list.replaceChildren();
+    if (state.dir) {
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.className = 'file-btn';
+      up.textContent = '回到上一層';
+      up.addEventListener('click', () => {
+        state.dir = state.dir.split('/').slice(0, -1).join('/');
+        loadFileList().catch((err) => banner(err.message));
+      });
+      list.appendChild(up);
+    }
+    for (const dir of data.dirs) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'file-btn';
+      button.textContent = `${dir.name}/`;
+      button.addEventListener('click', () => {
+        state.dir = dir.path;
+        loadFileList().catch((err) => banner(err.message));
+      });
+      list.appendChild(button);
+    }
+    for (const file of data.files) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'file-btn';
+      button.textContent = file.name;
+      button.addEventListener('click', () => openFile(file.path));
+      list.appendChild(button);
+    }
+  }
+
+  async function openFile(rel) {
+    try {
+      const data = await api(`/api/files/read?root=${encodeURIComponent(state.root)}&path=${encodeURIComponent(rel)}`);
+      state.file = data;
+      $('editorTitle').textContent = data.path;
+      $('editor').value = data.text;
+      $('editor').disabled = false;
+      $('diffBtn').disabled = false;
+      banner('');
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  function renderDiff(diff) {
+    const box = $('diffBody');
+    box.replaceChildren();
+    if (!diff.changed) {
+      const line = document.createElement('div');
+      line.textContent = '內容沒有變更。';
+      box.appendChild(line);
+      return;
+    }
+    if (diff.newlineOnly) {
+      const line = document.createElement('div');
+      line.textContent = '只有換行符號會改變。';
+      box.appendChild(line);
+    }
+    if (diff.tooLarge) {
+      const line = document.createElement('div');
+      line.textContent = '檔案較大，略過逐行差異。仍會先備份再寫入。';
+      box.appendChild(line);
+      return;
+    }
+    for (const line of diff.lines) {
+      const row = document.createElement('div');
+      row.className = line.type;
+      const mark = line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : line.type === 'ctx' ? '  ' : '';
+      row.textContent = `${mark}${line.text}`;
+      box.appendChild(row);
+    }
+    if (diff.truncated) {
+      const row = document.createElement('div');
+      row.className = 'skip';
+      row.textContent = '差異過長，以下省略。';
+      box.appendChild(row);
+    }
+  }
+
+  function askDiff(diff) {
+    renderDiff(diff);
+    $('commitBox').checked = false;
+    $('commitMsg').value = '';
+    const dialog = $('diffDialog');
+    const form = $('diffForm');
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        form.removeEventListener('submit', onSubmit);
+        $('diffCancel').removeEventListener('click', onCancel);
+        dialog.removeEventListener('close', onClose);
+        if (dialog.open) dialog.close();
+        resolve(value);
+      };
+      const onSubmit = (event) => {
+        event.preventDefault();
+        finish({ commit: $('commitBox').checked, message: $('commitMsg').value.trim() });
+      };
+      const onCancel = (event) => {
+        event.preventDefault();
+        finish(null);
+      };
+      const onClose = () => finish(null);
+      form.addEventListener('submit', onSubmit);
+      $('diffCancel').addEventListener('click', onCancel);
+      dialog.addEventListener('close', onClose);
+      dialog.showModal();
+    });
+  }
+
+  async function saveCurrent() {
+    if (!state.file) return;
+    const payload = {
+      root: state.file.root,
+      path: state.file.path,
+      text: $('editor').value,
+      newline: state.file.newline,
+      bom: state.file.bom,
+      baseMtime: state.file.mtime,
+    };
+    try {
+      const diff = await api('/api/files/diff', { method: 'POST', body: payload });
+      const choice = await askDiff(diff);
+      if (!choice) return;
+      if (choice.commit && !choice.message) {
+        toast('請填寫提交訊息。', 'bad');
+        return;
+      }
+      const saved = await api('/api/files/save', {
+        method: 'POST',
+        body: { ...payload, commit: choice.commit, message: choice.message },
+      });
+      if (saved.unchanged && !choice.commit) {
+        toast('內容沒有變更。', 'ok');
+        return;
+      }
+      state.file.mtime = saved.mtime;
+      state.file.text = payload.text;
+      if (saved.commit && saved.commit.ok === false) toast(`已儲存，但提交失敗：${saved.commit.error}`, 'bad');
+      else toast(choice.commit ? '已儲存並提交。推送需另外按按鈕。' : '已儲存並備份。', 'ok');
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function pushGit() {
+    const ok = await confirmAction({
+      title: '推送到遠端',
+      body: '這會執行 git push origin HEAD，且不會詢問認證。請確認這台機器已經有 Git 認證。',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const data = await api('/api/git/push', { method: 'POST', body: { confirm: true } });
+      toast('已推送。', 'ok');
+      banner([data.stdout, data.stderr].filter(Boolean).join('\n'));
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function loadLogList() {
+    try {
+      const data = await api('/api/logs');
+      const select = $('logSelect');
+      const current = select.value;
+      select.replaceChildren();
+      $('logsEmpty').hidden = data.files.length > 0;
+      for (const file of data.files) {
+        const option = document.createElement('option');
+        option.value = `${file.root}|${file.name}`;
+        option.textContent = `${file.root} / ${file.name}`;
+        select.appendChild(option);
+      }
+      if (current) select.value = current;
+      if (select.value) await tailLog();
+      else $('logOut').textContent = '';
+    } catch (err) {
+      if (err.status !== 401) banner(err.message);
+    }
+  }
+
+  async function tailLog() {
+    const value = $('logSelect').value;
+    if (!value) return;
+    const [root, name] = value.split('|');
+    try {
+      const data = await api(`/api/logs/tail?root=${encodeURIComponent(root)}&name=${encodeURIComponent(name)}&lines=200`);
+      const el = $('logOut');
+      const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+      el.textContent = data.text || '';
+      if (stick) el.scrollTop = el.scrollHeight;
+    } catch (err) {
+      if (err.status !== 401) $('logOut').textContent = err.message;
+    }
+  }
+
+  function stopLogs() {
+    clearInterval(state.logTimer);
+    state.logTimer = null;
+  }
+
+  function followLogs() {
+    stopLogs();
+    if ($('logFollow').checked && state.view === 'logs') {
+      state.logTimer = setInterval(() => {
+        if (!document.hidden) tailLog();
+      }, 2000);
+    }
+  }
+
+  async function loadAudit() {
+    try {
+      const data = await api('/api/audit?limit=200');
+      const body = $('auditRows');
+      body.replaceChildren();
+      $('auditEmpty').hidden = data.entries.length > 0;
+      for (const entry of data.entries) {
+        const tr = document.createElement('tr');
+        const detail = document.createElement('td');
+        detail.textContent = JSON.stringify(entry.detail || {});
+        const cells = [formatTime(entry.ts), entry.user || '—', entry.ip || '', ACTIONS[entry.action] || entry.action, entry.ok ? '成功' : '失敗'];
+        for (const value of cells) {
+          const td = document.createElement('td');
+          td.textContent = value;
+          tr.appendChild(td);
+        }
+        tr.appendChild(detail);
+        body.appendChild(tr);
+      }
+    } catch (err) {
+      if (err.status !== 401) banner(err.message);
+    }
+  }
+
+  async function loadBackups() {
+    const name = $('backupName').value.trim();
+    if (!name) return;
+    try {
+      const data = await api(`/api/backups?name=${encodeURIComponent(name)}`);
+      const list = $('backupList');
+      list.replaceChildren();
+      if (!data.backups.length) {
+        const p = document.createElement('p');
+        p.className = 'muted';
+        p.textContent = '沒有備份。';
+        list.appendChild(p);
+        return;
+      }
+      for (const backup of data.backups) {
+        const row = document.createElement('div');
+        row.className = 'backup-item';
+        const label = document.createElement('span');
+        label.textContent = `${formatTime(backup.at)} ${backup.kind} ${backup.user || ''}`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ghost';
+        button.textContent = '還原';
+        button.addEventListener('click', () => rollback(backup.id));
+        row.append(label, button);
+        list.appendChild(row);
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function rollback(id) {
+    const ok = await confirmAction({
+      title: '還原備份',
+      body: '會先把目前的檔案再備份一次，然後用選擇的備份覆蓋。',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api('/api/plugins/rollback', { method: 'POST', body: { id, confirm: true } });
+      toast('已還原。', 'ok');
+      await loadPlugins();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  function loadHistory() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('l4d2-rcon-history') || '[]');
+      state.history = Array.isArray(saved) ? saved.slice(-50) : [];
+    } catch {
+      state.history = [];
+    }
+    state.histIndex = state.history.length;
+  }
+
+  function remember(command) {
+    state.history = state.history.filter((item) => item !== command);
+    state.history.push(command);
+    state.history = state.history.slice(-50);
+    state.histIndex = state.history.length;
+    localStorage.setItem('l4d2-rcon-history', JSON.stringify(state.history));
+  }
+
+  function launchPayload() {
+    return {
+      console: $('launchConsole').checked,
+      game: $('launchGame').value.trim(),
+      maxplayers: Number($('launchMax').value),
+      map: $('launchMap').value.trim(),
+      port: Number($('launchPort').value),
+      exec: $('launchExec').value,
+      log: $('launchLog').checked,
+      svLan: Number($('launchLan').value),
+      tickrate: Number($('launchTick').value),
+      stringtables: $('launchTables').checked,
+      extra: $('launchExtra').value,
+    };
+  }
+
+  function pushLaunchToken(parts, token, prev) {
+    parts.push(prev === '-game' || prev === '+map' ? `"${token}"` : String(token));
+  }
+
+  function renderLaunchPreview() {
+    const payload = launchPayload();
+    const parts = ['srcds.exe'];
+    if (payload.console) parts.push('-console');
+    parts.push('-game');
+    pushLaunchToken(parts, payload.game, '-game');
+    parts.push('-maxplayers', String(payload.maxplayers), '+map');
+    pushLaunchToken(parts, payload.map, '+map');
+    parts.push('-port', String(payload.port));
+    for (const file of String(payload.exec || '').split(/[,;\s]+/).filter(Boolean)) parts.push('+exec', file);
+    parts.push('+log', payload.log ? 'on' : 'off', '+sv_lan', String(payload.svLan), '-tickrate', String(payload.tickrate));
+    if (payload.stringtables) parts.push('-stringtables');
+    if (payload.extra.trim()) parts.push(payload.extra.trim());
+    $('launchPreview').textContent = parts.join(' ');
+  }
+
+  function fillAuto(auto) {
+    const prefs = auto || {};
+    $('autoStartEnabled').checked = prefs.enabled !== false;
+    $('autoStartDelay').value = prefs.delaySec ?? 20;
+    const last = prefs.lastResult;
+    $('autoStartResult').textContent = last
+      ? `上次自動啟動：${formatTime(last.at)} ${last.message || ''}`
+      : '上次自動啟動：這個開機時段還沒有執行過。';
+  }
+
+  async function saveAutoStart() {
+    try {
+      const data = await api('/api/server/autostart', {
+        method: 'POST',
+        body: {
+          enabled: $('autoStartEnabled').checked,
+          delaySec: Number($('autoStartDelay').value),
+        },
+      });
+      fillAuto(data.autostart);
+      toast('已儲存自動啟動設定。', 'ok');
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  function fillLaunch(settings) {
+    $('launchConsole').checked = settings.console !== false;
+    $('launchTables').checked = settings.stringtables !== false;
+    $('launchLog').checked = settings.log !== false;
+    $('launchGame').value = settings.game || 'left4dead2';
+    $('launchMap').value = settings.map || 'c2m1_highway';
+    $('launchMax').value = settings.maxplayers ?? 31;
+    $('launchPort').value = settings.port ?? 27015;
+    $('launchTick').value = settings.tickrate ?? 64;
+    $('launchLan').value = String(settings.svLan ?? 0);
+    $('launchExec').value = Array.isArray(settings.exec) ? settings.exec.join(', ') : (settings.exec || 'server.cfg, ban.cfg');
+    $('launchExtra').value = settings.extra || '';
+    renderLaunchPreview();
+  }
+
+  async function loadLaunch() {
+    try {
+      const data = await api('/api/server/launch');
+      fillLaunch(data.settings);
+      if (data.commandLine) $('launchPreview').textContent = data.commandLine;
+      $('launchExe').textContent = data.srcds ? `執行檔：${data.srcds}` : '';
+      const pill = $('launchState');
+      fillAuto(data.autostart);
+      if (data.running) {
+        pill.textContent = data.processSeen ? 'srcds 執行中' : '連接埠使用中';
+        pill.className = 'pill ok';
+      } else {
+        pill.textContent = '未偵測到 srcds';
+        pill.className = 'pill';
+      }
+    } catch (err) {
+      if (err.status !== 401) $('launchState').textContent = err.message;
+    }
+  }
+
+  async function saveLaunch(start) {
+    const payload = launchPayload();
+    if (start) {
+      const ok = await confirmAction({
+        title: '啟動伺服器',
+        body: '這會用新的主控台視窗啟動 srcds.exe。面板關掉後伺服器仍會繼續跑。啟動後會再確認幾秒；若行程立刻結束，這裡會顯示失敗。',
+      });
+      if (!ok) return;
+    }
+    $('launchStart').disabled = true;
+    $('launchSave').disabled = true;
+    try {
+      const data = await api(start ? '/api/server/start' : '/api/server/launch', {
+        method: 'POST',
+        body: start ? { ...payload, confirm: true } : payload,
+      });
+      if (data.commandLine) $('launchPreview').textContent = data.commandLine;
+      if (start) {
+        toast(data.portOpen ? '已啟動，連接埠已在聽。' : '已啟動 srcds，主控台視窗應已打開。RCON 可能還要幾秒。', 'ok');
+      } else {
+        toast('已儲存啟動參數。', 'ok');
+      }
+      await loadLaunch();
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      $('launchStart').disabled = false;
+      $('launchSave').disabled = false;
+    }
+  }
+
+  async function stopServer() {
+    const ok = await confirmAction({
+      title: '停止伺服器',
+      body: '這會透過 RCON 送出 quit，srcds 會關閉。',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const data = await api('/api/server/stop', { method: 'POST', body: { confirm: true } });
+      $('quickOut').textContent = data.output || '已送出 quit。';
+      toast('已送出停止指令。', 'ok');
+      setTimeout(loadLaunch, 1200);
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  $('loginForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('loginError').hidden = true;
+    try {
+      const data = await api('/api/login', {
+        method: 'POST',
+        csrf: readCookie('l4d2_csrf'),
+        allow401: true,
+        body: { username: $('username').value.trim(), password: $('password').value },
+      });
+      state.user = data.user.username;
+      state.csrf = data.csrfToken;
+      $('password').value = '';
+      if (data.rcon) $('hostLine').textContent = '';
+      showApp();
+      const me = await api('/api/me');
+      $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
+      await loadMaps();
+      startStatus();
+    } catch (err) {
+      $('loginError').hidden = false;
+      $('loginError').textContent = err.message;
+    }
+  });
+
+  $('logoutBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/logout', { method: 'POST', body: {} });
+    } catch {
+      // The session is cleared locally either way.
+    }
+    showLogin();
+    prepareLogin();
+  });
+
+  document.querySelectorAll('[data-nav]').forEach((button) => {
+    button.addEventListener('click', () => {
+      location.hash = `#/${button.dataset.nav}`;
+    });
+  });
+  window.addEventListener('hashchange', () => {
+    if (state.user) route();
+  });
+  $('refreshStatus').addEventListener('click', () => {
+    refreshStatus();
+    loadLaunch();
+  });
+  $('launchSave').addEventListener('click', () => saveLaunch(false));
+  $('autoStartSave').addEventListener('click', saveAutoStart);
+  $('launchKill').addEventListener('click', () => {
+    $('killPassword').value = '';
+    $('killError').hidden = true;
+    $('killDialog').showModal();
+  });
+  $('killCancel').addEventListener('click', () => {
+    $('killPassword').value = '';
+    $('killDialog').close();
+  });
+  $('killForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const password = $('killPassword').value;
+    $('killConfirm').disabled = true;
+    $('killError').hidden = true;
+    try {
+      const data = await api('/api/server/kill', { method: 'POST', body: { confirm: true, password } });
+      $('killPassword').value = '';
+      $('killDialog').close();
+      toast(`已強制結束 srcds（PID ${data.pids.join('、')}）。`, 'ok');
+      loadLaunch();
+    } catch (err) {
+      $('killError').hidden = false;
+      $('killError').textContent = err.message;
+    } finally {
+      $('killPassword').value = '';
+      $('killConfirm').disabled = false;
+    }
+  });
+  $('launchStart').addEventListener('click', () => saveLaunch(true));
+  $('launchStop').addEventListener('click', stopServer);
+  for (const id of ['launchConsole', 'launchTables', 'launchGame', 'launchMap', 'launchMax', 'launchPort', 'launchTick', 'launchLan', 'launchExec', 'launchLog', 'launchExtra']) {
+    $(id).addEventListener('input', renderLaunchPreview);
+    $(id).addEventListener('change', renderLaunchPreview);
+  }
+  $('mapForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const map = $('mapSelect').value;
+    const ok = await confirmAction({ title: '更換地圖', body: `對伺服器送出 changelevel ${map}？` });
+    if (!ok) return;
+    try {
+      const data = await api('/api/actions/changelevel', { method: 'POST', body: { map, confirm: true } });
+      $('quickOut').textContent = data.output || '已送出。';
+      toast('已送出換圖。', 'ok');
+      refreshStatus();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+  $('btnPluginList').addEventListener('click', () => sendRcon('sm plugins list', $('quickOut')).catch((err) => toast(err.message, 'bad')));
+  $('btnPluginRefresh').addEventListener('click', () => sendRcon('sm plugins refresh', $('quickOut')).catch((err) => toast(err.message, 'bad')));
+  $('btnReload').addEventListener('click', async () => {
+    const name = $('reloadName').value.trim();
+    try {
+      const data = await api('/api/actions/plugins-reload', { method: 'POST', body: { name } });
+      $('quickOut').textContent = data.output || '（沒有輸出）';
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  });
+  $('consoleForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const command = $('consoleIn').value.trim();
+    if (!command) return;
+    remember(command);
+    $('consoleIn').value = '';
+    try {
+      const output = await sendRcon(command);
+      appendConsole(command, output, true);
+    } catch (err) {
+      appendConsole(command, err.message, false);
+    }
+  });
+  $('consoleIn').addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (state.histIndex > 0) {
+        state.histIndex -= 1;
+        $('consoleIn').value = state.history[state.histIndex];
+      }
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (state.histIndex < state.history.length - 1) {
+        state.histIndex += 1;
+        $('consoleIn').value = state.history[state.histIndex];
+      } else {
+        state.histIndex = state.history.length;
+        $('consoleIn').value = '';
+      }
+    }
+  });
+  $('refreshPlugins').addEventListener('click', () => { loadPlugins(); loadGit(); });
+  $('pluginFilter').addEventListener('input', renderPlugins);
+  $('pluginNeeds').addEventListener('change', renderPlugins);
+  $('compileBtn').addEventListener('click', compileSelected);
+  $('gitStatusBtn').addEventListener('click', loadGit);
+  $('gitPullBtn').addEventListener('click', gitPull);
+  $('loadBackups').addEventListener('click', loadBackups);
+  $('fileRefresh').addEventListener('click', loadFileRoots);
+  $('diffBtn').addEventListener('click', saveCurrent);
+  $('pushBtn').addEventListener('click', pushGit);
+  $('editor').addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      const el = event.target;
+      const start = el.selectionStart;
+      el.value = `${el.value.slice(0, start)}\t${el.value.slice(el.selectionEnd)}`;
+      el.selectionStart = el.selectionEnd = start + 1;
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      saveCurrent();
+    }
+  });
+  $('logRefresh').addEventListener('click', loadLogList);
+  $('logSelect').addEventListener('change', tailLog);
+  $('logFollow').addEventListener('change', followLogs);
+  $('auditRefresh').addEventListener('click', loadAudit);
+
+  async function prepareLogin() {
+    try {
+      const status = await api('/api/setup-status');
+      $('setupHint').hidden = !status.needsPasswordSetup;
+      $('loginVersion').textContent = status.version || '—';
+    } catch (err) {
+      $('loginError').hidden = false;
+      $('loginError').textContent = err.message;
+    }
+  }
+
+  async function boot() {
+    loadHistory();
+    try {
+      const me = await api('/api/me', { allow401: true });
+      if (!me.user) {
+        showLogin();
+        await prepareLogin();
+        return;
+      }
+      state.user = me.user.username;
+      state.csrf = me.csrfToken;
+      $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
+      showApp();
+      try {
+        await loadMaps();
+      } catch (err) {
+        toast(err.message, 'bad');
+      }
+      startStatus();
+    } catch {
+      showLogin();
+      await prepareLogin();
+    }
+  }
+
+  boot();
+})();

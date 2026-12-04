@@ -1,0 +1,19 @@
+{
+  "name": "l4d2-panel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted admin panel for a Left 4 Dead 2 Source dedicated server",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "set-password": "node scripts/set-password.js"
+  },
+  "dependencies": {
+    "express": "^4.22.3",
+    "selfsigned": "^2.4.1"
+  }
+}
