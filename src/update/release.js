@@ -5,6 +5,7 @@ const { assertPublicDownloadUrl, updateError } = require('./download');
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ASSET_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const STRICT_TAG_RE = /^v?\d+\.\d+\.\d+$/;
 
 function assertRepo(repo) {
   if (typeof repo !== 'string' || !REPO_RE.test(repo)) {
@@ -22,6 +23,14 @@ function assertAssetName(name, label) {
 
 function releaseApiUrl(repo) {
   return `https://api.github.com/repos/${assertRepo(repo)}/releases/latest`;
+}
+
+function rawChangelogUrl(repo, tag) {
+  const safeRepo = assertRepo(repo);
+  if (typeof tag !== 'string' || !STRICT_TAG_RE.test(tag)) {
+    throw updateError('發布標籤格式不合法。', 'UPDATE_REMOTE');
+  }
+  return `https://raw.githubusercontent.com/${safeRepo}/${tag}/CHANGELOG.md`;
 }
 
 function selectReleaseAssets(body, { assetName, checksumName }) {
@@ -59,5 +68,6 @@ module.exports = {
   assertRepo,
   assertAssetName,
   releaseApiUrl,
+  rawChangelogUrl,
   selectReleaseAssets,
 };

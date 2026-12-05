@@ -176,8 +176,9 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 - **公開首頁**：`/` 無需登入即可檢視伺服器主機名稱、目前地圖、線上人數、上線／離線狀態與玩家清單（僅顯示人類玩家的名稱、延遲與連線時間，不顯示 Bot，不暴露 Steam ID、IP 或 RCON 資訊）。狀態由伺服器端背景輪詢並快取，所有訪客與管理總覽共用同一份快取；輪詢間隔可於 `config.json` 的 `status.pollSeconds` 設定（預設 15 秒，允許 3–120 秒），前端（公開頁與管理總覽）皆跟隨伺服器排程更新。公開頁面的「重新整理」只會重讀快取，不會增加 RCON 查詢；管理總覽的「重新整理」可強制立即執行一次 RCON `status` 查詢並重設排程（全域每 2 秒最多一次）。右上角提供「管理員登入」入口，其餘所有管理功能皆需登入後才可使用。
 - **總覽**：RCON `status`（伺服器名稱、地圖、玩家）、人類玩家踢出／封禁（優先使用 SourceMod `sm_kick` / `sm_ban`，若無 `basecommands.smx` / `basebans.smx` 則回退 `kickid` / `banid` + `writeid`，支援選填原因與封禁時間並寫入稽核，Bot 不顯示操作按鈕）、更換地圖、啟動／停止專用伺服器、快捷命令（「插件清單」`sm plugins list`、「SourceMod 版本」`sm version`、「Metamod 版本」`meta version`、「Metamod 插件清單」`meta list`、「擴充模組清單」`sm exts list`，滑鼠懸停按鈕可檢視原始指令），以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。右上角提供「離開後台」按鈕返回公開首頁。
-- **啟動參數**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或開機自動啟動時才會套用。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
-- **開機自動啟動**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。
+- **更換地圖**：地圖清單優先透過 RCON `maps *` 向伺服器查詢（包含 VPK 內的官方與自訂地圖），快取於記憶體 10 分鐘；點選「重新整理地圖清單」可強制重查（最短間隔 5 秒，避免頻繁查詢）。清單依序分組為官方戰役 C1–C14（繁體中文戰役與章節名稱取自 Left 4 Dead 2 官方繁體中文語系檔，收錄於 `src\official-maps.zh-TW.json`，並同時顯示小字地圖代碼與提示）、「官方其他（開發／測試）」（預設摺疊）與「其他 / 自訂」；搜尋框可同時比對中文名稱、戰役名稱與地圖代碼，換圖確認視窗會一併顯示名稱與代碼。若 RCON 無法連線或回傳空清單：有舊快取時會標示警告並顯示上次快取；無快取時自動回退為掃描 `left4dead2\maps\` 內的 `.bsp` 並補齊全部 57 張官方地圖，同時標示「檔案掃描（離線備援）」。
+- **啟動參數（僅擁有者可修改）**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或開機自動啟動時才會套用。**只有擁有者（`owner`）可修改啟動參數與開機自動啟動設定**；操作員（`operator`）僅能唯讀檢視（`rcon_password`、`sv_password`、`password` 等密碼參數會自動遮蔽為 `***`），嘗試儲存或於啟動時夾帶不同啟動參數會回傳 `403 FORBIDDEN` 並記錄於稽核 `launch.denied`。操作員仍可使用「啟動伺服器」（直接以已儲存的設定啟動，不覆寫參數）、「停止伺服器」與「強制結束伺服器」。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
+- **開機自動啟動（僅擁有者可修改）**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用（操作員介面為唯讀且不顯示儲存按鈕）。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。
 - **插件**：以 `plugins\` 與 `plugins\disabled\` 中（支援最多 3 層子資料夾，自動略過 `disabled`、`compiler_logs` 與符號連結）的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，列表同時顯示從 `Plugin myinfo` 解析出的「作者」與「版本」、以及與設定檔比對後的「設定檔未同步」／「比對不確定」狀態徽章（依檔案、include 與設定檔的修改時間與大小快取，並支援搜尋框與「只顯示設定檔未同步」篩選），未對應插件的 `.sp` 收納於下方折疊區。每個已啟用插件提供「重載」（RCON `sm plugins reload`）與「停用」（先 `unload` 再移入 `disabled`），已停用插件提供「啟用」（先移回 `plugins` 再 `load`），並顯示指令與 RCON 輸出。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「基本資訊」、「原始碼」、「設定檔」與「其他設定檔」之間切換：檢視 `myinfo` 與檔案狀態、線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub、解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）與「與原始碼同步」參數（新增缺少的 cvar、移除已廢棄項目或直接由源碼建立設定檔），以及連結並檢視／編輯插件位於 `data\`、`configs\`、`gamedata\`、`cfg\` 等處的其他設定檔。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
 - **檔案**：可瀏覽整個 `left4dead2` 遊戲目錄樹（既有設定檔只列出舊版 `editorRoots` 也可直接瀏覽整個遊戲目錄），自動封鎖 `.git` 與符號連結／目錄連接點跳脫。文字類檔案（`.cfg`、`.txt`、`.ini`、`.vdf`、`.kv`、`.nut`、`.sp`、`.inc`、`.json`、`.xml`、`.yml`、`.md`、`.log`、`.cfg.bak` 等，以及無副檔名的純文字檔）在大小上限（預設 1.5 MB）內可直接開啟；非 UTF-8 編碼採唯讀檢視；二進位、不支援類型或過大的檔案僅顯示基本資訊（大小、修改時間），不會直接開啟或報錯。**僅擁有者（`owner`）可修改檔案與推送到遠端**，操作員（`operator`）僅能唯讀瀏覽（嘗試儲存、預覽差異或推送會回傳 `403 FORBIDDEN` 並記錄於稽核 `file.denied`）。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案；**推送是獨立按鈕**，不會在儲存時一起執行。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
@@ -224,8 +225,8 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 面板帳號分為兩種角色：
 
-- **擁有者（`owner`）**：具備所有管理功能，且唯一可使用「帳號管理」、「HTTPS 憑證」以及在「檔案」分頁修改／推送檔案。既有的舊版帳號（沒有 `role` 欄位或原本為 `admin`）在面板載入 `data\users.json` 時會自動升級為 `owner`。
-- **操作員（`operator`）**：可使用面板各項日常伺服器管理功能，並可在「檔案」分頁唯讀瀏覽整個 `left4dead2` 目錄，但無法修改或推送檔案，也不會看到「帳號管理」與「HTTPS 憑證」分頁（嘗試存取相關 API 會回傳 `403 FORBIDDEN` 並記錄於稽核 `account.denied`、`tls.denied`、`file.denied`）。
+- **擁有者（`owner`）**：具備所有管理功能，且唯一可使用「帳號管理」、「HTTPS 憑證」、修改「啟動參數／開機自動啟動」，以及在「檔案」分頁修改／推送檔案。既有的舊版帳號（沒有 `role` 欄位或原本為 `admin`）在面板載入 `data\users.json` 時會自動升級為 `owner`。
+- **操作員（`operator`）**：可使用面板各項日常伺服器管理功能（含使用已儲存參數啟動／停止伺服器、換圖、RCON、插件與日誌），可唯讀檢視啟動參數（密碼類參數會遮蔽為 `***`）並在「檔案」分頁唯讀瀏覽整個 `left4dead2` 目錄，但無法修改啟動參數、開機自動啟動或修改／推送檔案，也不會看到「帳號管理」與「HTTPS 憑證」分頁（嘗試存取相關 API 會回傳 `403 FORBIDDEN` 並記錄於稽核 `account.denied`、`tls.denied`、`file.denied`、`launch.denied`）。
 
 主要流程與安全機制：
 
@@ -285,10 +286,30 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 推送符合 `v1.2.3` 這種格式的 tag（或在 GitHub Actions 手動執行 Release，並填同一個已存在的 tag）時，工作流程會先跑測試，再用 `git archive` 打包 `l4d2-panel.zip`（不含 `node_modules`、`data`、`config.json`、憑證），另附 `SHA256SUMS`，並建立 GitHub Release。
 
+### 更新日誌（`CHANGELOG.md`）與發布說明流程
+
+專案根目錄的 `CHANGELOG.md` 以繁體中文記錄各版本重點，格式為：
+
+```markdown
+## 1.1.0 - 2026-12-10
+
+### 新增
+- 重點項目一
+
+### 變更
+- 重點項目二
+
+### 修正
+- 重點項目三
+```
+
+- 打 tag 之前，請先在 `CHANGELOG.md` 補上該版本的 `## <版本號> - <日期>` 區段（或把原本的 `未發布` 改成實際日期），並同步更新 `package.json` 的 `version` 後提交。
+- `.github/workflows/release.yml` 在建立 GitHub Release 時，會執行 `node scripts/changelog-section.js "$RELEASE_TAG"` 擷取該版本區段輸出至 `release-notes.md` 並以 `--notes-file release-notes.md` 發布；若 `CHANGELOG.md` 找不到對應版本或內容為空，會自動回退使用 `--generate-notes`。
+
 `package.json` 的 `version` 必須與 tag 去掉開頭 `v` 之後相同。例如要發 1.1.0：
 
 ```bat
-REM 先把 package.json 的 version 改成 1.1.0 並提交
+REM 先更新 CHANGELOG.md 並把 package.json 的 version 改成 1.1.0 後提交
 git tag v1.1.0
 git push origin main
 git push origin v1.1.0
@@ -313,9 +334,9 @@ git push origin v1.1.0
 
 版本檢查不走 GitHub REST API（那個未登入額度是每小時 60 次，而且是整台電腦的對外 IP 共用）。它只對 `https://github.com/<owner>/<repo>/releases/latest` 發一次 GET、不跟著重新導向，從 `Location` 讀出最新的 tag，再從 `https://github.com/<owner>/<repo>/releases/download/<tag>/` 下載 zip 與 `SHA256SUMS`。失敗不會自動重試。頁面每 30 秒只問面板自己的 `/api/update`，不會連 GitHub。開機後約 15 秒會查一次，之後每 `intervalHours` 小時一次；按「檢查更新」也只查一次。
 
-發行說明才會碰 `api.github.com`，而且只在發現比目前新的版本時讀一次，6 小時內用 ETag 快取（`304` 不再下載內文）。若 API 回 403／429，畫面會寫下次可再試的台北時間，並在那之前不再打 API；版本號仍然可以拿來更新。`update.token` 留空即可。若要提高 API 額度，可在 `config.json` 填 GitHub token，或設環境變數 `PANEL_UPDATE_TOKEN`（不會寫進稽核，也不會送到瀏覽器或下載網址）。
+更新重點優先從 `https://raw.githubusercontent.com/<owner>/<repo>/<tag>/CHANGELOG.md` 讀取（不計入 GitHub API 每小時 60 次額度，限制 200 KB、逾時 15 秒），自動擷取新於目前安裝版本的所有區段（由新到舊）並快取於 `data\update\notes-cache.json`（6 小時 TTL，當最新 tag 或已安裝版本變更時自動失效）。只有在 raw `CHANGELOG.md` 讀取失敗或找不到相符區段時，才會回退呼叫 `api.github.com` 讀取 GitHub Release 說明（沿用 ETag、`304` 快取與 403／429 速率限制提示，且不影響版本檢查與更新）。`update.token` 留空即可；若要提高備援 API 額度，可在 `config.json` 填 GitHub token，或設環境變數 `PANEL_UPDATE_TOKEN`（只送往 `api.github.com`，不會送往 `raw.githubusercontent.com`、不會寫進稽核，也不會送到瀏覽器或下載網址）。
 
-頁首的「檢查更新」會立刻再查一次。有新版本時，總覽上方會顯示說明，以及「立即更新」。
+頁首的「檢查更新」會立刻再查一次。有新版本時，總覽上方會直接展開「更新重點」（以安全純 DOM 解析渲染，不解譯 HTML），下方提供「立即更新」與次要的「在 GitHub 查看」連結。
 
 「立即更新」需要已登入的管理員、CSRF，以及再輸入一次面板密碼（錯誤會算進登入鎖定，與強制結束相同）。它會：
 

@@ -14,6 +14,8 @@
     accounts: [],
     auditUser: '',
     mapsLoaded: false,
+    mapsData: null,
+    selectedMap: null,
     view: 'dashboard',
     logTimer: null,
     logGroup: 'server',
@@ -74,6 +76,7 @@
     'server.start': '啟動伺服器',
     'server.stop': '停止伺服器',
     'server.save': '儲存啟動參數',
+    'launch.denied': '拒絕修改啟動參數存取',
     'server.autostart': '開機自動啟動伺服器',
     'server.autostart.save': '儲存開機自動啟動設定',
     'server.kill': '強制結束伺服器',
@@ -523,6 +526,35 @@
     return Boolean(state.me && state.me.user && state.me.user.role === 'owner');
   }
 
+  function canManageLaunch() {
+    return Boolean(state.me && state.me.canManageLaunch);
+  }
+
+  function applyLaunchPermissions() {
+    const canManage = canManageLaunch();
+    const cmdEl = $('launchCommandLine');
+    const saveBtn = $('launchSave');
+    const noteEl = $('launchReadOnlyNote');
+    const autoEnabled = $('autoStartEnabled');
+    const autoDelay = $('autoStartDelay');
+    const autoSave = $('autoStartSave');
+    if (cmdEl) cmdEl.readOnly = !canManage;
+    if (saveBtn) {
+      saveBtn.hidden = !canManage;
+      saveBtn.disabled = !canManage;
+    }
+    if (noteEl) noteEl.hidden = canManage;
+    if (autoEnabled) autoEnabled.disabled = !canManage;
+    if (autoDelay) {
+      autoDelay.disabled = !canManage;
+      autoDelay.readOnly = !canManage;
+    }
+    if (autoSave) {
+      autoSave.hidden = !canManage;
+      autoSave.disabled = !canManage;
+    }
+  }
+
   function applyFilePermissions() {
     const owner = canEditFiles();
     const pushBtn = $('pushBtn');
@@ -555,6 +587,8 @@
     state.accounts = [];
     state.auditUser = '';
     state.mapsLoaded = false;
+    state.mapsData = null;
+    state.selectedMap = null;
     state.file = null;
     state.root = '';
     state.rootLabel = 'left4dead2';
@@ -574,6 +608,7 @@
     if ($('fileEncodingNote')) $('fileEncodingNote').hidden = true;
     if ($('fileTruncatedNote')) $('fileTruncatedNote').hidden = true;
     applyFilePermissions();
+    applyLaunchPermissions();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
     if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
     if ($('pluginPushDialog') && $('pluginPushDialog').open) $('pluginPushDialog').close();
@@ -614,6 +649,7 @@
     if ($('navAccounts')) $('navAccounts').hidden = !me.canManageAccounts;
     if ($('navTls')) $('navTls').hidden = !me.canManageTls;
     applyFilePermissions();
+    applyLaunchPermissions();
     updatePublicAdminButton();
   }
 
@@ -925,20 +961,146 @@
     adminStatusScheduler.stop();
   }
 
-  async function loadMaps() {
-    const data = await api('/api/maps');
-    const select = $('mapSelect');
-    select.replaceChildren();
-    for (const group of data.groups) {
-      const optgroup = document.createElement('optgroup');
-      optgroup.label = group.title;
-      for (const map of group.maps) {
-        const option = document.createElement('option');
-        option.value = map.name;
-        option.textContent = map.installed ? `${map.name}（已安裝）` : map.name;
-        optgroup.appendChild(option);
+  function formatClock(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('zh-TW', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+
+  function updateSelectedMapUI() {
+    const textEl = $('mapSelectedText');
+    const submitBtn = $('mapSubmitBtn');
+    const sel = state.selectedMap;
+    if (submitBtn) submitBtn.disabled = !sel;
+    if (textEl) {
+      if (!sel) {
+        textEl.textContent = '請選擇地圖';
+      } else if (sel.label) {
+        textEl.textContent = `已選：${sel.label}（${sel.name}）`;
+      } else {
+        textEl.textContent = `已選：${sel.name}`;
       }
-      select.appendChild(optgroup);
+    }
+  }
+
+  function renderMaps() {
+    const container = $('mapGroups');
+    const emptyEl = $('mapEmpty');
+    if (!container) return;
+    const query = ($('mapFilter')?.value || '').trim().toLowerCase();
+    const groups = Array.isArray(state.mapsData?.groups) ? state.mapsData.groups : [];
+    container.replaceChildren();
+    let totalRendered = 0;
+
+    for (const group of groups) {
+      const titleMatch = query && String(group.title || '').toLowerCase().includes(query);
+      const filtered = query && !titleMatch
+        ? (group.maps || []).filter((map) => (
+          String(map.name || '').toLowerCase().includes(query)
+          || (map.label && String(map.label).toLowerCase().includes(query))
+        ))
+        : (group.maps || []);
+      if (filtered.length === 0) continue;
+      totalRendered += filtered.length;
+
+      const details = document.createElement('details');
+      details.className = 'map-group';
+      details.open = query ? true : group.id !== 'official-other';
+
+      const summary = document.createElement('summary');
+      summary.className = 'map-group-title';
+      summary.textContent = `${group.title}（${filtered.length}）`;
+      details.appendChild(summary);
+
+      const list = document.createElement('div');
+      list.className = 'map-group-list';
+
+      for (const map of filtered) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'map-item';
+        btn.dataset.mapName = map.name;
+        btn.title = map.name;
+        if (state.selectedMap && state.selectedMap.name === map.name) {
+          btn.classList.add('active');
+        }
+        if (map.label) {
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'map-item-label';
+          labelSpan.textContent = map.label;
+          btn.appendChild(labelSpan);
+
+          const codeSpan = document.createElement('span');
+          codeSpan.className = 'map-item-code muted small';
+          codeSpan.textContent = map.name;
+          btn.appendChild(codeSpan);
+        } else {
+          const codeSpan = document.createElement('span');
+          codeSpan.className = 'map-item-code-only';
+          codeSpan.textContent = map.name;
+          btn.appendChild(codeSpan);
+        }
+        btn.addEventListener('click', () => {
+          state.selectedMap = { name: map.name, label: map.label || null, groupTitle: group.title };
+          container.querySelectorAll('.map-item.active').forEach((el) => el.classList.remove('active'));
+          btn.classList.add('active');
+          updateSelectedMapUI();
+        });
+        list.appendChild(btn);
+      }
+
+      details.appendChild(list);
+      container.appendChild(details);
+    }
+
+    if (emptyEl) emptyEl.hidden = totalRendered > 0;
+    updateSelectedMapUI();
+  }
+
+  async function loadMaps({ refresh = false } = {}) {
+    const refreshBtn = $('mapRefreshBtn');
+    if (refreshBtn) refreshBtn.disabled = true;
+    try {
+      const data = await api(refresh ? '/api/maps?refresh=1' : '/api/maps');
+      state.mapsData = data;
+      const statusEl = $('mapStatus');
+      if (statusEl) {
+        const sourceText = data.source === 'rcon' ? '伺服器 maps * 清單' : '檔案掃描（離線備援）';
+        const clock = formatClock(data.fetchedAt);
+        statusEl.textContent = `來源：${sourceText}${clock ? `・更新於 ${clock}` : ''}`;
+      }
+      const warnEl = $('mapWarning');
+      if (warnEl) {
+        if (data.warning) {
+          warnEl.textContent = data.warning;
+          warnEl.hidden = false;
+        } else {
+          warnEl.textContent = '';
+          warnEl.hidden = true;
+        }
+      }
+      const groups = Array.isArray(data.groups) ? data.groups : [];
+      let foundSelected = null;
+      let firstAvailable = null;
+      for (const group of groups) {
+        for (const map of (group.maps || [])) {
+          const item = { name: map.name, label: map.label || null, groupTitle: group.title };
+          if (!firstAvailable) firstAvailable = item;
+          if (state.selectedMap && state.selectedMap.name === map.name) {
+            foundSelected = item;
+          }
+        }
+      }
+      state.selectedMap = foundSelected || firstAvailable;
+      renderMaps();
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
     }
   }
 
@@ -3778,6 +3940,7 @@
   }
 
   async function saveAutoStart() {
+    if (!canManageLaunch()) return;
     try {
       const data = await api('/api/server/autostart', {
         method: 'POST',
@@ -3804,6 +3967,7 @@
       $('launchExe').textContent = data.srcds ? `執行檔：${data.srcds}` : '';
       const pill = $('launchState');
       fillAuto(data.autostart);
+      applyLaunchPermissions();
       if (data.running) {
         pill.textContent = data.processSeen ? 'srcds 執行中' : '連接埠使用中';
         pill.className = 'pill ok';
@@ -3817,7 +3981,9 @@
   }
 
   async function saveLaunch(start) {
-    const payload = launchPayload();
+    const owner = canManageLaunch();
+    if (!start && !owner) return;
+    const payload = owner ? launchPayload() : {};
     if (start) {
       const ok = await confirmAction({
         title: '啟動伺服器',
@@ -3830,7 +3996,7 @@
     try {
       const data = await api(start ? '/api/server/start' : '/api/server/launch', {
         method: 'POST',
-        body: start ? { ...payload, confirm: true } : payload,
+        body: start ? (owner ? { ...payload, confirm: true } : { confirm: true }) : payload,
       });
       if (data.commandLine) fillLaunch(data.commandLine);
       if (start) {
@@ -3843,7 +4009,7 @@
       toast(err.message, 'bad');
     } finally {
       $('launchStart').disabled = false;
-      $('launchSave').disabled = false;
+      $('launchSave').disabled = !canManageLaunch();
     }
   }
 
@@ -4063,13 +4229,21 @@
   $('confirmCancel').addEventListener('click', () => $('confirmDialog').close('cancel'));
   $('launchStart').addEventListener('click', () => saveLaunch(true));
   $('launchStop').addEventListener('click', stopServer);
+  $('mapRefreshBtn').addEventListener('click', () => {
+    loadMaps({ refresh: true }).catch((err) => toast(err.message, 'bad'));
+  });
+  $('mapFilter').addEventListener('input', renderMaps);
   $('mapForm').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const map = $('mapSelect').value;
-    const ok = await confirmAction({ title: '更換地圖', body: `對伺服器送出 changelevel ${map}？` });
+    if (!state.selectedMap) return;
+    const { name, label, groupTitle } = state.selectedMap;
+    const body = label
+      ? `確定更換地圖為「${groupTitle ? `${groupTitle} - ` : ''}${label}」（${name}）？\n將對伺服器送出 changelevel ${name}`
+      : `對伺服器送出 changelevel ${name}？`;
+    const ok = await confirmAction({ title: '更換地圖', body });
     if (!ok) return;
     try {
-      const data = await api('/api/actions/changelevel', { method: 'POST', body: { map, confirm: true } });
+      const data = await api('/api/actions/changelevel', { method: 'POST', body: { map: name, confirm: true } });
       $('quickOut').textContent = data.output || '已送出。';
       toast('已送出換圖。', 'ok');
       refreshStatus({ force: true });
@@ -4320,45 +4494,84 @@
     }
   });
 
+  function renderUpdateNotes(container, notes, fallbackNotice) {
+    if (!container) return;
+    container.replaceChildren();
+    if (notes) {
+      if (window.MdLite && typeof window.MdLite.render === 'function') {
+        container.appendChild(window.MdLite.render(notes, document));
+      } else {
+        const p = document.createElement('p');
+        p.className = 'mdlite-p';
+        p.textContent = notes;
+        container.appendChild(p);
+      }
+      return;
+    }
+    if (fallbackNotice) {
+      const p = document.createElement('p');
+      p.className = 'mdlite-p muted small';
+      p.textContent = fallbackNotice;
+      container.appendChild(p);
+    }
+  }
+
   function renderUpdate(data) {
     state.update = data;
     if (data && data.currentVersion) $('versionPill').textContent = `版本 ${data.currentVersion}`;
     const banner = $('updateBanner');
     const notes = (data.notes || '').trim();
-    $('updateNotes').textContent = notes;
+    const ghLink = $('updateGithubLink');
+    const safeUrl = typeof data.htmlUrl === 'string' && data.htmlUrl.startsWith('https://github.com/')
+      ? data.htmlUrl
+      : '';
+    if (ghLink) {
+      if (data.updateAvailable && safeUrl) {
+        ghLink.href = safeUrl;
+        ghLink.hidden = false;
+      } else {
+        ghLink.removeAttribute('href');
+        ghLink.hidden = true;
+      }
+    }
     if (data.updateAvailable) {
       banner.hidden = false;
       banner.className = 'banner warn update-banner';
       $('updateText').textContent = `有新版本 ${data.latestVersion}。目前是 ${data.currentVersion}。更新只會重開面板，不會停止 srcds。`;
       $('updateNowBtn').hidden = false;
       $('updateDetails').hidden = !notes && !data.notice;
-      if (!notes && data.notice) $('updateNotes').textContent = data.notice;
+      renderUpdateNotes($('updateNotes'), notes, data.notice || '');
     } else if (data.lastResult && data.lastResult.rolledBack) {
       banner.hidden = false;
       banner.className = 'banner warn update-banner';
       $('updateText').textContent = `上次更新沒有成功，已回復到 ${data.currentVersion}。${data.lastResult.error || ''}`;
       $('updateNowBtn').hidden = true;
       $('updateDetails').hidden = true;
+      renderUpdateNotes($('updateNotes'), '', '');
     } else if (data.stalePending) {
       banner.hidden = false;
       banner.className = 'banner warn update-banner';
       $('updateText').textContent = '發現未完成的更新標記，沒有自動套用。';
       $('updateNowBtn').hidden = true;
       $('updateDetails').hidden = true;
+      renderUpdateNotes($('updateNotes'), '', '');
     } else if (data.error) {
       banner.hidden = false;
       banner.className = 'banner update-banner';
       $('updateText').textContent = data.error;
       $('updateNowBtn').hidden = true;
       $('updateDetails').hidden = true;
+      renderUpdateNotes($('updateNotes'), '', '');
     } else if (data.notice) {
       banner.hidden = false;
       banner.className = 'banner warn update-banner';
       $('updateText').textContent = data.notice;
       $('updateNowBtn').hidden = true;
       $('updateDetails').hidden = true;
+      renderUpdateNotes($('updateNotes'), '', '');
     } else {
       banner.hidden = true;
+      renderUpdateNotes($('updateNotes'), '', '');
     }
   }
 

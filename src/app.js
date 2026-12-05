@@ -5,6 +5,7 @@ const express = require('express');
 const { PanelError, explainFsError } = require('./errors');
 const { normalizeRelative, isInside, assertPluginRel } = require('./safe-path');
 const { buildPluginCommand } = require('./plugin-actions');
+const { redactLaunchArgs, redactLaunchRecord } = require('./launch');
 const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
@@ -130,6 +131,7 @@ function createApp(ctx) {
 
   const requireTlsOwner = makeRequireOwner('tls.denied', '只有擁有者可以管理 HTTPS 憑證。');
   const requireFileOwner = makeRequireOwner('file.denied', '只有擁有者可以修改檔案。');
+  const requireLaunchOwner = makeRequireOwner('launch.denied', '只有擁有者可以修改伺服器啟動參數。');
 
   function editableGameRel(gameRel) {
     const parts = normalizeRelative(gameRel);
@@ -270,6 +272,7 @@ function createApp(ctx) {
       user: req.user,
       canManageAccounts: req.user.role === 'owner',
       canManageTls: req.user.role === 'owner',
+      canManageLaunch: req.user.role === 'owner',
       csrfToken: req.session.csrf,
       version: ctx.version,
       rcon: { host: ctx.config.server.rcon.host, port: ctx.config.server.rcon.port },
@@ -349,43 +352,70 @@ function createApp(ctx) {
   }
   api.post('/players/kick', wrap((req, res) => handlePlayerAction(req, res, 'kick')));
   api.post('/players/ban', wrap((req, res) => handlePlayerAction(req, res, 'ban')));
-  api.get('/maps', wrap(async (_req, res) => {
-    res.json({ ok: true, groups: await listMaps(ctx.paths.gameDir) });
+  api.get('/maps', wrap(async (req, res) => {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const result = ctx.mapCatalog
+      ? await ctx.mapCatalog.get({ refresh })
+      : { source: 'scan', fetchedAt: new Date().toISOString(), stale: false, groups: await listMaps(ctx.paths.gameDir) };
+    res.json({ ok: true, ...result });
   }));
-  api.get('/server/launch', wrap(async (_req, res) => {
+  api.get('/server/launch', wrap(async (req, res) => {
     const config = await ctx.launch.load();
     const state = await ctx.launch.inspect(config);
+    const view = req.user.role === 'owner' ? config : redactLaunchRecord(config);
     res.json({
       ok: true,
-      commandLine: config.commandLine,
-      args: config.args,
+      commandLine: view.commandLine,
+      args: view.args,
       port: config.port,
       srcds: ctx.paths.srcds,
       autostart: await ctx.autoStart.load(),
       ...state,
     });
   }));
-  api.post('/server/autostart', wrap(async (req, res) => {
+  api.post('/server/autostart', requireLaunchOwner, wrap(async (req, res) => {
     const saved = await ctx.autoStart.savePrefs(req.body || {});
     await record(req, 'server.autostart.save', true, { enabled: saved.enabled, delaySec: saved.delaySec });
     res.json({ ok: true, autostart: saved });
   }));
-  api.post('/server/launch', wrap(async (req, res) => {
+  api.post('/server/launch', requireLaunchOwner, wrap(async (req, res) => {
     const saved = await ctx.launch.save({ commandLine: req.body?.commandLine });
-    await record(req, 'server.save', true, { args: saved.args, port: saved.port });
+    await record(req, 'server.save', true, { args: redactLaunchArgs(saved.args), port: saved.port });
     res.json({ ok: true, commandLine: saved.commandLine, args: saved.args, port: saved.port });
   }));
   api.post('/server/start', wrap(async (req, res) => {
+    const isOwner = req.user.role === 'owner';
+    if (!isOwner) {
+      const current = await ctx.launch.load();
+      const supplied = req.body?.commandLine;
+      const hasSupplied = supplied != null && (typeof supplied !== 'string' || supplied.trim() !== '');
+      if (hasSupplied && (typeof supplied !== 'string' || supplied.trim() !== current.commandLine)) {
+        await record(req, 'launch.denied', false, {
+          code: 'FORBIDDEN',
+          method: req.method,
+          path: req.path,
+        });
+        res.status(403).json({
+          ok: false,
+          error: '只有擁有者可以修改伺服器啟動參數。',
+          code: 'FORBIDDEN',
+        });
+        return;
+      }
+    }
     requireConfirm(req.body);
     try {
-      const started = await ctx.launch.start({ commandLine: req.body?.commandLine });
-      await record(req, 'server.start', true, { args: started.args, port: started.port, pid: started.pid, portOpen: started.portOpen });
+      const started = isOwner
+        ? await ctx.launch.start({ commandLine: req.body?.commandLine })
+        : await ctx.launch.start({ useSaved: true });
+      const view = isOwner ? started : redactLaunchRecord(started);
+      await record(req, 'server.start', true, { args: redactLaunchArgs(started.args), port: started.port, pid: started.pid, portOpen: started.portOpen });
       res.json({
         ok: true,
         pid: started.pid,
-        args: started.args,
+        args: view.args,
         port: started.port,
-        commandLine: started.commandLine,
+        commandLine: view.commandLine,
         portOpen: started.portOpen,
         processSeen: started.processSeen,
       });

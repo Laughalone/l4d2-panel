@@ -8,7 +8,8 @@ const { atomicWrite } = require('../atomic');
 const { parseVersion, isNewer } = require('./version');
 const { verifyFileSha256 } = require('./checksum');
 const { downloadToFile, updateError } = require('./download');
-const { releaseApiUrl } = require('./release');
+const { releaseApiUrl, rawChangelogUrl } = require('./release');
+const { sectionsBetween, formatSections, MAX_INPUT_BYTES } = require('../changelog');
 const {
   latestPageUrl,
   assetDownloadUrl,
@@ -159,11 +160,12 @@ function createUpdateService({
 
   function cachedNotes(tag) {
     const saved = readNotesCache();
-    if (!saved || saved.tag !== tag) return null;
+    if (!saved || saved.tag !== tag || saved.installedVersion !== version) return null;
     return {
       notes: saved.notes,
       htmlUrl: saved.htmlUrl || '',
       etag: typeof saved.etag === 'string' ? saved.etag : '',
+      source: saved.source || 'release',
       fresh: notesAreFresh(saved),
     };
   }
@@ -177,6 +179,69 @@ function createUpdateService({
     if (response && response.body && typeof response.body.cancel === 'function') {
       await response.body.cancel().catch(() => {});
     }
+  }
+
+  async function readTextCapped(response, maxBytes) {
+    if (response && response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.from(value);
+          if (total + buf.length > maxBytes) {
+            const remain = maxBytes - total;
+            if (remain > 0) chunks.push(buf.subarray(0, remain));
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          chunks.push(buf);
+          total += buf.length;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    }
+    return typeof response?.text === 'function' ? await response.text() : '';
+  }
+
+  async function fetchRawChangelogNotes(found) {
+    let url;
+    try {
+      url = rawChangelogUrl(config.update.repo, found.tag);
+    } catch {
+      return null;
+    }
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'l4d2-panel',
+          Accept: 'text/plain; charset=utf-8',
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch {
+      return null;
+    }
+    if (!response || !response.ok) {
+      await drain(response);
+      return null;
+    }
+    let text = '';
+    try {
+      text = await readTextCapped(response, MAX_INPUT_BYTES);
+    } catch {
+      return null;
+    }
+    const sections = sectionsBetween(text, version, found.version);
+    if (!sections.length) return null;
+    const formatted = formatSections(sections);
+    return formatted || null;
   }
 
   async function resolveLatest() {
@@ -230,12 +295,27 @@ function createUpdateService({
       return cachedNotes(found.tag);
     }
     const cached = cachedNotes(found.tag);
-    if (state.apiLimitedUntil && Date.now() < state.apiLimitedUntil) {
-      state.notice = formatRateLimitMessage(state.apiLimitedUntil, { notesOnly: true });
-      return cached;
-    }
     if (cached && cached.fresh) {
       state.notice = null;
+      return cached;
+    }
+    const rawNotes = await fetchRawChangelogNotes(found);
+    if (rawNotes) {
+      const htmlUrl = `https://github.com/${config.update.repo}/releases/tag/${found.tag}`;
+      await writeNotesCache({
+        tag: found.tag,
+        installedVersion: version,
+        source: 'changelog',
+        etag: '',
+        notes: rawNotes,
+        htmlUrl,
+        fetchedAt: new Date().toISOString(),
+      });
+      state.notice = null;
+      return { notes: rawNotes, htmlUrl };
+    }
+    if (state.apiLimitedUntil && Date.now() < state.apiLimitedUntil) {
+      state.notice = formatRateLimitMessage(state.apiLimitedUntil, { notesOnly: true });
       return cached;
     }
     const headers = {
@@ -258,7 +338,8 @@ function createUpdateService({
     }
     if (response.status === 304) {
       state.notice = null;
-      const saved = readNotesCache() || { tag: found.tag, notes: cached ? cached.notes : '', htmlUrl: '' };
+      const saved = readNotesCache() || { tag: found.tag, installedVersion: version, notes: cached ? cached.notes : '', htmlUrl: '' };
+      saved.installedVersion = version;
       saved.fetchedAt = new Date().toISOString();
       await writeNotesCache(saved);
       return { notes: saved.notes || '', htmlUrl: saved.htmlUrl || '' };
@@ -289,6 +370,8 @@ function createUpdateService({
       : '';
     await writeNotesCache({
       tag: found.tag,
+      installedVersion: version,
+      source: 'release',
       etag: headerValue(response.headers, 'etag'),
       notes,
       htmlUrl,

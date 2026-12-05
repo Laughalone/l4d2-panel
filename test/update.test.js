@@ -518,6 +518,9 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
         body: { cancel: async () => {} },
       };
     }
+    if (href.startsWith('https://raw.githubusercontent.com/')) {
+      return { status: 404, ok: false, headers: { get: () => null }, text: async () => '' };
+    }
     assert.match(href, /^https:\/\/api\.github\.com\/repos\/Laughalone\/l4d2-panel\/releases\/latest$/);
     return {
       status: 200,
@@ -689,6 +692,10 @@ test('status polling does not call GitHub, and a rate-limited API still yields t
         body: { cancel: async () => {} },
       };
     }
+    if (String(url).startsWith('https://raw.githubusercontent.com/')) {
+      assert.equal(opts.headers.Authorization, undefined);
+      return { status: 404, ok: false, headers: headerMap({}), text: async () => '' };
+    }
     return {
       status: 403,
       ok: false,
@@ -716,7 +723,7 @@ test('status polling does not call GitHub, and a rate-limited API still yields t
     const before = calls.length;
     await ctx.updates.check({ manual: true, user: 'admin', ip: '127.0.0.1' });
     assert.equal(calls.filter((call) => call.url.includes('api.github.com')).length, 1);
-    assert.equal(calls.length, before + 1);
+    assert.equal(calls.slice(before).some((call) => call.url.includes('api.github.com')), false);
     assert.equal(calls.at(-1).url.includes('api.github.com'), false);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -760,6 +767,10 @@ test('release notes use ETag and a token only on the API request', async () => {
         headers: headerMap({ location: 'https://github.com/Laughalone/l4d2-panel/releases/tag/v2.0.0' }),
         body: { cancel: async () => {} },
       };
+    }
+    if (String(url).startsWith('https://raw.githubusercontent.com/')) {
+      assert.equal(opts.headers.Authorization, undefined);
+      return { status: 404, ok: false, headers: headerMap({}), text: async () => '' };
     }
     if (opts.headers['If-None-Match'] === '"notes-1"') {
       return { status: 304, ok: false, headers: headerMap({}), text: async () => '' };

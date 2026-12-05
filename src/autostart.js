@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { atomicWrite } = require('./atomic');
 const { PanelError } = require('./errors');
+const { redactLaunchArgs } = require('./launch');
 
 const BOOT_TOLERANCE_SEC = 180;
 const DEFAULT_DELAY_SEC = 20;
@@ -166,7 +167,7 @@ function createAutoStart({
         },
       };
       await write(done);
-      await auditResult(true, { args: started.args, portOpen: started.portOpen, pid: started.pid });
+      await auditResult(true, { args: redactLaunchArgs(started.args), portOpen: started.portOpen, pid: started.pid });
       log(done.lastResult.message);
       return { ran: true, ok: true, autostart: done };
     } catch (err) {

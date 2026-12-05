@@ -16,6 +16,7 @@ const { createPluginFilesStore } = require('./plugin-files');
 const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
 const { createRconService } = require('./rcon-service');
+const { createMapCatalog } = require('./maps');
 const { createServerLaunch } = require('./launch');
 const { createAutoStart } = require('./autostart');
 const { createKiller } = require('./kill');
@@ -82,6 +83,13 @@ async function buildContext(config, extras = {}) {
     quiet: config.quiet,
   });
   const rcon = extras.rcon || createRconService({ config, paths, rconExecImpl: extras.rconExecImpl });
+  const mapCatalog = extras.mapCatalog || createMapCatalog({
+    rcon,
+    gameDir: paths.gameDir,
+    ttlMs: extras.mapsTtlMs,
+    refreshMinIntervalMs: extras.mapsRefreshMinIntervalMs,
+    now: extras.mapsNow,
+  });
   const publicStatus = extras.publicStatus || createPublicStatusService({
     rcon,
     intervalMs: extras.publicStatusIntervalMs != null
@@ -148,6 +156,7 @@ async function buildContext(config, extras = {}) {
     files,
     logs,
     rcon,
+    mapCatalog,
     publicStatus,
     publicRateLimit,
     launch,
@@ -158,7 +167,7 @@ async function buildContext(config, extras = {}) {
     updates,
     tls,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, pluginFiles, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, pluginFiles, mapCatalog, version };
 }
 
 async function listen(ctx) {

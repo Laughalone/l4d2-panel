@@ -1,0 +1,318 @@
+{
+  "_source": "Left 4 Dead 2 官方繁體中文語系檔 left4dead2/resource/utf8/l4d360ui_tchinese.txt 與 l4d360ui_tu_tchinese.txt（L4D360UI_CampaignTitle_Cn、L4D360UI_LevelName_COOP_CnMm）；章節名稱已去除「N：」編號前綴。",
+  "_notes": "C14M1 在語系檔中為「教區橋梁」，與地圖代碼 c14m1_junkyard（廢車場）不一致，但依官方語系檔原樣收錄。 地圖代碼取自伺服器 `maps *` 回報的官方地圖。",
+  "campaigns": [
+    {
+      "id": "C1",
+      "title": "死亡都心",
+      "chapters": [
+        {
+          "code": "c1m1_hotel",
+          "name": "飯店"
+        },
+        {
+          "code": "c1m2_streets",
+          "name": "街道"
+        },
+        {
+          "code": "c1m3_mall",
+          "name": "購物中心"
+        },
+        {
+          "code": "c1m4_atrium",
+          "name": "中庭"
+        }
+      ]
+    },
+    {
+      "id": "C2",
+      "title": "黑色嘉年華",
+      "chapters": [
+        {
+          "code": "c2m1_highway",
+          "name": "高速公路"
+        },
+        {
+          "code": "c2m2_fairgrounds",
+          "name": "露天市集"
+        },
+        {
+          "code": "c2m3_coaster",
+          "name": "雲霄飛車"
+        },
+        {
+          "code": "c2m4_barns",
+          "name": "穀倉"
+        },
+        {
+          "code": "c2m5_concert",
+          "name": "音樂會"
+        }
+      ]
+    },
+    {
+      "id": "C3",
+      "title": "沼澤瘧疾",
+      "chapters": [
+        {
+          "code": "c3m1_plankcountry",
+          "name": "木工廠"
+        },
+        {
+          "code": "c3m2_swamp",
+          "name": "沼澤"
+        },
+        {
+          "code": "c3m3_shantytown",
+          "name": "貧民窟"
+        },
+        {
+          "code": "c3m4_plantation",
+          "name": "農場"
+        }
+      ]
+    },
+    {
+      "id": "C4",
+      "title": "大雨",
+      "chapters": [
+        {
+          "code": "c4m1_milltown_a",
+          "name": "密爾城"
+        },
+        {
+          "code": "c4m2_sugarmill_a",
+          "name": "糖廠"
+        },
+        {
+          "code": "c4m3_sugarmill_b",
+          "name": "逃離工廠"
+        },
+        {
+          "code": "c4m4_milltown_b",
+          "name": "返回城鎮"
+        },
+        {
+          "code": "c4m5_milltown_escape",
+          "name": "逃離城鎮"
+        }
+      ]
+    },
+    {
+      "id": "C5",
+      "title": "教區",
+      "chapters": [
+        {
+          "code": "c5m1_waterfront",
+          "name": "岸邊"
+        },
+        {
+          "code": "c5m2_park",
+          "name": "公園"
+        },
+        {
+          "code": "c5m3_cemetery",
+          "name": "公墓"
+        },
+        {
+          "code": "c5m4_quarter",
+          "name": "特區"
+        },
+        {
+          "code": "c5m5_bridge",
+          "name": "橋樑"
+        }
+      ]
+    },
+    {
+      "id": "C6",
+      "title": "短暫之時",
+      "chapters": [
+        {
+          "code": "c6m1_riverbank",
+          "name": "河岸"
+        },
+        {
+          "code": "c6m2_bedlam",
+          "name": "下水道"
+        },
+        {
+          "code": "c6m3_port",
+          "name": "港口"
+        }
+      ]
+    },
+    {
+      "id": "C7",
+      "title": "犧牲",
+      "chapters": [
+        {
+          "code": "c7m1_docks",
+          "name": "碼頭"
+        },
+        {
+          "code": "c7m2_barge",
+          "name": "駁船"
+        },
+        {
+          "code": "c7m3_port",
+          "name": "港口"
+        }
+      ]
+    },
+    {
+      "id": "C8",
+      "title": "毫不留情",
+      "chapters": [
+        {
+          "code": "c8m1_apartment",
+          "name": "公寓"
+        },
+        {
+          "code": "c8m2_subway",
+          "name": "地下鐵"
+        },
+        {
+          "code": "c8m3_sewers",
+          "name": "下水道"
+        },
+        {
+          "code": "c8m4_interior",
+          "name": "醫院"
+        },
+        {
+          "code": "c8m5_rooftop",
+          "name": "屋頂"
+        }
+      ]
+    },
+    {
+      "id": "C9",
+      "title": "速成課程",
+      "chapters": [
+        {
+          "code": "c9m1_alleys",
+          "name": "小巷"
+        },
+        {
+          "code": "c9m2_lots",
+          "name": "卡車車庫最終章"
+        }
+      ]
+    },
+    {
+      "id": "C10",
+      "title": "死亡喪鐘",
+      "chapters": [
+        {
+          "code": "c10m1_caves",
+          "name": "高速公路"
+        },
+        {
+          "code": "c10m2_drainage",
+          "name": "排水管"
+        },
+        {
+          "code": "c10m3_ranchhouse",
+          "name": "教堂"
+        },
+        {
+          "code": "c10m4_mainstreet",
+          "name": "小鎮"
+        },
+        {
+          "code": "c10m5_houseboat",
+          "name": "船屋最終章"
+        }
+      ]
+    },
+    {
+      "id": "C11",
+      "title": "死亡機場",
+      "chapters": [
+        {
+          "code": "c11m1_greenhouse",
+          "name": "溫室"
+        },
+        {
+          "code": "c11m2_offices",
+          "name": "起重機"
+        },
+        {
+          "code": "c11m3_garage",
+          "name": "建築工地"
+        },
+        {
+          "code": "c11m4_terminal",
+          "name": "航空站"
+        },
+        {
+          "code": "c11m5_runway",
+          "name": "跑道最終章"
+        }
+      ]
+    },
+    {
+      "id": "C12",
+      "title": "嗜血豐收",
+      "chapters": [
+        {
+          "code": "c12m1_hilltop",
+          "name": "森林"
+        },
+        {
+          "code": "c12m2_traintunnel",
+          "name": "隧道"
+        },
+        {
+          "code": "c12m3_bridge",
+          "name": "橋"
+        },
+        {
+          "code": "c12m4_barn",
+          "name": "火車站"
+        },
+        {
+          "code": "c12m5_cornfield",
+          "name": "農場最終章"
+        }
+      ]
+    },
+    {
+      "id": "C13",
+      "title": "冷澗溪流",
+      "chapters": [
+        {
+          "code": "c13m1_alpinecreek",
+          "name": "山間溯溪"
+        },
+        {
+          "code": "c13m2_southpinestream",
+          "name": "南杉溪流"
+        },
+        {
+          "code": "c13m3_memorialbridge",
+          "name": "紀念大橋"
+        },
+        {
+          "code": "c13m4_cutthroatcreek",
+          "name": "斷喉溪澗"
+        }
+      ]
+    },
+    {
+      "id": "C14",
+      "title": "最後一刻",
+      "chapters": [
+        {
+          "code": "c14m1_junkyard",
+          "name": "教區橋梁"
+        },
+        {
+          "code": "c14m2_lighthouse",
+          "name": "燈塔"
+        }
+      ]
+    }
+  ]
+}

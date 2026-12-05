@@ -1,0 +1,388 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('fs/promises');
+const https = require('https');
+const os = require('os');
+const path = require('path');
+const test = require('node:test');
+const officialMapsJson = require('../src/official-maps.zh-TW.json');
+const { loadConfig } = require('../src/config');
+const { buildContext, listen } = require('../src/server');
+const {
+  parseMapsOutput,
+  groupMaps,
+  createMapCatalog,
+  SCAN_FALLBACK_WARNING,
+} = require('../src/maps');
+
+function request(port, { method = 'GET', path: urlPath = '/', headers = {}, body = null }) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      host: '127.0.0.1',
+      port,
+      method,
+      path: urlPath,
+      headers,
+      rejectUnauthorized: false,
+      servername: 'localhost',
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(raw); } catch { json = null; }
+        resolve({ status: res.statusCode, headers: res.headers, json, raw });
+      });
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function cookieJar(res, jar) {
+  const raw = res.headers['set-cookie'] || [];
+  for (const line of (Array.isArray(raw) ? raw : [raw])) {
+    const pair = line.split(';')[0];
+    const idx = pair.indexOf('=');
+    jar[pair.slice(0, idx)] = decodeURIComponent(pair.slice(idx + 1));
+  }
+  return jar;
+}
+
+function cookieHeader(jar) {
+  return Object.entries(jar).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('; ');
+}
+
+test('official-maps.zh-TW.json integrity: 14 campaigns, 57 chapters, matching prefixes', () => {
+  assert.equal(Array.isArray(officialMapsJson.campaigns), true);
+  assert.equal(officialMapsJson.campaigns.length, 14);
+  let total = 0;
+  const seen = new Set();
+  for (let i = 0; i < 14; i += 1) {
+    const campaign = officialMapsJson.campaigns[i];
+    const expectedId = `C${i + 1}`;
+    assert.equal(campaign.id, expectedId);
+    assert.equal(typeof campaign.title, 'string');
+    assert.ok(campaign.title.length > 0);
+    assert.ok(Array.isArray(campaign.chapters) && campaign.chapters.length > 0);
+    const prefix = `c${i + 1}m`;
+    for (const ch of campaign.chapters) {
+      assert.equal(ch.code.startsWith(prefix), true, `${ch.code} should start with ${prefix}`);
+      assert.equal(typeof ch.name, 'string');
+      assert.ok(ch.name.length > 0);
+      assert.equal(seen.has(ch.code), false, `duplicate chapter code ${ch.code}`);
+      seen.add(ch.code);
+      total += 1;
+    }
+  }
+  assert.equal(total, 57);
+});
+
+test('parseMapsOutput parses realistic RCON output, ignores junk/non-bsp/logs, handles CRLF/case/dupes', () => {
+  const fixture = [
+    '-------------',
+    'PENDING:   (fs) c14m1_junkyard.bsp',
+    'PENDING:   (fs) c14m2_lighthouse.BSP',
+    'LOADED:    (vpk) c1m1_hotel.bsp',
+    'PENDING:   (fs) c1m1_hotel.bsp',
+    'PENDING:   (fs) zc1_m5.bsp',
+    'PENDING:   (fs) bmhev',
+    'PENDING:   (fs) ../evil.bsp',
+    'PENDING:   (fs) bad name.bsp',
+    'random noise line',
+    'L 12/05/2026 - 19:17:18: rcon from "192.168.8.169:50547": command "maps *"',
+    '',
+  ].join('\r\n');
+
+  const parsed = parseMapsOutput(fixture);
+  assert.deepEqual(parsed, [
+    'c14m1_junkyard',
+    'c14m2_lighthouse',
+    'c1m1_hotel',
+    'zc1_m5',
+  ]);
+  assert.deepEqual(parseMapsOutput('-------------\nL 12/05/2026: rcon\n'), []);
+  assert.deepEqual(parseMapsOutput(null), []);
+});
+
+test('groupMaps orders official campaigns, official-other, custom, uses JSON names only, omits empty groups', () => {
+  const groups = groupMaps([
+    'zc2_m1',
+    'c14m2_lighthouse',
+    'c14m1_junkyard',
+    'c1m4_atrium',
+    'c1m1_hotel',
+    'credits',
+    'zoo_infected',
+    'c5m1_waterfront_sndscape',
+    'tutorial_standards_vs',
+    'alpha_custom',
+    'motionprimingtest_rev',
+    'styleguide_swamp_01',
+    'test_box',
+  ]);
+
+  assert.deepEqual(groups.map((g) => g.id), ['c1', 'c14', 'official-other', 'custom']);
+
+  // C1 chapters in JSON order, only present maps
+  assert.equal(groups[0].title, '死亡都心');
+  assert.equal(groups[0].official, true);
+  assert.deepEqual(groups[0].maps, [
+    { name: 'c1m1_hotel', label: '飯店' },
+    { name: 'c1m4_atrium', label: '中庭' },
+  ]);
+
+  // C14 uses official JSON names (including c14m1_junkyard -> 教區橋梁)
+  assert.equal(groups[1].title, '最後一刻');
+  assert.equal(groups[1].official, true);
+  assert.deepEqual(groups[1].maps, [
+    { name: 'c14m1_junkyard', label: '教區橋梁' },
+    { name: 'c14m2_lighthouse', label: '燈塔' },
+  ]);
+
+  // Official-other sorted alphabetically with label=null
+  assert.equal(groups[2].title, '官方其他（開發／測試）');
+  assert.equal(groups[2].official, true);
+  assert.deepEqual(groups[2].maps, [
+    { name: 'c5m1_waterfront_sndscape', label: null },
+    { name: 'credits', label: null },
+    { name: 'motionprimingtest_rev', label: null },
+    { name: 'styleguide_swamp_01', label: null },
+    { name: 'test_box', label: null },
+    { name: 'tutorial_standards_vs', label: null },
+    { name: 'zoo_infected', label: null },
+  ]);
+
+  // Custom sorted alphabetically with label=null
+  assert.equal(groups[3].title, '其他 / 自訂');
+  assert.equal(groups[3].official, false);
+  assert.deepEqual(groups[3].maps, [
+    { name: 'alpha_custom', label: null },
+    { name: 'zc2_m1', label: null },
+  ]);
+
+  // Empty input yields no groups
+  assert.deepEqual(groupMaps([]), []);
+});
+
+test('createMapCatalog caches within TTL, throttles refresh, dedupes inflight, serves stale cache or scan fallback on failure', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-mapcat-'));
+  try {
+    await fs.mkdir(path.join(dir, 'maps'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'maps', 'my_custom_map.bsp'), '');
+
+    let clock = 1000000;
+    let rconCalls = 0;
+    let mode = 'ok';
+    const rcon = {
+      async exec(cmd) {
+        assert.equal(cmd, 'maps *');
+        rconCalls += 1;
+        if (mode === 'fail') throw new Error('ECONNREFUSED');
+        if (mode === 'empty') return '-------------\n';
+        if (mode === 'v2') {
+          return 'PENDING:   (fs) c1m1_hotel.bsp\nPENDING:   (fs) c2m1_highway.bsp\nPENDING:   (fs) new_custom.bsp\n';
+        }
+        return 'PENDING:   (fs) c1m1_hotel.bsp\nPENDING:   (fs) zc1_m5.bsp\n';
+      },
+    };
+
+    const catalog = createMapCatalog({
+      rcon,
+      gameDir: dir,
+      ttlMs: 60000,
+      refreshMinIntervalMs: 5000,
+      now: () => clock,
+    });
+
+    // 1. Initial fetch via RCON
+    const first = await catalog.get();
+    assert.equal(rconCalls, 1);
+    assert.equal(first.source, 'rcon');
+    assert.equal(first.stale, false);
+    assert.equal(first.warning, undefined);
+    assert.deepEqual(first.groups.map((g) => g.id), ['c1', 'custom']);
+
+    // 2. Within TTL => cached, no new RCON call
+    clock += 1000;
+    const cached = await catalog.get();
+    assert.equal(rconCalls, 1);
+    assert.equal(cached.source, 'rcon');
+    assert.equal(cached.stale, false);
+
+    // 3. Refresh within 5s throttle => still cached
+    clock += 2000; // total 3s since fetch
+    const throttled = await catalog.get({ refresh: true });
+    assert.equal(rconCalls, 1);
+    assert.equal(throttled.fetchedAt, first.fetchedAt);
+
+    // 4. Refresh after 5s throttle => bypasses TTL and fetches fresh data
+    clock += 3000; // total 6s since fetch
+    mode = 'v2';
+    const refreshed = await catalog.get({ refresh: true });
+    assert.equal(rconCalls, 2);
+    assert.equal(refreshed.source, 'rcon');
+    assert.equal(refreshed.stale, false);
+    assert.deepEqual(refreshed.groups.map((g) => g.id), ['c1', 'c2', 'custom']);
+
+    // 5. After TTL expires, RCON fails => returns stale cache with warning
+    clock += 70000;
+    mode = 'fail';
+    const staleRes = await catalog.get();
+    assert.equal(rconCalls, 3);
+    assert.equal(staleRes.source, 'rcon');
+    assert.equal(staleRes.stale, true);
+    assert.ok(staleRes.warning);
+    assert.deepEqual(staleRes.groups, refreshed.groups);
+
+    // 6. Fresh catalog with no cache and RCON failure => scan fallback with 57 official + disk .bsp
+    let rconFailCalls = 0;
+    const offlineCatalog = createMapCatalog({
+      rcon: {
+        async exec() {
+          rconFailCalls += 1;
+          throw new Error('offline');
+        },
+      },
+      gameDir: dir,
+      now: () => clock,
+    });
+    const fallback = await offlineCatalog.get();
+    assert.equal(rconFailCalls, 1);
+    assert.equal(fallback.source, 'scan');
+    assert.equal(fallback.stale, false);
+    assert.equal(fallback.warning, SCAN_FALLBACK_WARNING);
+    const officialCount = fallback.groups.filter((g) => g.official).reduce((n, g) => n + g.maps.length, 0);
+    assert.equal(officialCount, 57);
+    const customGroup = fallback.groups.find((g) => g.id === 'custom');
+    assert.ok(customGroup);
+    assert.deepEqual(customGroup.maps, [{ name: 'my_custom_map', label: null }]);
+
+    // 7. Zero-parse output treated as failure => falls back to scan
+    const zeroCatalog = createMapCatalog({
+      rcon: { async exec() { return '-------------\nPENDING: (fs) no_ext\n'; } },
+      gameDir: dir,
+      now: () => clock,
+    });
+    const zeroRes = await zeroCatalog.get();
+    assert.equal(zeroRes.source, 'scan');
+    assert.equal(zeroRes.warning, SCAN_FALLBACK_WARNING);
+
+    // 8. Concurrent inflight dedupe
+    let slowCalls = 0;
+    const slowCatalog = createMapCatalog({
+      rcon: {
+        async exec() {
+          slowCalls += 1;
+          await new Promise((r) => setTimeout(r, 25));
+          return 'PENDING: (fs) c1m1_hotel.bsp\n';
+        },
+      },
+      gameDir: dir,
+      now: () => clock,
+    });
+    const [r1, r2] = await Promise.all([slowCatalog.get(), slowCatalog.get()]);
+    assert.equal(slowCalls, 1);
+    assert.deepEqual(r1, r2);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP GET /api/maps returns grouped RCON maps and supports refresh=1', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-maps-http-'));
+  const game = path.join(root, 'game');
+  const panel = path.join(root, 'panel');
+  await fs.mkdir(path.join(game, 'cfg', 'sourcemod'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+  await fs.mkdir(path.join(panel, 'staging'), { recursive: true });
+  await fs.writeFile(path.join(game, 'cfg', 'server.cfg'), 'hostname "test"\n');
+
+  let clock = 500000;
+  let calls = 0;
+  const mockRcon = {
+    async exec(cmd) {
+      if (cmd === 'maps *') {
+        calls += 1;
+        return calls === 1
+          ? '-------------\nPENDING: (fs) c1m1_hotel.bsp\nPENDING: (fs) zc1_m1.bsp\n'
+          : '-------------\nPENDING: (fs) c1m1_hotel.bsp\nPENDING: (fs) c14m1_junkyard.bsp\n';
+      }
+      return '';
+    },
+  };
+
+  const config = loadConfig({
+    panelRoot: panel,
+    skipEnv: true,
+    quiet: true,
+    overrides: {
+      host: '127.0.0.1',
+      port: 0,
+      server: {
+        root: game,
+        gameDir: game,
+        rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+      },
+      dataDir: path.join(panel, 'data'),
+      stagingDir: path.join(panel, 'staging'),
+    },
+  });
+
+  const ctx = await buildContext(config, {
+    publicDir: path.join(__dirname, '..', 'public'),
+    rcon: mockRcon,
+    mapsNow: () => clock,
+  });
+  await ctx.users.setPassword('admin', 'correcthorsebattery');
+  const { server } = await listen(ctx);
+  const port = server.address().port;
+
+  try {
+    const jar = {};
+    const setup = await request(port, { path: '/api/setup-status' });
+    cookieJar(setup, jar);
+    const login = await request(port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const headers = { cookie: cookieHeader(jar) };
+
+    const res1 = await request(port, { path: '/api/maps', headers });
+    assert.equal(res1.status, 200);
+    assert.equal(res1.json.ok, true);
+    assert.equal(res1.json.source, 'rcon');
+    assert.equal(res1.json.stale, false);
+    assert.equal(typeof res1.json.fetchedAt, 'string');
+    assert.deepEqual(res1.json.groups, [
+      { id: 'c1', title: '死亡都心', official: true, maps: [{ name: 'c1m1_hotel', label: '飯店' }] },
+      { id: 'custom', title: '其他 / 自訂', official: false, maps: [{ name: 'zc1_m1', label: null }] },
+    ]);
+    assert.equal(calls, 1);
+
+    clock += 6000;
+    const res2 = await request(port, { path: '/api/maps?refresh=1', headers });
+    assert.equal(res2.status, 200);
+    assert.equal(calls, 2);
+    assert.deepEqual(res2.json.groups.map((g) => g.id), ['c1', 'c14']);
+    assert.equal(res2.json.groups[1].maps[0].label, '教區橋梁');
+  } finally {
+    ctx.publicStatus.stop();
+    ctx.tls.stop();
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

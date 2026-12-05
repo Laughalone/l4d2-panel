@@ -192,6 +192,48 @@ function extractPort(args) {
   return port;
 }
 
+const SECRET_ARG_NAMES = new Set(['rcon_password', 'sv_password', 'password']);
+
+function isSecretArgFlag(token) {
+  const clean = String(token || '').replace(/^[+-]+/, '').toLowerCase();
+  return SECRET_ARG_NAMES.has(clean);
+}
+
+function redactLaunchArgs(args) {
+  const list = Array.isArray(args) ? args : [];
+  const out = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const token = String(list[i]);
+    const eqIdx = token.indexOf('=');
+    if (eqIdx > 0) {
+      const key = token.slice(0, eqIdx);
+      if (isSecretArgFlag(key)) {
+        out.push(`${key}=***`);
+        continue;
+      }
+    }
+    out.push(token);
+    if (isSecretArgFlag(token) && i + 1 < list.length) {
+      out.push('***');
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function redactLaunchRecord(record) {
+  if (!record || typeof record !== 'object') return record;
+  const rawArgs = Array.isArray(record.args)
+    ? record.args
+    : (typeof record.commandLine === 'string' ? parseCommandLine(record.commandLine) : []);
+  const args = redactLaunchArgs(rawArgs);
+  return {
+    ...record,
+    args,
+    commandLine: renderCommandLine(args),
+  };
+}
+
 function renderCommandLine(args) {
   const shown = ['srcds.exe'];
   for (let i = 0; i < args.length; i += 1) {
@@ -401,7 +443,9 @@ function createServerLaunch({
   }
 
   async function start(input) {
-    const saved = await save(input);
+    const saved = input && input.useSaved === true
+      ? await load()
+      : await save(input);
     const state = await inspect(saved);
     if (state.running) {
       const why = state.processSeen
@@ -445,6 +489,8 @@ module.exports = {
   parseCommandLine,
   extractPort,
   renderCommandLine,
+  redactLaunchArgs,
+  redactLaunchRecord,
   buildWindowsStartLine,
   tokenizeExtra,
   createServerLaunch,

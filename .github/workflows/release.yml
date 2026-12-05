@@ -78,8 +78,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          node scripts/changelog-section.js "$RELEASE_TAG" > release-notes.md
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" l4d2-panel.zip SHA256SUMS --clobber
+          elif [ -s release-notes.md ]; then
+            gh release create "$RELEASE_TAG" l4d2-panel.zip SHA256SUMS \
+              --title "$RELEASE_TAG" \
+              --notes-file release-notes.md
           else
             gh release create "$RELEASE_TAG" l4d2-panel.zip SHA256SUMS \
               --title "$RELEASE_TAG" \

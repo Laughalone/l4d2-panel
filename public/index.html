@@ -85,12 +85,13 @@
       <main>
         <div id="updateBanner" class="banner warn update-banner" hidden>
           <p id="updateText"></p>
-          <details id="updateDetails">
-            <summary>發行說明</summary>
-            <pre id="updateNotes" class="terminal"></pre>
+          <details id="updateDetails" open>
+            <summary>更新重點</summary>
+            <div id="updateNotes" class="update-notes"></div>
           </details>
           <div class="row">
             <button id="updateNowBtn" class="primary" type="button">立即更新</button>
+            <a id="updateGithubLink" class="update-gh-link muted small" target="_blank" rel="noopener noreferrer" hidden>在 GitHub 查看</a>
           </div>
         </div>
         <p id="banner" class="banner" hidden></p>
@@ -130,6 +131,7 @@
               <span id="launchState" class="pill">檢查中</span>
             </div>
             <p id="launchExe" class="muted small"></p>
+            <p id="launchReadOnlyNote" class="muted small" hidden>啟動參數只有擁有者可以修改</p>
             <div class="launch-cmd-field">
               <label for="launchCommandLine">啟動參數</label>
               <textarea id="launchCommandLine" class="launch-cmdline" rows="2" autocomplete="off" spellcheck="false"></textarea>
@@ -156,11 +158,19 @@
           </form>
           <div class="split">
             <form id="mapForm" class="card">
-              <h3>更換地圖</h3>
-              <label for="mapSelect">地圖</label>
-              <select id="mapSelect"></select>
-              <p class="muted small">官方戰役一律列出。maps 資料夾裡的其他 .bsp 會出現在「其他 / 自訂」。打包在 VPK 裡的圖可用下方主控台 changelevel。</p>
-              <button class="primary" type="submit">更換地圖</button>
+              <div class="section-head">
+                <h3>更換地圖</h3>
+                <button id="mapRefreshBtn" class="ghost small-btn" type="button">重新整理地圖清單</button>
+              </div>
+              <p id="mapStatus" class="muted small">來源：讀取中…</p>
+              <p id="mapWarning" class="banner warn small" hidden></p>
+              <input id="mapFilter" type="search" placeholder="篩選戰役、地圖名稱或代碼…" autocomplete="off" spellcheck="false">
+              <div id="mapGroups" class="map-groups"></div>
+              <p id="mapEmpty" class="muted small" hidden>沒有符合條件的地圖。</p>
+              <div class="row map-submit-row">
+                <span id="mapSelectedText" class="muted small">請選擇地圖</span>
+                <button id="mapSubmitBtn" class="primary" type="submit" disabled>更換地圖</button>
+              </div>
             </form>
             <div class="card">
               <h3>快捷命令</h3>
@@ -724,6 +734,7 @@
       </div>
     </form>
   </dialog>
+  <script src="/mdlite.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>
