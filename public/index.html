@@ -240,32 +240,94 @@
             <pre id="gitOut" class="terminal" hidden></pre>
           </div>
           <div class="row filters">
-            <input id="pluginFilter" placeholder="篩選檔名" autocomplete="off">
-            <label class="check"><input id="pluginNeeds" type="checkbox">只看需要處理</label>
+            <input id="pluginFilter" placeholder="篩選插件或原始碼檔名" autocomplete="off">
           </div>
           <div id="pluginWarnings"></div>
-          <div class="table-wrap">
-            <table class="plugins">
-              <thead>
-                <tr>
-                  <th></th>
-                  <th>原始碼</th>
-                  <th>插件</th>
-                  <th>狀態</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="pluginRows"></tbody>
-            </table>
-          </div>
-          <p id="pluginsEmpty" class="muted" hidden>沒有符合的插件。</p>
-          <div class="card">
-            <div class="row">
-              <button id="compileBtn" class="primary" type="button">編譯選取的原始碼</button>
-              <span class="muted small">輸出到面板的 staging，不會直接覆蓋 plugins。</span>
+          <div class="card plugin-list-card">
+            <div class="table-wrap">
+              <table class="plugins">
+                <thead>
+                  <tr>
+                    <th>插件</th>
+                    <th>原始碼</th>
+                    <th>狀態</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="pluginRows"></tbody>
+              </table>
             </div>
-            <pre id="compileOut" class="terminal tall"></pre>
+            <p id="pluginsEmpty" class="muted" hidden>沒有符合的插件。</p>
+            <p id="pluginActionOut" class="muted small" hidden></p>
           </div>
+
+          <div id="pluginDetailCard" class="card plugin-detail-card" hidden>
+            <div class="section-head">
+              <div class="row">
+                <h3 id="pluginDetailTitle">—</h3>
+                <span id="pluginDetailBadges"></span>
+              </div>
+              <button id="pluginDetailClose" class="ghost" type="button">收合</button>
+            </div>
+            <div id="pluginDetailTabs" class="row wrap plugin-tabs" role="tablist" aria-label="插件詳情">
+              <button type="button" role="tab" data-plugin-tab="source" class="primary" aria-selected="true">原始碼</button>
+              <button type="button" role="tab" data-plugin-tab="cfg" class="ghost" aria-selected="false">設定檔</button>
+            </div>
+
+            <div id="pluginSourcePane" class="plugin-pane">
+              <p id="pluginSourceEmpty" class="muted" hidden>此插件沒有對應的 .sp 原始碼。</p>
+              <div id="pluginSourceBody" hidden>
+                <div class="section-head">
+                  <span id="pluginSourceMeta" class="muted small"></span>
+                  <span id="pluginSourceDirty" class="badge warn" hidden>尚未儲存</span>
+                </div>
+                <div class="code-editor-wrap">
+                  <div id="pluginSourceGutter" class="code-gutter" aria-hidden="true">1</div>
+                  <textarea id="pluginSourceEditor" class="code-textarea" spellcheck="false" wrap="off"></textarea>
+                </div>
+                <div class="row plugin-source-actions">
+                  <button id="pluginSourceSaveBtn" class="primary" type="button">儲存</button>
+                  <label class="check"><input id="pluginSaveAlsoCompile" type="checkbox">儲存後同時編譯</label>
+                  <button id="pluginCompileBtn" class="ghost" type="button">編譯</button>
+                  <button id="pluginDeployBtn" class="primary" type="button" disabled>發佈到 plugins</button>
+                  <button id="pluginPushBtn" class="danger" type="button">推送到 GitHub</button>
+                </div>
+                <p class="muted small">編譯會輸出至面板 staging 目錄，不會直接覆蓋 plugins；編譯成功後才能按「發佈到 plugins」。</p>
+                <pre id="pluginCompileOut" class="terminal" hidden></pre>
+              </div>
+            </div>
+
+            <div id="pluginCfgPane" class="plugin-pane" hidden>
+              <p id="pluginCfgMeta" class="muted small" hidden></p>
+              <p id="pluginCfgStatus" class="banner warn" hidden></p>
+              <div id="pluginCfgTableWrap" class="table-wrap" hidden>
+                <table class="cfg-table">
+                  <thead>
+                    <tr>
+                      <th>設定名稱</th>
+                      <th>值</th>
+                      <th>說明</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pluginCfgRows"></tbody>
+                </table>
+              </div>
+              <div id="pluginCfgActions" hidden>
+                <div class="row plugin-cfg-bar">
+                  <button id="pluginCfgSaveBtn" class="primary" type="button">儲存</button>
+                  <label class="check"><input id="pluginCfgApply" type="checkbox">同時透過 RCON 即時套用</label>
+                </div>
+                <p class="muted small">未即時套用時，設定會在換圖或重啟後生效。</p>
+                <pre id="pluginCfgOut" class="terminal" hidden></pre>
+              </div>
+            </div>
+          </div>
+
+          <details id="orphanSourcesDetails" class="card orphan-sources-card" hidden>
+            <summary id="orphanSourcesSummary">其他原始碼（未對應插件）</summary>
+            <div id="orphanSourcesList" class="stack orphan-sources-list"></div>
+          </details>
+
           <div class="card">
             <h3>備份與還原</h3>
             <div class="row">
@@ -465,6 +527,34 @@
       <div class="row end">
         <button value="cancel" class="ghost" type="submit">取消</button>
         <button id="confirmOk" value="ok" class="primary" type="submit">確定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pluginDeployDialog" class="narrow-dialog">
+    <form id="pluginDeployForm">
+      <h3>發佈到 plugins</h3>
+      <p id="pluginDeployBody"></p>
+      <label class="check"><input id="pluginDeployReload" type="checkbox">發佈後重新載入插件（sm plugins reload）</label>
+      <div class="row end">
+        <button id="pluginDeployCancel" class="ghost" type="button">取消</button>
+        <button id="pluginDeployConfirm" class="primary" type="submit">確認發佈</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="pluginPushDialog" class="narrow-dialog">
+    <form id="pluginPushForm">
+      <h3>推送到 GitHub</h3>
+      <p id="pluginPushBody" class="muted small"></p>
+      <label for="pluginPushMessage">提交訊息（單行，1–200 字）</label>
+      <input id="pluginPushMessage" maxlength="200" autocomplete="off" placeholder="更新插件原始碼" required>
+      <label for="pluginPushPassword">面板密碼</label>
+      <input id="pluginPushPassword" type="password" autocomplete="current-password" required>
+      <p id="pluginPushError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="pluginPushCancel" class="ghost" type="button">取消</button>
+        <button id="pluginPushConfirm" class="danger" type="submit">確認提交並推送</button>
       </div>
     </form>
   </dialog>

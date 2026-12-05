@@ -5,6 +5,16 @@ const { runExec } = require('./exec');
 const { normalizeRelative, isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
 
+function stripUrlCredentials(url) {
+  if (typeof url !== 'string') return '';
+  return url.trim().replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+@)/, '$1');
+}
+
+function isGitAuthError(err) {
+  const blob = [err && err.stderr, err && err.stdout, err && err.message].filter(Boolean).join('\n');
+  return /authentication failed|could not read username|invalid username or password|terminal prompts disabled|returned error:\s*403|\b403\b|permission to .* denied/i.test(blob);
+}
+
 function createGit({ repoDir, execFileImpl }) {
   function run(args, timeoutMs) {
     return runExec(execFileImpl, 'git', args, {
@@ -95,7 +105,35 @@ function createGit({ repoDir, execFileImpl }) {
     return run(['push', 'origin', 'HEAD'], 120000);
   }
 
-  return { status, pull, commit, push, assertRepoPath };
+  async function info() {
+    let toplevel = '';
+    try {
+      const res = await run(['rev-parse', '--show-toplevel'], 15000);
+      toplevel = (res.stdout || '').trim();
+    } catch {
+      return { isRepo: false, toplevel: null, hasOrigin: false, originUrl: null };
+    }
+    if (!toplevel) {
+      return { isRepo: false, toplevel: null, hasOrigin: false, originUrl: null };
+    }
+    try {
+      const res = await run(['remote', 'get-url', 'origin'], 15000);
+      const rawUrl = (res.stdout || '').trim();
+      if (!rawUrl) {
+        return { isRepo: true, toplevel, hasOrigin: false, originUrl: null };
+      }
+      return {
+        isRepo: true,
+        toplevel,
+        hasOrigin: true,
+        originUrl: stripUrlCredentials(rawUrl),
+      };
+    } catch {
+      return { isRepo: true, toplevel, hasOrigin: false, originUrl: null };
+    }
+  }
+
+  return { status, pull, commit, push, info, assertRepoPath };
 }
 
-module.exports = { createGit };
+module.exports = { createGit, stripUrlCredentials, isGitAuthError };

@@ -178,7 +178,7 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - **總覽**：RCON `status`（主機名稱、地圖、玩家）、更換地圖、啟動／停止專用伺服器、`sm plugins list` / `reload` / `refresh`，以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。
 - **啟動參數**：預設顯示為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`。引號只包沒有空白的遊戲名與地圖名，實際傳給 srcds 的參數與先前手動啟動相同。人數、地圖、連接埠、tick、要 exec 的 cfg 與額外參數可改，按儲存或啟動後寫入 `data\launch.json`。若 `srcds.exe` 已在執行，或該連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
 - **開機自動啟動**：預設開啟。用系統開機時間（不需要系統管理員）判斷是不是同一次開機。總覽可關閉，或把延遲改成 0 到 180 秒。上次結果會顯示在啟動卡片上。
-- **插件**：列出 `.sp` 與 `.smx`（含 `plugins\disabled`）、修改時間，以及 `.smx` 是否比 `.sp` 舊。Git 狀態與 `git pull --ff-only`。用 `spcomp.exe` 編譯到面板自己的 `data\staging`（不在 `plugins` 裡），再部署進 `plugins`。被覆蓋的檔案會先做時間戳備份，可一鍵還原。部署後可選擇用 RCON 重新載入。啟用/停用是在 `plugins` 與 `plugins\disabled` 之間移動，移動前會備份。
+- **插件**：以 `plugins\` 與 `plugins\disabled\` 中的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，未對應插件的 `.sp` 收納於下方折疊區。點選插件即可開啟詳情面板，於「原始碼」與「設定檔」之間切換：線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub，以及解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）。另保留 Git 狀態／快轉拉取、啟用／停用與時間戳備份還原。
 - **檔案**：只允許 `cfg\`、`addons\sourcemod\configs\`，以及（可關）`scripting\` 的文字檔。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案。**推送是獨立按鈕**，不會在儲存時一起執行。路徑不能跑出允許的根目錄，符號連結一律拒絕。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
 - **HTTPS 憑證**：透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
@@ -188,6 +188,23 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 編譯輸出在 `data\staging`。備份清單在 `data\backups\manifest.json`，檔案在 `data\backups\files\`。稽核在 `data\audit.jsonl`。
 
 提交時只會加入允許編輯的那個檔，不會 `git add -A`，所以 sqlite 等執行期檔案不會被一起提交。若追蹤中的檔案有本機修改，快轉拉取會失敗，面板不會自動 stash。
+
+## 插件管理（原始碼與設定檔）
+
+- **有源碼／無源碼狀態**：主列表以 `.smx` 插件為主（啟用中在前、已停用在後），依檔名（不分大小寫）搜尋 `addons\sourcemod\scripting\`（排除 `include\` 與 `compiled\`），優先序為根目錄 `scripting\<base>.sp` → 子資料夾 `scripting\<base>\<base>.sp` → 最短路徑的同名檔。找到即顯示「有源碼」與相對路徑，否則顯示「無源碼」；其餘未對應任何 `.smx` 的 `.sp` 則列於「其他原始碼（未對應插件）」折疊區塊。
+- **原始碼編輯、編譯、發佈與推送流程**：
+  1. 點選「有源碼」插件後，在「原始碼」分頁載入 `.sp`（含行號列與 Tab 縮排），按「儲存」會先建立時間戳備份並記錄稽核（`plugin.source.save`），亦可勾選「儲存後同時編譯」。
+  2. 按「編譯」會呼叫 `spcomp.exe` 輸出到 `data\staging\`（不會直接蓋掉 `plugins\`），並高亮顯示錯誤與警告。
+  3. 僅在本次工作階段編譯成功且原始碼未再修改時，「發佈到 plugins」按鈕才會啟用。確認對話框可勾選「發佈後重新載入插件（`sm plugins reload`）」；覆蓋前會先備份舊 `.smx` 並記錄稽核（`plugin.deploy`）。
+  4. 按「推送到 GitHub」需填寫單行提交訊息並重新輸入面板密碼（不記錄密碼，錯誤計入登入鎖定）。面板只會 `git add`／`git commit` 該 `.sp` 單一檔案再 `git push origin HEAD`，不會帶入工作目錄內其他未追蹤或修改中的執行期檔案；若該檔沒有新變更：之前已提交但推送失敗的本機提交仍會補推，否則提示「沒有變更可提交」。操作結果會寫入稽核（`plugin.source.push`）。
+  5. **推送驗證需求**：伺服器端（例如 DeskMiniX300）必須由「執行面板的同一個作業系統使用者帳號」事先完成 Git Credential Manager（或 SSH）登入 GitHub，否則推送會因 `GIT_TERMINAL_PROMPT=0` 而回報驗證失敗。
+- **設定檔編輯（`AutoExecConfig`）**：
+  - 切換至「設定檔」分頁時，面板會解析原始碼中第一個未註解的 `AutoExecConfig(autoCreate, name, folder)` 呼叫（支援字串常值與同檔內的 `#define` 字串巨集；若省略名稱或為空字串 `""`，依 SourceMod 規則預設為 `plugin.<插件名>`，資料夾預設為 `sourcemod`，對應 `cfg\<folder>\<name>.cfg`）。
+  - 無源碼、未使用 `AutoExecConfig`、無法解析巨集或找不到 `.cfg` 檔時會顯示清楚原因（若 `autoCreate` 為 `true`，插件通常會在首次載入時自動產生設定檔）。
+  - 編輯器以表格列出各項設定名稱、值與上方註解說明，儲存時僅改動被修改的值並完整保留 BOM、換行格式（CRLF／LF）、中文註解與其餘每一行，同時拒絕引號、分號、換行或控制字元注入，並檢查檔案雜湊避免覆蓋外部修改。
+  - 不是一般 `cvar 值` 格式的行（例如 KeyValues 區塊、大括號、值裡本身含引號的行）只會顯示、不能修改。
+  - 非 UTF-8 編碼的 `.sp` 或 `.cfg`（例如以 GBK／Big5 存檔）只能檢視，面板會拒絕儲存以免亂碼，請先在電腦上轉成 UTF-8。
+  - 儲存前會自動建立備份（`plugin-cfg`）並寫入稽核（`plugin.cfg.save`）。可勾選「同時透過 RCON 即時套用」（送出 `<cvar> "<值>"` 並寫入稽核 `plugin.cfg.apply`）；若未即時套用，設定會在換圖或伺服器重啟後生效。
 
 ## 帳號管理
 

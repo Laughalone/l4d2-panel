@@ -7,6 +7,7 @@ const { normalizeRelative, isInside, assertPluginFileName } = require('./safe-pa
 const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
+const { registerPluginDetailRoutes } = require('./plugin-routes');
 const { armPanelExit } = require('./update/restart');
 const {
   readCookies,
@@ -378,6 +379,7 @@ function createApp(ctx) {
   api.get('/plugins', wrap(async (_req, res) => {
     res.json({ ok: true, ...(await ctx.plugins.list()) });
   }));
+  registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon });
   api.post('/plugins/compile', wrap(async (req, res) => {
     const names = req.body?.names;
     if (!Array.isArray(names) || names.length === 0 || names.length > 8 || names.some((name) => typeof name !== 'string')) {
@@ -400,7 +402,8 @@ function createApp(ctx) {
   api.post('/plugins/deploy', wrap(async (req, res) => {
     requireConfirm(req.body);
     const name = assertPluginFileName(req.body?.name, '.smx');
-    const deployed = await ctx.plugins.deploy({ name, user: req.user.username, backups: ctx.backups });
+    const stagedName = typeof req.body?.stagedName === 'string' && req.body.stagedName ? req.body.stagedName : null;
+    const deployed = await ctx.plugins.deploy({ name, stagedName, user: req.user.username, backups: ctx.backups });
     let reload = null;
     if (req.body.reload === true) {
       const refresh = await tryRcon('sm plugins refresh');

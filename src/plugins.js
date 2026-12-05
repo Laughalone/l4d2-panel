@@ -64,14 +64,15 @@ async function walkSp(dir, baseRel, out, depth) {
   for (const ent of entries) {
     if (ent.isSymbolicLink()) continue;
     if (ent.name.startsWith('.') || ent.name.startsWith('-')) continue;
-    if (ent.name.toLowerCase() === 'include') continue;
+    const lower = ent.name.toLowerCase();
+    if (ent.isDirectory() && (lower === 'include' || lower === 'compiled')) continue;
     const rel = baseRel ? `${baseRel}/${ent.name}` : ent.name;
     const abs = path.join(dir, ent.name);
     if (ent.isDirectory()) {
       await walkSp(abs, rel, out, depth + 1);
       continue;
     }
-    if (!ent.isFile() || !ent.name.toLowerCase().endsWith('.sp')) continue;
+    if (!ent.isFile() || !lower.endsWith('.sp')) continue;
     try {
       const st = await fs.stat(abs);
       out.push({
@@ -84,6 +85,29 @@ async function walkSp(dir, baseRel, out, depth) {
       // Skip unreadable sources.
     }
   }
+}
+
+function sourceRank(src, baseLower) {
+  const parts = src.rel.split('/');
+  if (parts.length === 1) return 0;
+  if (parts.length === 2 && parts[0].toLowerCase() === baseLower) return 1;
+  return 2;
+}
+
+function matchSource(sources, pluginNameOrBase) {
+  const baseLower = String(pluginNameOrBase).replace(/\.smx$/i, '').toLowerCase();
+  const candidates = sources.filter(
+    (src) => src.name.replace(/\.sp$/i, '').toLowerCase() === baseLower,
+  );
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const rankDiff = sourceRank(a, baseLower) - sourceRank(b, baseLower);
+    if (rankDiff !== 0) return rankDiff;
+    const lenDiff = a.rel.length - b.rel.length;
+    if (lenDiff !== 0) return lenDiff;
+    return a.rel.localeCompare(b.rel, 'en');
+  });
+  return candidates[0];
 }
 
 async function moveReplace(src, dest) {
@@ -110,133 +134,143 @@ function createPlugins({ paths }) {
     return { enabledAbs, disabledAbs };
   }
 
+  async function collectSources(warnings) {
+    const sources = [];
+    try {
+      const st = await fs.stat(scripting);
+      if (!st.isDirectory()) {
+        if (warnings) warnings.push('scripting 路徑不是目錄。');
+      } else {
+        await walkSp(scripting, '', sources, 0);
+      }
+    } catch (err) {
+      if (err.code === 'ENOENT') {
+        if (warnings) warnings.push('找不到 scripting 目錄，無法列出 .sp。');
+      } else {
+        throw err;
+      }
+    }
+    return sources;
+  }
+
+  async function resolveSource(pluginName) {
+    const fileName = assertPluginFileName(pluginName, '.smx');
+    const sources = await collectSources(null);
+    const matched = matchSource(sources, fileName);
+    if (!matched) return null;
+    return {
+      plugin: fileName,
+      sourceRel: matched.rel,
+      sourceName: matched.name,
+      sourceMtime: matched.mtime,
+    };
+  }
+
   async function list() {
     const warnings = [];
     const enabled = await listSmx(plugins);
     const disabled = await listSmx(pluginsDisabled);
     if (enabled.missing) warnings.push('找不到 plugins 目錄。');
-    const sources = [];
-    try {
-      const st = await fs.stat(scripting);
-      if (!st.isDirectory()) warnings.push('scripting 路徑不是目錄。');
-      else await walkSp(scripting, '', sources, 0);
-    } catch (err) {
-      if (err.code === 'ENOENT') warnings.push('找不到 scripting 目錄，無法列出 .sp。');
-      else throw err;
-    }
-
-    let stagedNames = [];
-    try {
-      stagedNames = await fs.readdir(staging);
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-    }
-    const staged = new Map();
-    for (const name of stagedNames) {
-      if (!name.toLowerCase().endsWith('.smx')) continue;
-      try {
-        const st = await fs.lstat(path.join(staging, name));
-        if (st.isSymbolicLink() || !st.isFile()) continue;
-        staged.set(name.toLowerCase(), { name, size: st.size, mtime: Math.round(st.mtimeMs) });
-      } catch {
-        // Ignore unreadable staged files.
-      }
-    }
+    const sources = await collectSources(warnings);
 
     const byBase = new Map();
-    const ensure = (base) => {
-      if (!byBase.has(base)) {
-        byBase.set(base, {
-          id: base,
-          base,
-          sourceRel: null,
-          sourceName: null,
-          sourceMtime: null,
-          binaryName: `${base}.smx`,
-          binaryWhere: 'missing',
-          binaryMtime: null,
-          binarySize: null,
-          stagedName: null,
-          stagedMtime: null,
-          stagedSize: null,
-          stale: false,
-          uncompiled: false,
-          pendingDeploy: false,
-          basenameConflict: false,
-        });
-      }
-      return byBase.get(base);
-    };
-
     for (const file of enabled.files) {
       const base = file.name.replace(/\.smx$/i, '').toLowerCase();
-      const row = ensure(base);
-      row.binaryName = file.name;
-      row.binaryWhere = 'enabled';
-      row.binaryMtime = file.mtime;
-      row.binarySize = file.size;
-      row.id = `bin:${file.name}`;
+      byBase.set(base, {
+        id: `bin:${file.name}`,
+        base,
+        binaryName: file.name,
+        where: 'enabled',
+        binaryMtime: file.mtime,
+        binarySize: file.size,
+      });
     }
     for (const file of disabled.files) {
       const base = file.name.replace(/\.smx$/i, '').toLowerCase();
-      const row = ensure(base);
-      if (row.binaryWhere === 'enabled') row.binaryWhere = 'both';
-      else {
-        row.binaryName = file.name;
-        row.binaryWhere = 'disabled';
-        row.binaryMtime = file.mtime;
-        row.binarySize = file.size;
-        row.id = `dis:${file.name}`;
+      if (byBase.has(base)) {
+        byBase.get(base).where = 'both';
+      } else {
+        byBase.set(base, {
+          id: `dis:${file.name}`,
+          base,
+          binaryName: file.name,
+          where: 'disabled',
+          binaryMtime: file.mtime,
+          binarySize: file.size,
+        });
       }
     }
 
-    const sourceCount = new Map();
-    for (const src of sources) {
-      const base = src.name.replace(/\.sp$/i, '').toLowerCase();
-      sourceCount.set(base, (sourceCount.get(base) || 0) + 1);
-    }
-
+    const matchedRels = new Set();
     const items = [];
-    const used = new Set();
-    for (const src of sources) {
-      const baseKey = src.name.replace(/\.sp$/i, '').toLowerCase();
-      const row = { ...ensure(baseKey) };
-      row.id = `src:${src.rel}`;
-      row.sourceRel = src.rel;
-      row.sourceName = src.name;
-      row.sourceMtime = src.mtime;
-      row.basenameConflict = sourceCount.get(baseKey) > 1;
-      const stage = staged.get(`${baseKey}.smx`);
-      if (stage) {
-        row.stagedName = stage.name;
-        row.stagedMtime = stage.mtime;
-        row.stagedSize = stage.size;
-      }
-      row.uncompiled = row.binaryWhere === 'missing';
-      row.stale = row.binaryMtime != null && src.mtime > row.binaryMtime + 1000;
-      row.pendingDeploy = row.stagedMtime != null && (row.binaryMtime == null || row.stagedMtime > row.binaryMtime + 1000);
-      items.push(row);
-      used.add(baseKey);
+    for (const row of byBase.values()) {
+      const matched = matchSource(sources, row.binaryName);
+      if (matched) matchedRels.add(matched.rel);
+      items.push({
+        ...row,
+        sourceRel: matched ? matched.rel : null,
+        sourceName: matched ? matched.name : null,
+        sourceMtime: matched ? matched.mtime : null,
+        hasSource: Boolean(matched),
+      });
     }
-    for (const [baseKey, row] of byBase) {
-      if (used.has(baseKey)) continue;
-      const stage = staged.get(row.binaryName.toLowerCase());
-      if (stage) {
-        row.stagedName = stage.name;
-        row.stagedMtime = stage.mtime;
-        row.stagedSize = stage.size;
-        row.pendingDeploy = row.binaryMtime == null || stage.mtime > row.binaryMtime + 1000;
-      }
-      items.push(row);
-    }
-    items.sort((a, b) => (a.sourceRel || a.binaryName).localeCompare(b.sourceRel || b.binaryName, 'en'));
-    return { items, warnings };
+
+    const whereOrder = { enabled: 0, both: 1, disabled: 2 };
+    items.sort((a, b) => {
+      const diff = (whereOrder[a.where] ?? 9) - (whereOrder[b.where] ?? 9);
+      if (diff !== 0) return diff;
+      return a.binaryName.localeCompare(b.binaryName, 'en');
+    });
+
+    const unmatchedSources = sources
+      .filter((src) => !matchedRels.has(src.rel))
+      .map((src) => ({
+        sourceRel: src.rel,
+        sourceName: src.name,
+        sourceMtime: src.mtime,
+        size: src.size,
+      }))
+      .sort((a, b) => a.sourceRel.localeCompare(b.sourceRel, 'en'));
+
+    return { items, unmatchedSources, warnings };
   }
 
-  async function deploy({ name, user, backups }) {
+  async function findStagedFile(destName, stagedName) {
+    if (stagedName) {
+      const checked = assertPluginFileName(stagedName, '.smx');
+      if (checked.toLowerCase() !== destName.toLowerCase()) {
+        throw new PanelError('暫存檔名與插件名稱不符。', 'PLUGIN', 400);
+      }
+      const abs = path.join(staging, checked);
+      if (!isInside(staging, abs)) throw new PanelError('暫存路徑不合法。', 'PATH_ESCAPE', 400);
+      return abs;
+    }
+    const exact = path.join(staging, destName);
+    if (!isInside(staging, exact)) throw new PanelError('暫存路徑不合法。', 'PATH_ESCAPE', 400);
+    try {
+      await fs.lstat(exact);
+      return exact;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+    let names;
+    try {
+      names = await fs.readdir(staging);
+    } catch (err) {
+      if (err.code === 'ENOENT') return exact;
+      throw err;
+    }
+    const want = destName.toLowerCase();
+    const found = names.find((entry) => entry.toLowerCase() === want);
+    if (!found) return exact;
+    const matchedAbs = path.join(staging, found);
+    if (!isInside(staging, matchedAbs)) throw new PanelError('暫存路徑不合法。', 'PATH_ESCAPE', 400);
+    return matchedAbs;
+  }
+
+  async function deploy({ name, stagedName, user, backups }) {
     const fileName = assertPluginFileName(name, '.smx');
-    const stagedAbs = path.join(staging, fileName);
-    if (!isInside(staging, stagedAbs)) throw new PanelError('暫存路徑不合法。', 'PATH_ESCAPE', 400);
+    const stagedAbs = await findStagedFile(fileName, stagedName);
     let stagedStat;
     try {
       stagedStat = await fs.lstat(stagedAbs);
@@ -306,7 +340,7 @@ function createPlugins({ paths }) {
     return { backup, gameRel };
   }
 
-  return { list, deploy, setEnabled, rollback };
+  return { list, resolveSource, deploy, setEnabled, rollback };
 }
 
-module.exports = { createPlugins };
+module.exports = { createPlugins, matchSource };

@@ -23,6 +23,12 @@
     history: [],
     histIndex: 0,
     plugins: [],
+    unmatchedSources: [],
+    selectedPlugin: null,
+    pluginTab: 'source',
+    pluginSource: null,
+    pluginCompiled: null,
+    pluginCfg: null,
     file: null,
     root: '',
     dir: '',
@@ -43,6 +49,10 @@
     'plugin.rollback': '還原備份',
     'plugin.enable': '啟用插件',
     'plugin.disable': '停用插件',
+    'plugin.source.save': '儲存插件原始碼',
+    'plugin.source.push': '推送插件原始碼',
+    'plugin.cfg.save': '儲存插件設定檔',
+    'plugin.cfg.apply': '套用插件設定檔',
     'file.save': '儲存檔案',
     'git.commit': 'Git 提交',
     'git.pull': 'Git 拉取',
@@ -478,6 +488,9 @@
     stopPublicStatus();
     closeLoginModal();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
+    if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
+    if ($('pluginPushDialog') && $('pluginPushDialog').open) $('pluginPushDialog').close();
+    if ($('pluginPushPassword')) $('pluginPushPassword').value = '';
     closeGeneratedPasswordModal();
     $('publicView').hidden = true;
     $('appView').hidden = false;
@@ -498,6 +511,9 @@
     state.mapsLoaded = false;
     if ($('navAccounts')) $('navAccounts').hidden = true;
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
+    if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
+    if ($('pluginPushDialog') && $('pluginPushDialog').open) $('pluginPushDialog').close();
+    if ($('pluginPushPassword')) $('pluginPushPassword').value = '';
     closeGeneratedPasswordModal();
     closeChangePasswordModal();
   }
@@ -764,40 +780,554 @@
 
   function pluginBadges(item) {
     const flags = [];
-    if (item.uncompiled) flags.push(['尚未編譯', 'warn']);
-    if (item.stale) flags.push(['原始碼較新', 'warn']);
-    if (item.pendingDeploy) flags.push(['待部署', 'ok']);
-    if (item.binaryWhere === 'enabled') flags.push(['啟用中', 'ok']);
-    if (item.binaryWhere === 'disabled') flags.push(['已停用', '']);
-    if (item.binaryWhere === 'both') flags.push(['兩邊都有同名檔', 'bad']);
-    if (item.basenameConflict) flags.push(['檔名重複', 'bad']);
+    if (item.where === 'enabled') flags.push(['啟用中', 'ok']);
+    else if (item.where === 'disabled') flags.push(['已停用', '']);
+    else if (item.where === 'both') flags.push(['兩邊都有同名檔', 'bad']);
+    if (item.hasSource) flags.push(['有源碼', 'ok']);
+    else flags.push(['無源碼', 'warn']);
     return flags;
+  }
+
+  function findSelectedPluginItem() {
+    if (!state.selectedPlugin) return null;
+    return state.plugins.find((item) => item.binaryName === state.selectedPlugin) || null;
+  }
+
+  function renderPluginDetailHeader(item) {
+    $('pluginDetailTitle').textContent = item.binaryName;
+    const badgesEl = $('pluginDetailBadges');
+    badgesEl.replaceChildren();
+    for (const [label, kind] of pluginBadges(item)) {
+      const badge = document.createElement('span');
+      badge.className = `badge ${kind}`;
+      badge.textContent = label;
+      badgesEl.appendChild(badge);
+    }
+  }
+
+  function renderPluginTabs() {
+    document.querySelectorAll('#pluginDetailTabs [data-plugin-tab]').forEach((button) => {
+      const active = button.dataset.pluginTab === state.pluginTab;
+      button.className = active ? 'primary' : 'ghost';
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    $('pluginSourcePane').hidden = state.pluginTab !== 'source';
+    $('pluginCfgPane').hidden = state.pluginTab !== 'cfg';
+  }
+
+  function updateSourceGutter() {
+    const editor = $('pluginSourceEditor');
+    const gutter = $('pluginSourceGutter');
+    if (!editor || !gutter) return;
+    const count = Math.max(1, editor.value.split('\n').length);
+    const nums = [];
+    for (let i = 1; i <= count; i += 1) nums.push(String(i));
+    gutter.textContent = nums.join('\n');
+    gutter.scrollTop = editor.scrollTop;
+  }
+
+  function updateSourceDirtyState() {
+    const editor = $('pluginSourceEditor');
+    const dirty = Boolean(state.pluginSource && editor.value !== state.pluginSource.text);
+    $('pluginSourceDirty').hidden = !dirty;
+    if (dirty) {
+      state.pluginCompiled = null;
+      $('pluginDeployBtn').disabled = true;
+    } else {
+      const canDeploy = Boolean(
+        state.pluginCompiled
+        && state.pluginSource
+        && state.pluginCompiled.plugin === state.selectedPlugin
+        && state.pluginCompiled.sourceHash === state.pluginSource.hash,
+      );
+      $('pluginDeployBtn').disabled = !canDeploy;
+    }
+  }
+
+  function renderCompileOutput(text) {
+    const out = $('pluginCompileOut');
+    out.replaceChildren();
+    if (!text) {
+      out.hidden = true;
+      return;
+    }
+    out.hidden = false;
+    const lines = String(text).split(/\r?\n/);
+    for (const line of lines) {
+      const span = document.createElement('span');
+      if (/\b(?:fatal\s+)?error\b|:\s*error\s+\d+/i.test(line)) {
+        span.className = 'compile-err';
+      } else if (/\bwarning\b|:\s*warning\s+\d+/i.test(line)) {
+        span.className = 'compile-warn';
+      } else {
+        span.className = 'compile-line';
+      }
+      span.textContent = line;
+      out.appendChild(span);
+    }
+  }
+
+  function closePluginDetail() {
+    state.selectedPlugin = null;
+    state.pluginSource = null;
+    state.pluginCompiled = null;
+    state.pluginCfg = null;
+    $('pluginDetailCard').hidden = true;
+    renderPlugins();
+  }
+
+  async function selectPlugin(item) {
+    state.selectedPlugin = item.binaryName;
+    state.pluginSource = null;
+    state.pluginCompiled = null;
+    state.pluginCfg = null;
+    $('backupName').value = item.binaryName;
+    $('pluginDetailCard').hidden = false;
+    $('pluginDeployBtn').disabled = true;
+    renderCompileOutput('');
+    $('pluginCfgOut').hidden = true;
+    $('pluginCfgOut').textContent = '';
+    renderPluginDetailHeader(item);
+    state.pluginTab = item.hasSource ? 'source' : 'cfg';
+    renderPluginTabs();
+    renderPlugins();
+    if (state.pluginTab === 'source') {
+      await loadPluginSource(item);
+    } else {
+      await loadPluginCfg(item);
+    }
+  }
+
+  async function switchPluginTab(tab) {
+    const item = findSelectedPluginItem();
+    if (!item) return;
+    state.pluginTab = tab;
+    renderPluginTabs();
+    if (tab === 'source') {
+      if (!state.pluginSource || state.pluginSource.plugin !== item.binaryName) {
+        await loadPluginSource(item);
+      }
+    } else if (tab === 'cfg') {
+      if (!state.pluginCfg || state.pluginCfg.plugin !== item.binaryName) {
+        await loadPluginCfg(item);
+      }
+    }
+  }
+
+  async function loadPluginSource(item) {
+    const pluginName = item.binaryName;
+    if (!item.hasSource) {
+      $('pluginSourceEmpty').hidden = false;
+      $('pluginSourceEmpty').textContent = '此插件沒有對應的 .sp 原始碼。';
+      $('pluginSourceBody').hidden = true;
+      return;
+    }
+    $('pluginSourceEmpty').hidden = true;
+    $('pluginSourceBody').hidden = false;
+    $('pluginSourceMeta').textContent = '載入原始碼中…';
+    $('pluginSourceEditor').value = '';
+    $('pluginSourceEditor').disabled = true;
+    $('pluginSourceSaveBtn').disabled = true;
+    $('pluginCompileBtn').disabled = true;
+    $('pluginDeployBtn').disabled = true;
+    $('pluginPushBtn').disabled = true;
+    updateSourceGutter();
+    try {
+      const data = await api(`/api/plugins/source?plugin=${encodeURIComponent(pluginName)}`);
+      if (state.selectedPlugin !== pluginName) return;
+      state.pluginSource = data;
+      $('pluginSourceMeta').textContent = data.invalidUtf8
+        ? `scripting/${data.sourceRel} · 修改時間 ${formatTime(data.mtime)} · 非 UTF-8 編碼，僅能檢視與編譯，無法在面板儲存`
+        : `scripting/${data.sourceRel} · 修改時間 ${formatTime(data.mtime)}`;
+      $('pluginSourceEditor').value = data.text;
+      $('pluginSourceEditor').disabled = false;
+      $('pluginSourceEditor').readOnly = Boolean(data.invalidUtf8);
+      $('pluginSourceSaveBtn').disabled = Boolean(data.invalidUtf8);
+      $('pluginCompileBtn').disabled = false;
+      $('pluginPushBtn').disabled = false;
+      $('pluginSourceDirty').hidden = true;
+      updateSourceGutter();
+      updateSourceDirtyState();
+    } catch (err) {
+      if (state.selectedPlugin !== pluginName) return;
+      $('pluginSourceBody').hidden = true;
+      $('pluginSourceEmpty').hidden = false;
+      $('pluginSourceEmpty').textContent = err.message;
+    }
+  }
+
+  async function savePluginSource() {
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginSource) return;
+    const text = $('pluginSourceEditor').value;
+    $('pluginSourceSaveBtn').disabled = true;
+    try {
+      const data = await api('/api/plugins/source', {
+        method: 'POST',
+        body: {
+          plugin: item.binaryName,
+          text,
+          newline: state.pluginSource.newline,
+          bom: state.pluginSource.bom,
+          baseMtime: state.pluginSource.mtime,
+          hash: state.pluginSource.hash,
+        },
+      });
+      if (state.selectedPlugin !== item.binaryName) return;
+      state.pluginSource.text = text;
+      state.pluginSource.mtime = data.mtime;
+      state.pluginSource.hash = data.hash;
+      $('pluginSourceMeta').textContent = `scripting/${data.sourceRel} · 修改時間 ${formatTime(data.mtime)}`;
+      state.pluginCompiled = null;
+      updateSourceDirtyState();
+      toast(data.unchanged ? '內容沒有變更。' : '原始碼已儲存並備份。', 'ok');
+      if ($('pluginSaveAlsoCompile').checked) {
+        await compilePluginSource();
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      $('pluginSourceSaveBtn').disabled = false;
+    }
+  }
+
+  async function compilePluginSource() {
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginSource) return;
+    if ($('pluginSourceEditor').value !== state.pluginSource.text) {
+      toast('原始碼尚未儲存，請先按「儲存」再編譯。', 'bad');
+      return;
+    }
+    $('pluginCompileBtn').disabled = true;
+    $('pluginDeployBtn').disabled = true;
+    try {
+      const data = await api('/api/plugins/compile', {
+        method: 'POST',
+        body: { names: [state.pluginSource.sourceRel] },
+      });
+      if (state.selectedPlugin !== item.binaryName) return;
+      const result = (data.results || [])[0];
+      if (!result) {
+        renderCompileOutput('未取得編譯結果。');
+        toast('編譯失敗。', 'bad');
+        return;
+      }
+      const header = `# ${result.name} ${result.ok ? '編譯成功' : '編譯失敗'}`;
+      renderCompileOutput(`${header}\n${result.output || '（沒有輸出）'}`);
+      if (result.ok && result.staged) {
+        state.pluginCompiled = {
+          plugin: item.binaryName,
+          stagedName: result.staged.name,
+          sourceHash: state.pluginSource.hash,
+        };
+        updateSourceDirtyState();
+        toast('編譯成功，可以發佈到 plugins。', 'ok');
+      } else {
+        state.pluginCompiled = null;
+        updateSourceDirtyState();
+        toast('編譯失敗，請查看下方輸出。', 'bad');
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      $('pluginCompileBtn').disabled = false;
+    }
+  }
+
+  function openPluginDeployDialog() {
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginCompiled || state.pluginCompiled.plugin !== item.binaryName) {
+      toast('請先編譯成功後再發佈。', 'bad');
+      return;
+    }
+    $('pluginDeployBody').textContent = `將暫存的 ${state.pluginCompiled.stagedName} 發佈到 plugins/${item.binaryName}。若已有同名檔會先自動備份。`;
+    $('pluginDeployReload').checked = false;
+    $('pluginDeployDialog').showModal();
+  }
+
+  async function submitPluginDeploy(event) {
+    event.preventDefault();
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginCompiled) {
+      $('pluginDeployDialog').close();
+      return;
+    }
+    const reload = $('pluginDeployReload').checked;
+    $('pluginDeployConfirm').disabled = true;
+    try {
+      const data = await api('/api/plugins/deploy', {
+        method: 'POST',
+        body: {
+          name: item.binaryName,
+          stagedName: state.pluginCompiled.stagedName,
+          confirm: true,
+          reload,
+        },
+      });
+      $('pluginDeployDialog').close();
+      const lines = [data.disabledAlso ? '發佈完成（注意：disabled 資料夾仍有同名檔）。' : '發佈完成。'];
+      if (reload && data.reload) {
+        lines.push(`refresh: ${data.reload.refresh.ok ? (data.reload.refresh.output || 'OK') : data.reload.refresh.error}`);
+        lines.push(`reload: ${data.reload.reload.ok ? (data.reload.reload.output || 'OK') : data.reload.reload.error}`);
+      }
+      renderCompileOutput(lines.join('\n'));
+      toast('已發佈到 plugins。', 'ok');
+      await loadPlugins();
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      $('pluginDeployConfirm').disabled = false;
+    }
+  }
+
+  function openPluginPushDialog() {
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginSource) return;
+    if ($('pluginSourceEditor').value !== state.pluginSource.text) {
+      toast('原始碼有未儲存的修改，請先儲存後再推送。', 'bad');
+      return;
+    }
+    $('pluginPushBody').textContent = `只會提交並推送 scripting/${state.pluginSource.sourceRel}，不會包含其他未追蹤檔案。請輸入提交訊息與面板密碼。`;
+    $('pluginPushMessage').value = `更新 ${state.pluginSource.sourceRel}`;
+    $('pluginPushPassword').value = '';
+    $('pluginPushError').hidden = true;
+    $('pluginPushError').textContent = '';
+    $('pluginPushDialog').showModal();
+    $('pluginPushMessage').focus();
+    $('pluginPushMessage').select();
+  }
+
+  async function submitPluginPush(event) {
+    event.preventDefault();
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginSource) {
+      $('pluginPushDialog').close();
+      return;
+    }
+    const message = $('pluginPushMessage').value.trim();
+    const password = $('pluginPushPassword').value;
+    const errEl = $('pluginPushError');
+    errEl.hidden = true;
+    errEl.textContent = '';
+    if (!message) {
+      errEl.hidden = false;
+      errEl.textContent = '請填寫提交訊息。';
+      return;
+    }
+    $('pluginPushConfirm').disabled = true;
+    $('pluginPushConfirm').textContent = '推送中…';
+    try {
+      const data = await api('/api/plugins/source/push', {
+        method: 'POST',
+        allow401: true,
+        body: {
+          plugin: item.binaryName,
+          message,
+          password,
+        },
+      });
+      $('pluginPushPassword').value = '';
+      $('pluginPushDialog').close();
+      if (data.nothing) {
+        toast(data.message || '沒有變更可提交。', 'ok');
+      } else {
+        toast('已提交並推送到 GitHub。', 'ok');
+      }
+      loadGit().catch(() => {});
+    } catch (err) {
+      if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
+        $('pluginPushDialog').close();
+        handleAuthExpired();
+        return;
+      }
+      errEl.hidden = false;
+      errEl.textContent = err.message;
+    } finally {
+      $('pluginPushPassword').value = '';
+      $('pluginPushConfirm').disabled = false;
+      $('pluginPushConfirm').textContent = '確認提交並推送';
+    }
+  }
+
+  async function loadPluginCfg(item) {
+    const pluginName = item.binaryName;
+    $('pluginCfgMeta').hidden = true;
+    $('pluginCfgStatus').hidden = true;
+    $('pluginCfgTableWrap').hidden = true;
+    $('pluginCfgActions').hidden = true;
+    $('pluginCfgOut').hidden = true;
+    $('pluginCfgOut').textContent = '';
+    $('pluginCfgRows').replaceChildren();
+    try {
+      const data = await api(`/api/plugins/cfg?plugin=${encodeURIComponent(pluginName)}`);
+      if (state.selectedPlugin !== pluginName) return;
+      state.pluginCfg = data;
+      if (data.reason) {
+        $('pluginCfgStatus').hidden = false;
+        $('pluginCfgStatus').textContent = data.message || data.reason;
+        if (data.cfgRel && data.autoExec && data.autoExec.line) {
+          $('pluginCfgMeta').hidden = false;
+          $('pluginCfgMeta').textContent = `預期路徑：cfg/${data.cfgRel}（來源：${data.sourceRel} 第 ${data.autoExec.line} 行）`;
+        } else if (data.autoExec && data.autoExec.line) {
+          $('pluginCfgMeta').hidden = false;
+          $('pluginCfgMeta').textContent = `來源：${data.sourceRel} 第 ${data.autoExec.line} 行`;
+        }
+        return;
+      }
+      $('pluginCfgMeta').hidden = false;
+      $('pluginCfgMeta').textContent = `設定檔：cfg/${data.cfgRel}（來源：${data.sourceRel} 第 ${data.autoExec.line} 行 · 修改時間 ${formatTime(data.mtime)}）`;
+      if (data.invalidUtf8) {
+        $('pluginCfgStatus').hidden = false;
+        $('pluginCfgStatus').textContent = '設定檔不是有效的 UTF-8 編碼，為避免毀損檔案已停用儲存。';
+      }
+      const tbody = $('pluginCfgRows');
+      tbody.replaceChildren();
+      for (const entry of data.entries || []) {
+        const tr = document.createElement('tr');
+        tr.dataset.cfgIndex = String(entry.index);
+        tr.dataset.cfgName = entry.name;
+        const nameTd = document.createElement('td');
+        nameTd.className = 'cfg-name';
+        nameTd.textContent = entry.name;
+        const valTd = document.createElement('td');
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = entry.value;
+        input.disabled = Boolean(data.invalidUtf8) || entry.editable === false;
+        if (entry.editable === false) input.title = '這一行不是一般的 cvar 設定，僅供檢視。';
+        input.dataset.origValue = entry.value;
+        input.addEventListener('input', () => {
+          tr.classList.toggle('cfg-changed', input.value !== input.dataset.origValue);
+        });
+        valTd.appendChild(input);
+        const helpTd = document.createElement('td');
+        helpTd.className = 'cfg-help';
+        helpTd.textContent = entry.help || '—';
+        tr.append(nameTd, valTd, helpTd);
+        tbody.appendChild(tr);
+      }
+      if ((data.entries || []).length === 0) {
+        $('pluginCfgStatus').hidden = false;
+        $('pluginCfgStatus').textContent = '設定檔內沒有可編輯的設定項目。';
+      }
+      $('pluginCfgTableWrap').hidden = (data.entries || []).length === 0;
+      $('pluginCfgActions').hidden = (data.entries || []).length === 0;
+      $('pluginCfgSaveBtn').disabled = Boolean(data.invalidUtf8);
+      $('pluginCfgApply').checked = false;
+    } catch (err) {
+      if (state.selectedPlugin !== pluginName) return;
+      $('pluginCfgStatus').hidden = false;
+      $('pluginCfgStatus').textContent = err.message;
+    }
+  }
+
+  async function savePluginCfg() {
+    const item = findSelectedPluginItem();
+    if (!item || !state.pluginCfg || !state.pluginCfg.exists) return;
+    const changes = [];
+    const rows = [...document.querySelectorAll('#pluginCfgRows tr')];
+    for (const tr of rows) {
+      const input = tr.querySelector('input');
+      if (!input) continue;
+      if (input.value !== input.dataset.origValue) {
+        changes.push({
+          index: Number(tr.dataset.cfgIndex),
+          name: tr.dataset.cfgName,
+          value: input.value,
+        });
+      }
+    }
+    if (changes.length === 0) {
+      toast('沒有任何設定值變更。', 'ok');
+      return;
+    }
+    const apply = $('pluginCfgApply').checked;
+    $('pluginCfgSaveBtn').disabled = true;
+    try {
+      const data = await api('/api/plugins/cfg', {
+        method: 'POST',
+        body: {
+          plugin: item.binaryName,
+          changes,
+          hash: state.pluginCfg.hash,
+          apply,
+        },
+      });
+      if (state.selectedPlugin !== item.binaryName) return;
+      state.pluginCfg.hash = data.hash;
+      state.pluginCfg.mtime = data.mtime;
+      $('pluginCfgMeta').textContent = `設定檔：cfg/${data.cfgRel}（來源：${state.pluginCfg.sourceRel} 第 ${state.pluginCfg.autoExec.line} 行 · 修改時間 ${formatTime(data.mtime)}）`;
+      for (const tr of rows) {
+        const input = tr.querySelector('input');
+        if (!input) continue;
+        input.dataset.origValue = input.value;
+        tr.classList.remove('cfg-changed');
+      }
+      if (Array.isArray(data.applyResults) && data.applyResults.length > 0) {
+        const lines = data.applyResults.map((res) => {
+          if (res.skipped) return `${res.name}: 略過（${res.error}）`;
+          if (res.ok) return `${res.name} "${res.value}": 已套用${res.output ? ` — ${res.output.trim()}` : ''}`;
+          return `${res.name}: 套用失敗（${res.error || 'RCON 錯誤'}）`;
+        });
+        $('pluginCfgOut').hidden = false;
+        $('pluginCfgOut').textContent = lines.join('\n');
+      } else {
+        $('pluginCfgOut').hidden = true;
+        $('pluginCfgOut').textContent = '';
+      }
+      toast(apply ? '設定已儲存並送出 RCON 套用。' : '設定已儲存並備份（換圖或重啟後生效）。', 'ok');
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      $('pluginCfgSaveBtn').disabled = Boolean(state.pluginCfg && state.pluginCfg.invalidUtf8);
+    }
+  }
+
+  function renderOrphanSources() {
+    const details = $('orphanSourcesDetails');
+    const summary = $('orphanSourcesSummary');
+    const list = $('orphanSourcesList');
+    const orphans = Array.isArray(state.unmatchedSources) ? state.unmatchedSources : [];
+    if (orphans.length === 0) {
+      details.hidden = true;
+      list.replaceChildren();
+      return;
+    }
+    details.hidden = false;
+    summary.textContent = `其他原始碼（未對應插件，${orphans.length} 個）`;
+    list.replaceChildren();
+    for (const src of orphans) {
+      const row = document.createElement('div');
+      row.className = 'orphan-row';
+      const relEl = document.createElement('span');
+      relEl.textContent = src.sourceRel;
+      const timeEl = document.createElement('span');
+      timeEl.className = 'muted small';
+      timeEl.textContent = formatTime(src.sourceMtime);
+      row.append(relEl, timeEl);
+      list.appendChild(row);
+    }
   }
 
   function renderPlugins() {
     const q = $('pluginFilter').value.trim().toLowerCase();
-    const needs = $('pluginNeeds').checked;
     const body = $('pluginRows');
     body.replaceChildren();
     let shown = 0;
     for (const item of state.plugins) {
       const blob = `${item.sourceRel || ''} ${item.binaryName || ''}`.toLowerCase();
       if (q && !blob.includes(q)) continue;
-      const interesting = item.stale || item.pendingDeploy || item.uncompiled || item.binaryWhere === 'both';
-      if (needs && !interesting) continue;
       shown += 1;
       const tr = document.createElement('tr');
-      const check = document.createElement('td');
-      if (item.sourceRel) {
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.dataset.source = item.sourceRel;
-        check.appendChild(box);
-      }
-      const source = document.createElement('td');
-      source.textContent = item.sourceRel ? `${item.sourceRel}\n${formatTime(item.sourceMtime)}` : '—';
+      if (state.selectedPlugin === item.binaryName) tr.className = 'active';
+      tr.addEventListener('click', () => selectPlugin(item));
+
       const binary = document.createElement('td');
-      binary.textContent = item.binaryWhere === 'missing' ? '—' : `${item.binaryName}\n${formatTime(item.binaryMtime)}`;
+      binary.textContent = `${item.binaryName}\n${formatTime(item.binaryMtime)}`;
+
+      const source = document.createElement('td');
+      source.textContent = item.hasSource && item.sourceRel ? item.sourceRel : '—';
+
       const status = document.createElement('td');
       for (const [label, kind] of pluginBadges(item)) {
         const badge = document.createElement('span');
@@ -805,24 +1335,21 @@
         badge.textContent = label;
         status.appendChild(badge);
       }
+
       const actions = document.createElement('td');
-      if (item.pendingDeploy && item.stagedName) {
-        const deploy = document.createElement('button');
-        deploy.className = 'primary';
-        deploy.type = 'button';
-        deploy.textContent = '部署';
-        deploy.addEventListener('click', () => deployPlugin(item.stagedName));
-        actions.appendChild(deploy);
-      }
-      if (item.binaryWhere === 'enabled' || item.binaryWhere === 'disabled') {
+      if (item.where === 'enabled' || item.where === 'disabled') {
         const toggle = document.createElement('button');
         toggle.className = 'ghost';
         toggle.type = 'button';
-        toggle.textContent = item.binaryWhere === 'enabled' ? '停用' : '啟用';
-        toggle.addEventListener('click', () => togglePlugin(item.binaryName, item.binaryWhere !== 'enabled'));
+        toggle.textContent = item.where === 'enabled' ? '停用' : '啟用';
+        toggle.addEventListener('click', (event) => {
+          event.stopPropagation();
+          togglePlugin(item.binaryName, item.where !== 'enabled');
+        });
         actions.appendChild(toggle);
       }
-      tr.append(check, source, binary, status, actions);
+
+      tr.append(binary, source, status, actions);
       body.appendChild(tr);
     }
     $('pluginsEmpty').hidden = shown !== 0;
@@ -832,6 +1359,7 @@
     try {
       const data = await api('/api/plugins');
       state.plugins = data.items || [];
+      state.unmatchedSources = data.unmatchedSources || [];
       const box = $('pluginWarnings');
       box.replaceChildren();
       for (const warning of data.warnings || []) {
@@ -841,51 +1369,17 @@
         box.appendChild(p);
       }
       renderPlugins();
+      renderOrphanSources();
+      if (state.selectedPlugin) {
+        const current = findSelectedPluginItem();
+        if (current) {
+          renderPluginDetailHeader(current);
+        } else {
+          closePluginDetail();
+        }
+      }
     } catch (err) {
       if (err.status !== 401) banner(err.message);
-    }
-  }
-
-  async function compileSelected() {
-    const names = [...document.querySelectorAll('#pluginRows input[type="checkbox"]:checked')].map((el) => el.dataset.source);
-    if (!names.length) {
-      toast('請先勾選原始碼。', 'bad');
-      return;
-    }
-    try {
-      const data = await api('/api/plugins/compile', { method: 'POST', body: { names } });
-      const lines = [];
-      for (const result of data.results) {
-        lines.push(`# ${result.name} ${result.ok ? '成功' : '失敗'}`);
-        lines.push(result.output || '（沒有輸出）');
-      }
-      $('compileOut').textContent = lines.join('\n');
-      toast('編譯完成。', 'ok');
-      await loadPlugins();
-    } catch (err) {
-      toast(err.message, 'bad');
-    }
-  }
-
-  async function deployPlugin(name) {
-    const ok = await confirmAction({
-      title: '部署插件',
-      body: `把暫存的 ${name} 複製到 plugins。若已有同名檔會先做時間戳備份。`,
-    });
-    if (!ok) return;
-    const reload = await confirmAction({ title: 'RCON 重新載入', body: '部署後要立刻 sm plugins refresh 並 reload 嗎？' });
-    try {
-      const data = await api('/api/plugins/deploy', { method: 'POST', body: { name, confirm: true, reload } });
-      let extra = data.disabledAlso ? 'disabled 資料夾仍有同名檔。' : '部署完成。';
-      if (reload && data.reload) {
-        extra += `\nrefresh: ${data.reload.refresh.ok ? data.reload.refresh.output : data.reload.refresh.error}`;
-        extra += `\nreload: ${data.reload.reload.ok ? data.reload.reload.output : data.reload.reload.error}`;
-      }
-      $('compileOut').textContent = extra;
-      toast('已部署。', 'ok');
-      await loadPlugins();
-    } catch (err) {
-      toast(err.message, 'bad');
     }
   }
 
@@ -902,7 +1396,10 @@
       const bits = [];
       if (data.rconBefore) bits.push(data.rconBefore.ok ? data.rconBefore.output : data.rconBefore.error);
       if (data.rconAfter) bits.push(data.rconAfter.ok ? data.rconAfter.output : data.rconAfter.error);
-      if (bits.length) $('compileOut').textContent = bits.join('\n');
+      if (bits.length) {
+        $('pluginActionOut').hidden = false;
+        $('pluginActionOut').textContent = bits.join(' / ');
+      }
       toast(enabled ? '已啟用。' : '已停用。', 'ok');
       await loadPlugins();
     } catch (err) {
@@ -2120,8 +2617,46 @@
   });
   $('refreshPlugins').addEventListener('click', () => { loadPlugins(); loadGit(); });
   $('pluginFilter').addEventListener('input', renderPlugins);
-  $('pluginNeeds').addEventListener('change', renderPlugins);
-  $('compileBtn').addEventListener('click', compileSelected);
+  $('pluginDetailClose').addEventListener('click', closePluginDetail);
+  document.querySelectorAll('#pluginDetailTabs [data-plugin-tab]').forEach((button) => {
+    button.addEventListener('click', () => switchPluginTab(button.dataset.pluginTab));
+  });
+  $('pluginSourceEditor').addEventListener('input', () => {
+    updateSourceGutter();
+    updateSourceDirtyState();
+  });
+  $('pluginSourceEditor').addEventListener('scroll', () => {
+    $('pluginSourceGutter').scrollTop = $('pluginSourceEditor').scrollTop;
+  });
+  $('pluginSourceEditor').addEventListener('keydown', (event) => {
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      const el = event.target;
+      const start = el.selectionStart;
+      el.value = `${el.value.slice(0, start)}\t${el.value.slice(el.selectionEnd)}`;
+      el.selectionStart = el.selectionEnd = start + 1;
+      updateSourceGutter();
+      updateSourceDirtyState();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      savePluginSource();
+    }
+  });
+  $('pluginSourceSaveBtn').addEventListener('click', savePluginSource);
+  $('pluginCompileBtn').addEventListener('click', compilePluginSource);
+  $('pluginDeployBtn').addEventListener('click', openPluginDeployDialog);
+  $('pluginDeployCancel').addEventListener('click', () => $('pluginDeployDialog').close());
+  $('pluginDeployForm').addEventListener('submit', submitPluginDeploy);
+  $('pluginPushBtn').addEventListener('click', openPluginPushDialog);
+  $('pluginPushCancel').addEventListener('click', () => {
+    $('pluginPushPassword').value = '';
+    $('pluginPushDialog').close();
+  });
+  $('pluginPushDialog').addEventListener('close', () => {
+    $('pluginPushPassword').value = '';
+  });
+  $('pluginPushForm').addEventListener('submit', submitPluginPush);
+  $('pluginCfgSaveBtn').addEventListener('click', savePluginCfg);
   $('gitStatusBtn').addEventListener('click', loadGit);
   $('gitPullBtn').addEventListener('click', gitPull);
   $('loadBackups').addEventListener('click', loadBackups);
