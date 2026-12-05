@@ -60,7 +60,7 @@ async function buildContext(config, extras = {}) {
     execFileImpl: extras.execFileImpl,
   });
   compiler.assertStagingSafe();
-  const plugins = createPlugins({ paths });
+  const plugins = createPlugins({ paths, metaCache: extras.metaCache });
   const files = createFileService({ paths, config });
   const logs = createLogs({
     paths,

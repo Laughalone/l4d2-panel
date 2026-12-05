@@ -994,3 +994,78 @@ test('POST /api/players/kick and /ban enforce auth/csrf/confirm, prefer SourceMo
     await env.close();
   }
 });
+
+test('POST /api/rcon accepts all five overview quick commands, rejects quit, and removed /actions/plugins-* routes return 404', async () => {
+  const executed = [];
+  const env = await setupPublicTestServer({
+    rconExecImpl: async ({ command }) => {
+      executed.push(command);
+      return `OUT: ${command}`;
+    },
+  });
+  try {
+    const jar = {};
+    const setup = await request(env.port, { path: '/api/setup-status' });
+    cookieJar(setup, jar);
+    const login = await request(env.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const csrf = login.json.csrfToken;
+    const postHeaders = {
+      'content-type': 'application/json',
+      cookie: cookieHeader(jar),
+      'x-csrf-token': csrf,
+    };
+
+    const quickCommands = [
+      'sm plugins list',
+      'sm version',
+      'meta version',
+      'meta list',
+      'sm exts list',
+    ];
+    for (const command of quickCommands) {
+      const res = await request(env.port, {
+        method: 'POST',
+        path: '/api/rcon',
+        headers: postHeaders,
+        body: JSON.stringify({ command }),
+      });
+      assert.equal(res.status, 200, `expected 200 for ${command}`);
+      assert.equal(res.json.ok, true);
+      assert.equal(res.json.output, `OUT: ${command}`);
+    }
+    assert.deepEqual(executed, quickCommands);
+
+    const quitRes = await request(env.port, {
+      method: 'POST',
+      path: '/api/rcon',
+      headers: postHeaders,
+      body: JSON.stringify({ command: 'quit' }),
+    });
+    assert.equal(quitRes.status, 400);
+    assert.equal(quitRes.json.code, 'RCON_DENIED');
+    assert.deepEqual(executed, quickCommands);
+
+    for (const removedPath of ['/api/actions/plugins-list', '/api/actions/plugins-refresh', '/api/actions/plugins-reload']) {
+      const res = await request(env.port, {
+        method: 'POST',
+        path: removedPath,
+        headers: postHeaders,
+        body: JSON.stringify({ name: 'test.smx' }),
+      });
+      assert.equal(res.status, 404, `expected 404 for removed route ${removedPath}`);
+    }
+  } finally {
+    await env.close();
+  }
+});

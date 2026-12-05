@@ -163,16 +163,8 @@
               <button class="primary" type="submit">更換地圖</button>
             </form>
             <div class="card">
-              <h3>插件快捷</h3>
-              <div class="row">
-                <button id="btnPluginList" class="ghost" type="button">sm plugins list</button>
-                <button id="btnPluginRefresh" class="ghost" type="button">重新整理插件</button>
-              </div>
-              <label for="reloadName">重新載入</label>
-              <div class="row">
-                <input id="reloadName" placeholder="plugin.smx" autocomplete="off">
-                <button id="btnReload" class="primary" type="button">重新載入</button>
-              </div>
+              <h3>快捷命令</h3>
+              <div id="quickCommands" class="row"></div>
               <pre id="quickOut" class="terminal"></pre>
             </div>
           </div>
@@ -193,7 +185,7 @@
             <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
           </div>
           <div class="row filters">
-            <input id="pluginFilter" placeholder="篩選插件或原始碼檔名" autocomplete="off">
+            <input id="pluginFilter" placeholder="篩選插件、名稱、作者、版本或原始碼" autocomplete="off">
           </div>
           <div id="pluginWarnings"></div>
           <div class="card plugin-list-card">
@@ -202,6 +194,8 @@
                 <thead>
                   <tr>
                     <th>插件</th>
+                    <th>作者</th>
+                    <th>版本</th>
                     <th>原始碼</th>
                     <th>狀態</th>
                     <th>操作</th>
@@ -211,7 +205,7 @@
               </table>
             </div>
             <p id="pluginsEmpty" class="muted" hidden>沒有符合的插件。</p>
-            <p id="pluginActionOut" class="muted small" hidden></p>
+            <p id="pluginActionOut" class="muted small plugin-action-out" hidden></p>
           </div>
 
           <details id="orphanSourcesDetails" class="card orphan-sources-card" hidden>
@@ -246,15 +240,19 @@
               <div class="row">
                 <h3 id="pluginDetailTitle">—</h3>
                 <span id="pluginDetailBadges"></span>
+                <button id="pluginDetailReloadBtn" class="ghost small-btn" type="button" hidden>重載</button>
               </div>
               <button id="pluginDetailClose" class="ghost" type="button">關閉</button>
             </div>
             <div id="pluginDetailTabs" class="row wrap plugin-tabs" role="tablist" aria-label="插件詳情">
-              <button type="button" role="tab" data-plugin-tab="source" class="primary" aria-selected="true">原始碼</button>
+              <button type="button" role="tab" data-plugin-tab="info" class="primary" aria-selected="true">基本資訊</button>
+              <button type="button" role="tab" data-plugin-tab="source" class="ghost" aria-selected="false">原始碼</button>
               <button type="button" role="tab" data-plugin-tab="cfg" class="ghost" aria-selected="false">設定檔</button>
             </div>
 
-            <div id="pluginSourcePane" class="plugin-pane">
+            <div id="pluginInfoPane" class="plugin-pane"></div>
+
+            <div id="pluginSourcePane" class="plugin-pane" hidden>
               <p id="pluginSourceEmpty" class="muted" hidden>此插件沒有對應的 .sp 原始碼。</p>
               <div id="pluginSourceBody" hidden>
                 <div class="section-head">
@@ -279,6 +277,7 @@
 
             <div id="pluginCfgPane" class="plugin-pane" hidden>
               <p id="pluginCfgMeta" class="muted small" hidden></p>
+              <p id="pluginCfgMatchNote" class="muted small cfg-match-note" hidden></p>
               <p id="pluginCfgStatus" class="banner warn" hidden></p>
               <div id="pluginCfgTableWrap" class="table-wrap" hidden>
                 <table class="cfg-table">
@@ -298,7 +297,34 @@
                   <label class="check"><input id="pluginCfgApply" type="checkbox">同時透過 RCON 即時套用</label>
                 </div>
                 <p class="muted small">未即時套用時，設定會在換圖或重啟後生效。</p>
-                <pre id="pluginCfgOut" class="terminal" hidden></pre>
+              </div>
+              <pre id="pluginCfgOut" class="terminal" hidden></pre>
+              <p id="pluginCfgSyncNote" class="muted small cfg-sync-note" hidden></p>
+              <div id="pluginCfgSyncCard" class="cfg-sync-card" hidden>
+                <div class="section-head">
+                  <h4>與原始碼同步</h4>
+                </div>
+                <div id="pluginCfgSyncNotes" class="cfg-sync-notes"></div>
+                <div id="pluginCfgSyncMissingWrap" class="cfg-sync-group" hidden>
+                  <div class="section-head">
+                    <strong id="pluginCfgSyncMissingTitle">源碼有、設定檔沒有（新增）</strong>
+                    <button id="pluginCfgSyncMissingToggle" class="ghost small-btn" type="button">全選／取消</button>
+                  </div>
+                  <div id="pluginCfgSyncMissingList" class="stack cfg-sync-list"></div>
+                </div>
+                <div id="pluginCfgSyncObsoleteWrap" class="cfg-sync-group" hidden>
+                  <div class="section-head">
+                    <strong id="pluginCfgSyncObsoleteTitle">設定檔有、源碼沒有（可能已廢棄）</strong>
+                    <button id="pluginCfgSyncObsoleteToggle" class="ghost small-btn" type="button">全選／取消</button>
+                  </div>
+                  <p class="muted small cfg-sync-hint">移除時會一併刪除緊鄰在該參數上方的註解區塊。</p>
+                  <div id="pluginCfgSyncObsoleteList" class="stack cfg-sync-list"></div>
+                </div>
+                <div class="row plugin-cfg-sync-bar">
+                  <button id="pluginCfgSyncApplyBtn" class="primary" type="button" disabled>套用勾選的同步</button>
+                  <button id="pluginCfgSyncCreateBtn" class="primary" type="button" hidden>用源碼參數建立設定檔</button>
+                  <span id="pluginCfgSyncDirtyWarn" class="muted small" hidden>請先儲存上方修改</span>
+                </div>
               </div>
             </div>
           </div>

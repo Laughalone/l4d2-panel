@@ -2,8 +2,18 @@
 
 const fs = require('fs/promises');
 const path = require('path');
-const { assertPluginFileName, isInside } = require('./safe-path');
+const { assertPluginFileName, assertPluginRel, isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
+const { createMetaCache } = require('./plugin-meta');
+
+const MAX_LIST_META_LEN = 200;
+const SKIP_PLUGIN_DIRS = new Set(['disabled', 'compiler_logs']);
+
+function truncateListMeta(value) {
+  if (value == null) return null;
+  const s = String(value);
+  return s.length > MAX_LIST_META_LEN ? s.slice(0, MAX_LIST_META_LEN) : s;
+}
 
 function toGameRel(gameDir, abs) {
   const rel = path.relative(gameDir, abs);
@@ -23,32 +33,56 @@ async function existsFile(file) {
   }
 }
 
-async function listSmx(dir) {
-  let names;
+async function walkSmx(rootDir, curDir, baseRel, out, depth) {
+  if (depth > 3 || out.length > 5000) return;
+  let entries;
   try {
-    names = await fs.readdir(dir);
+    entries = await fs.readdir(curDir, { withFileTypes: true });
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
+  for (const ent of entries) {
+    if (ent.isSymbolicLink()) continue;
+    if (ent.name.startsWith('.') || ent.name.startsWith('-')) continue;
+    const rel = baseRel ? `${baseRel}/${ent.name}` : ent.name;
+    const abs = path.join(curDir, ent.name);
+    if (!isInside(rootDir, abs)) continue;
+    let st;
+    try {
+      st = await fs.lstat(abs);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      if (!baseRel && SKIP_PLUGIN_DIRS.has(ent.name.toLowerCase())) continue;
+      if (depth < 3) {
+        await walkSmx(rootDir, abs, rel, out, depth + 1);
+      }
+      continue;
+    }
+    if (!st.isFile() || !ent.name.toLowerCase().endsWith('.smx')) continue;
+    let checkedRel;
+    try {
+      checkedRel = assertPluginRel(rel);
+    } catch {
+      continue;
+    }
+    out.push({ name: checkedRel, size: st.size, mtime: Math.round(st.mtimeMs) });
+  }
+}
+
+async function listSmx(dir) {
+  try {
+    const st = await fs.lstat(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return { missing: true, files: [] };
   } catch (err) {
     if (err.code === 'ENOENT') return { missing: true, files: [] };
     throw err;
   }
   const files = [];
-  for (const name of names) {
-    if (!name.toLowerCase().endsWith('.smx')) continue;
-    try {
-      assertPluginFileName(name, '.smx');
-    } catch {
-      continue;
-    }
-    const abs = path.join(dir, name);
-    if (!isInside(dir, abs)) continue;
-    try {
-      const st = await fs.lstat(abs);
-      if (st.isSymbolicLink() || !st.isFile()) continue;
-      files.push({ name, size: st.size, mtime: Math.round(st.mtimeMs) });
-    } catch {
-      // Skip unreadable entries.
-    }
-  }
+  await walkSmx(dir, dir, '', files, 1);
   return { missing: false, files };
 }
 
@@ -78,8 +112,10 @@ async function walkSp(dir, baseRel, out, depth) {
       out.push({
         name: ent.name,
         rel,
+        abs,
         size: st.size,
         mtime: Math.round(st.mtimeMs),
+        mtimeMs: st.mtimeMs,
       });
     } catch {
       // Skip unreadable sources.
@@ -95,7 +131,8 @@ function sourceRank(src, baseLower) {
 }
 
 function matchSource(sources, pluginNameOrBase) {
-  const baseLower = String(pluginNameOrBase).replace(/\.smx$/i, '').toLowerCase();
+  const baseName = path.posix.basename(String(pluginNameOrBase).replace(/\\/g, '/'));
+  const baseLower = baseName.replace(/\.smx$/i, '').toLowerCase();
   const candidates = sources.filter(
     (src) => src.name.replace(/\.sp$/i, '').toLowerCase() === baseLower,
   );
@@ -122,16 +159,48 @@ async function moveReplace(src, dest) {
   }
 }
 
-function createPlugins({ paths }) {
+function createPlugins({ paths, metaCache: providedMetaCache }) {
   const { gameDir, plugins, pluginsDisabled, scripting, stagingDir: staging } = paths;
+  const metaCache = providedMetaCache || createMetaCache({ maxEntries: 512 });
 
-  function located(name) {
-    const enabledAbs = path.join(plugins, name);
-    const disabledAbs = path.join(pluginsDisabled, name);
+  function located(rel) {
+    const parts = rel.split('/');
+    const enabledAbs = path.join(plugins, ...parts);
+    const disabledAbs = path.join(pluginsDisabled, ...parts);
     if (!isInside(plugins, enabledAbs) || !isInside(pluginsDisabled, disabledAbs)) {
       throw new PanelError('插件路徑不合法。', 'PATH_ESCAPE', 400);
     }
     return { enabledAbs, disabledAbs };
+  }
+
+  async function statRegularFile(file) {
+    try {
+      const st = await fs.lstat(file);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new PanelError('只處理一般檔案，不處理連結。', 'SYMLINK', 400);
+      }
+      return st;
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async function statBinary(pluginName) {
+    const rel = assertPluginRel(pluginName);
+    const { enabledAbs, disabledAbs } = located(rel);
+    const enStat = await statRegularFile(enabledAbs);
+    const disStat = await statRegularFile(disabledAbs);
+    if (enStat && disStat) {
+      return { rel, where: 'both', size: enStat.size, mtime: Math.round(enStat.mtimeMs) };
+    }
+    if (enStat) {
+      return { rel, where: 'enabled', size: enStat.size, mtime: Math.round(enStat.mtimeMs) };
+    }
+    if (disStat) {
+      return { rel, where: 'disabled', size: disStat.size, mtime: Math.round(disStat.mtimeMs) };
+    }
+    throw new PanelError('找不到這個插件。', 'NOT_FOUND', 404);
   }
 
   async function collectSources(warnings) {
@@ -154,15 +223,16 @@ function createPlugins({ paths }) {
   }
 
   async function resolveSource(pluginName) {
-    const fileName = assertPluginFileName(pluginName, '.smx');
+    const rel = assertPluginRel(pluginName);
     const sources = await collectSources(null);
-    const matched = matchSource(sources, fileName);
+    const matched = matchSource(sources, rel);
     if (!matched) return null;
     return {
-      plugin: fileName,
+      plugin: rel,
       sourceRel: matched.rel,
       sourceName: matched.name,
       sourceMtime: matched.mtime,
+      sourceSize: matched.size,
     };
   }
 
@@ -205,13 +275,32 @@ function createPlugins({ paths }) {
     const items = [];
     for (const row of byBase.values()) {
       const matched = matchSource(sources, row.binaryName);
-      if (matched) matchedRels.add(matched.rel);
+      let info = null;
+      let infoResolved = null;
+      if (matched) {
+        matchedRels.add(matched.rel);
+        const parsed = await metaCache.getInfo(matched.abs, matched.mtimeMs, matched.size);
+        if (parsed && parsed.found) {
+          info = {
+            name: truncateListMeta(parsed.name),
+            author: truncateListMeta(parsed.author),
+            version: truncateListMeta(parsed.version),
+          };
+          infoResolved = {
+            name: Boolean(parsed.resolved?.name),
+            author: Boolean(parsed.resolved?.author),
+            version: Boolean(parsed.resolved?.version),
+          };
+        }
+      }
       items.push({
         ...row,
         sourceRel: matched ? matched.rel : null,
         sourceName: matched ? matched.name : null,
         sourceMtime: matched ? matched.mtime : null,
         hasSource: Boolean(matched),
+        info,
+        infoResolved,
       });
     }
 
@@ -235,17 +324,17 @@ function createPlugins({ paths }) {
     return { items, unmatchedSources, warnings };
   }
 
-  async function findStagedFile(destName, stagedName) {
+  async function findStagedFile(destBaseName, stagedName) {
     if (stagedName) {
       const checked = assertPluginFileName(stagedName, '.smx');
-      if (checked.toLowerCase() !== destName.toLowerCase()) {
+      if (checked.toLowerCase() !== destBaseName.toLowerCase()) {
         throw new PanelError('暫存檔名與插件名稱不符。', 'PLUGIN', 400);
       }
       const abs = path.join(staging, checked);
       if (!isInside(staging, abs)) throw new PanelError('暫存路徑不合法。', 'PATH_ESCAPE', 400);
       return abs;
     }
-    const exact = path.join(staging, destName);
+    const exact = path.join(staging, destBaseName);
     if (!isInside(staging, exact)) throw new PanelError('暫存路徑不合法。', 'PATH_ESCAPE', 400);
     try {
       await fs.lstat(exact);
@@ -260,7 +349,7 @@ function createPlugins({ paths }) {
       if (err.code === 'ENOENT') return exact;
       throw err;
     }
-    const want = destName.toLowerCase();
+    const want = destBaseName.toLowerCase();
     const found = names.find((entry) => entry.toLowerCase() === want);
     if (!found) return exact;
     const matchedAbs = path.join(staging, found);
@@ -269,8 +358,9 @@ function createPlugins({ paths }) {
   }
 
   async function deploy({ name, stagedName, user, backups }) {
-    const fileName = assertPluginFileName(name, '.smx');
-    const stagedAbs = await findStagedFile(fileName, stagedName);
+    const rel = assertPluginRel(name);
+    const baseFileName = path.posix.basename(rel);
+    const stagedAbs = await findStagedFile(baseFileName, stagedName);
     let stagedStat;
     try {
       stagedStat = await fs.lstat(stagedAbs);
@@ -281,9 +371,8 @@ function createPlugins({ paths }) {
     if (stagedStat.isSymbolicLink() || !stagedStat.isFile() || stagedStat.size === 0) {
       throw new PanelError('暫存的 .smx 不可用。', 'NOT_FOUND', 400);
     }
-    const dest = path.join(plugins, fileName);
-    if (!isInside(plugins, dest)) throw new PanelError('插件路徑不合法。', 'PATH_ESCAPE', 400);
-    await fs.mkdir(plugins, { recursive: true });
+    const { enabledAbs: dest, disabledAbs } = located(rel);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
     let backup = null;
     if (await existsFile(dest)) {
       backup = await backups.add({
@@ -294,13 +383,13 @@ function createPlugins({ paths }) {
       });
     }
     await fs.copyFile(stagedAbs, dest);
-    const disabledAlso = await existsFile(path.join(pluginsDisabled, fileName));
+    const disabledAlso = await existsFile(disabledAbs);
     return { backup, gameRel: toGameRel(gameDir, dest), disabledAlso };
   }
 
   async function setEnabled({ name, enabled, user, backups }) {
-    const fileName = assertPluginFileName(name, '.smx');
-    const { enabledAbs, disabledAbs } = located(fileName);
+    const rel = assertPluginRel(name);
+    const { enabledAbs, disabledAbs } = located(rel);
     const from = enabled ? disabledAbs : enabledAbs;
     const to = enabled ? enabledAbs : disabledAbs;
     let fromStat;
@@ -325,7 +414,7 @@ function createPlugins({ paths }) {
       sourceAbs: from,
     });
     await moveReplace(from, to);
-    return { backup, gameRel: toGameRel(gameDir, to), fileName };
+    return { backup, gameRel: toGameRel(gameDir, to), fileName: rel };
   }
 
   async function rollback({ backupAbs, gameRel, user, backups }) {
@@ -340,7 +429,7 @@ function createPlugins({ paths }) {
     return { backup, gameRel };
   }
 
-  return { list, resolveSource, deploy, setEnabled, rollback };
+  return { list, resolveSource, statBinary, deploy, setEnabled, rollback, metaCache };
 }
 
 module.exports = { createPlugins, matchSource };

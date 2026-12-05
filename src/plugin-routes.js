@@ -3,20 +3,82 @@
 const fs = require('fs/promises');
 const path = require('path');
 const { PanelError } = require('./errors');
-const { assertPluginFileName, assertSourceRel, resolveInside, isInside } = require('./safe-path');
+const { assertPluginRel, assertSourceRel, resolveInside, isInside } = require('./safe-path');
 const { verifyReauth } = require('./reauth');
 const { clientIp } = require('./http-util');
 const { analyzeNewlines, applyNewline } = require('./textutil');
 const { isGitAuthError } = require('./gitops');
 const {
   findAutoExecConfig,
+  parseCfg,
+  appendCvarsToCfg,
+  removeCvarsFromCfg,
+  buildNewCfg,
   resolveCfgFile,
+  findCfgByPluginName,
   readCfgFile,
   saveCfgFile,
   sha256Hex,
 } = require('./plugin-cfg');
+const {
+  parseMyInfo,
+  computeCvarSync,
+  loadSourcesWithIncludes,
+  parseCreateConVarsFromFiles,
+} = require('./plugin-meta');
 
 const CVAR_RE = /^[A-Za-z0-9_.]{1,64}$/;
+const MATCH_BY_NAME_NOTE = '此設定檔是依插件名稱在 cfg/sourcemod 比對到的，不是來自原始碼的 AutoExecConfig。';
+
+function pluginBaseOf(pluginRel) {
+  return path.posix.basename(pluginRel).replace(/\.smx$/i, '');
+}
+
+function emptySync() {
+  return {
+    available: false,
+    canCreate: false,
+    missing: [],
+    obsolete: [],
+    skippedDontRecord: [],
+    unresolvedCount: 0,
+    notes: [],
+  };
+}
+
+function formatSyncMissing(missing) {
+  return missing.map((item) => ({
+    name: item.name,
+    defaultValue: item.defaultValue,
+    description: item.description || '',
+    min: item.min,
+    max: item.max,
+    hasMin: Boolean(item.hasMin),
+    hasMax: Boolean(item.hasMax),
+    unsafe: Boolean(item.unsafe),
+    unsafeReason: item.unsafeReason || null,
+  }));
+}
+
+function normalizeNameList(rawList) {
+  if (rawList == null) return [];
+  if (!Array.isArray(rawList)) {
+    throw new PanelError('同步參數清單格式不正確。', 'BAD_SYNC', 400);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string' || !item.trim()) {
+      throw new PanelError('同步參數名稱不正確。', 'BAD_SYNC', 400);
+    }
+    const trimmed = item.trim();
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
+}
 
 async function replaceFile(tmp, dest) {
   try {
@@ -28,7 +90,7 @@ async function replaceFile(tmp, dest) {
   }
 }
 
-function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon }) {
+function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm }) {
   function gameRelOf(abs) {
     const rel = path.relative(ctx.paths.gameDir, abs).split(path.sep).join('/');
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -57,7 +119,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     if (optionalSourceRel != null && optionalSourceRel !== '') {
       await resolveExplicitSourceRel(optionalSourceRel);
     }
-    const plugin = assertPluginFileName(pluginName, '.smx');
+    const plugin = assertPluginRel(pluginName);
     const matched = await ctx.plugins.resolveSource(plugin);
     if (!matched) return null;
     const explicit = await resolveExplicitSourceRel(matched.sourceRel);
@@ -72,6 +134,15 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       plugin,
       ...explicit,
     };
+  }
+
+  async function parsePluginCvarsWithIncludes(resolved, mainText) {
+    const files = await loadSourcesWithIncludes({
+      scriptingDir: ctx.paths.scripting,
+      mainRel: resolved.sourceRel,
+      mainText,
+    });
+    return parseCreateConVarsFromFiles(files);
   }
 
   async function readSource(resolved) {
@@ -408,154 +479,340 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     }
   }));
 
-  api.get('/plugins/cfg', wrap(async (req, res) => {
-    const plugin = assertPluginFileName(req.query.plugin, '.smx');
-    const resolved = await resolvePluginSource(plugin, null);
-    if (!resolved) {
-      res.json({
-        ok: true,
-        plugin,
+  async function resolvePluginCfg(plugin, preloaded = {}) {
+    const resolvedSource = preloaded.resolvedSource !== undefined
+      ? preloaded.resolvedSource
+      : await resolvePluginSource(plugin, null);
+
+    if (!resolvedSource) {
+      const fallback = await findCfgByPluginName(ctx.paths, plugin);
+      if (fallback) {
+        return {
+          resolvedSource: null,
+          sourceData: null,
+          sourceRel: null,
+          autoExec: null,
+          cfgRel: fallback.cfgRel,
+          cfgFile: fallback.cfgFile,
+          exists: true,
+          cfgRootMissing: false,
+          matchedByName: true,
+          matchNote: MATCH_BY_NAME_NOTE,
+          reason: null,
+          message: null,
+        };
+      }
+      return {
+        resolvedSource: null,
+        sourceData: null,
         sourceRel: null,
+        autoExec: null,
+        cfgRel: null,
+        cfgFile: null,
+        exists: false,
+        cfgRootMissing: false,
+        matchedByName: false,
+        matchNote: null,
         reason: 'NO_SOURCE',
         message: '無源碼，無法判斷設定檔。',
-        autoExec: null,
-        exists: false,
-        cfgRel: null,
-        entries: [],
-        mtime: null,
-        hash: null,
-      });
-      return;
-    }
-    const sourceData = await readSource(resolved);
-    const pluginBase = plugin.replace(/\.smx$/i, '');
-    const autoExec = findAutoExecConfig(sourceData.text, pluginBase);
-    if (!autoExec.found) {
-      res.json({
-        ok: true,
-        plugin,
-        sourceRel: resolved.sourceRel,
-        reason: 'NO_AUTOEXEC',
-        message: '原始碼未使用 AutoExecConfig。',
-        autoExec,
-        exists: false,
-        cfgRel: null,
-        entries: [],
-        mtime: null,
-        hash: null,
-      });
-      return;
-    }
-    if (autoExec.error === 'UNRESOLVED') {
-      res.json({
-        ok: true,
-        plugin,
-        sourceRel: resolved.sourceRel,
-        reason: 'UNRESOLVED',
-        message: `無法解析 AutoExecConfig 設定檔名稱（${autoExec.token}），請至「檔案」分頁手動編輯。`,
-        autoExec,
-        exists: false,
-        cfgRel: null,
-        entries: [],
-        mtime: null,
-        hash: null,
-      });
-      return;
-    }
-    if (autoExec.error === 'INVALID_PATH') {
-      res.json({
-        ok: true,
-        plugin,
-        sourceRel: resolved.sourceRel,
-        reason: 'INVALID_PATH',
-        message: 'AutoExecConfig 指定的設定檔路徑不合法。',
-        autoExec,
-        exists: false,
-        cfgRel: null,
-        entries: [],
-        mtime: null,
-        hash: null,
-      });
-      return;
+      };
     }
 
-    let cfgFile;
+    const sourceData = preloaded.sourceData !== undefined
+      ? preloaded.sourceData
+      : await readSource(resolvedSource);
+    const pluginBase = pluginBaseOf(plugin);
+    const autoExec = findAutoExecConfig(sourceData.text, pluginBase);
+
+    if (!autoExec.found || autoExec.error === 'UNRESOLVED' || autoExec.error === 'INVALID_PATH') {
+      const fallback = await findCfgByPluginName(ctx.paths, plugin);
+      if (fallback) {
+        return {
+          resolvedSource,
+          sourceData,
+          sourceRel: resolvedSource.sourceRel,
+          autoExec,
+          cfgRel: fallback.cfgRel,
+          cfgFile: fallback.cfgFile,
+          exists: true,
+          cfgRootMissing: false,
+          matchedByName: true,
+          matchNote: MATCH_BY_NAME_NOTE,
+          reason: null,
+          message: null,
+        };
+      }
+      let reason;
+      let message;
+      if (!autoExec.found) {
+        reason = 'NO_AUTOEXEC';
+        message = '原始碼未使用 AutoExecConfig。';
+      } else if (autoExec.error === 'UNRESOLVED') {
+        reason = 'UNRESOLVED';
+        message = `無法解析 AutoExecConfig 設定檔名稱（${autoExec.token}），請至「檔案」分頁手動編輯。`;
+      } else {
+        reason = 'INVALID_PATH';
+        message = 'AutoExecConfig 指定的設定檔路徑不合法。';
+      }
+      return {
+        resolvedSource,
+        sourceData,
+        sourceRel: resolvedSource.sourceRel,
+        autoExec,
+        cfgRel: null,
+        cfgFile: null,
+        exists: false,
+        cfgRootMissing: false,
+        matchedByName: false,
+        matchNote: null,
+        reason,
+        message,
+      };
+    }
+
+    let cfgFile = null;
+    let cfgRootMissing = false;
     try {
       cfgFile = await resolveCfgFile(ctx.paths, autoExec.cfgRel);
     } catch (err) {
       if (err instanceof PanelError && err.code === 'ROOT_MISSING') {
-        res.json({
-          ok: true,
-          plugin,
-          sourceRel: resolved.sourceRel,
-          reason: 'CFG_MISSING',
-          message: '找不到設定檔（當 autoCreate 為 true 時，插件會在首次載入時自動建立）。',
-          autoExec,
-          exists: false,
-          cfgRel: autoExec.cfgRel,
-          entries: [],
-          mtime: null,
-          hash: null,
-        });
-        return;
+        cfgRootMissing = true;
+      } else {
+        throw err;
       }
-      throw err;
     }
+    const exists = !cfgRootMissing && Boolean(cfgFile && cfgFile.exists);
+    return {
+      resolvedSource,
+      sourceData,
+      sourceRel: resolvedSource.sourceRel,
+      autoExec,
+      cfgRel: autoExec.cfgRel,
+      cfgFile,
+      exists,
+      cfgRootMissing,
+      matchedByName: false,
+      matchNote: null,
+      reason: exists ? null : 'CFG_MISSING',
+      message: exists ? null : '找不到設定檔（當 autoCreate 為 true 時，插件會在首次載入時自動建立）。',
+    };
+  }
 
-    if (!cfgFile.exists) {
+  api.get('/plugins/info', wrap(async (req, res) => {
+    const plugin = assertPluginRel(req.query.plugin);
+    const binary = await ctx.plugins.statBinary(plugin);
+    const resolved = await resolvePluginSource(plugin, null);
+    if (!resolved) {
+      const cfgInfo = await resolvePluginCfg(plugin, { resolvedSource: null });
+      const cfg = cfgInfo.matchedByName
+        ? {
+          rel: cfgInfo.cfgRel,
+          exists: true,
+          matchedByName: true,
+          matchNote: cfgInfo.matchNote,
+          reason: null,
+          message: null,
+        }
+        : {
+          rel: null,
+          exists: null,
+          matchedByName: false,
+          matchNote: null,
+          reason: cfgInfo.reason,
+          message: cfgInfo.message,
+        };
       res.json({
         ok: true,
         plugin,
-        sourceRel: resolved.sourceRel,
-        reason: 'CFG_MISSING',
-        message: '找不到設定檔（當 autoCreate 為 true 時，插件會在首次載入時自動建立）。',
-        autoExec,
-        exists: false,
-        cfgRel: autoExec.cfgRel,
-        entries: [],
-        mtime: null,
-        hash: null,
+        info: null,
+        binary,
+        source: null,
+        hasSource: false,
+        cfg,
+        cvarCount: null,
       });
       return;
     }
 
-    const cfgData = await readCfgFile(cfgFile.abs, ctx.config.limits.maxEditBytes);
+    const sourceData = await readSource(resolved);
+    const myinfo = parseMyInfo(sourceData.text);
+    const info = myinfo.found
+      ? {
+        found: true,
+        name: myinfo.name,
+        author: myinfo.author,
+        description: myinfo.description,
+        version: myinfo.version,
+        url: myinfo.url,
+        resolved: myinfo.resolved,
+      }
+      : null;
+
+    const parsedCvars = await parsePluginCvarsWithIncludes(resolved, sourceData.text);
+    const cfgInfo = await resolvePluginCfg(plugin, { resolvedSource: resolved, sourceData });
+    const cfg = cfgInfo.cfgRel
+      ? {
+        rel: cfgInfo.cfgRel,
+        exists: cfgInfo.exists,
+        matchedByName: cfgInfo.matchedByName,
+        matchNote: cfgInfo.matchNote,
+        reason: cfgInfo.reason,
+        message: cfgInfo.message,
+      }
+      : {
+        rel: null,
+        exists: null,
+        matchedByName: false,
+        matchNote: null,
+        reason: cfgInfo.reason,
+        message: cfgInfo.message,
+      };
+
     res.json({
       ok: true,
       plugin,
-      sourceRel: resolved.sourceRel,
+      info,
+      binary,
+      source: {
+        rel: resolved.sourceRel,
+        size: sourceData.size,
+        mtime: sourceData.mtime,
+      },
+      hasSource: true,
+      cfg,
+      cvarCount: parsedCvars.cvars.length,
+    });
+  }));
+
+  api.get('/plugins/cfg', wrap(async (req, res) => {
+    const plugin = assertPluginRel(req.query.plugin);
+    const cfgInfo = await resolvePluginCfg(plugin);
+
+    if (cfgInfo.reason && cfgInfo.reason !== 'CFG_MISSING') {
+      res.json({
+        ok: true,
+        plugin,
+        sourceRel: cfgInfo.sourceRel,
+        reason: cfgInfo.reason,
+        message: cfgInfo.message,
+        autoExec: cfgInfo.autoExec,
+        exists: false,
+        cfgRel: null,
+        matchedByName: false,
+        matchNote: null,
+        entries: [],
+        mtime: null,
+        hash: null,
+        sync: emptySync(),
+      });
+      return;
+    }
+
+    if (cfgInfo.reason === 'CFG_MISSING') {
+      const parsedCvars = await parsePluginCvarsWithIncludes(cfgInfo.resolvedSource, cfgInfo.sourceData.text);
+      const computed = computeCvarSync({
+        cvars: parsedCvars.cvars,
+        unresolved: parsedCvars.unresolved,
+        entries: [],
+      });
+      const canCreate = !cfgInfo.cfgRootMissing && computed.missing.some((item) => !item.unsafe);
+      res.json({
+        ok: true,
+        plugin,
+        sourceRel: cfgInfo.sourceRel,
+        reason: 'CFG_MISSING',
+        message: cfgInfo.message,
+        autoExec: cfgInfo.autoExec,
+        exists: false,
+        cfgRel: cfgInfo.cfgRel,
+        matchedByName: false,
+        matchNote: null,
+        entries: [],
+        mtime: null,
+        hash: null,
+        sync: {
+          available: true,
+          canCreate,
+          missing: formatSyncMissing(computed.missing),
+          obsolete: [],
+          skippedDontRecord: computed.skippedDontRecord,
+          unresolvedCount: computed.unresolvedCount,
+          notes: computed.notes,
+        },
+      });
+      return;
+    }
+
+    const cfgData = await readCfgFile(cfgInfo.cfgFile.abs, ctx.config.limits.maxEditBytes);
+    let sync;
+    if (!cfgInfo.resolvedSource) {
+      sync = {
+        available: false,
+        reason: 'NO_SOURCE',
+        canCreate: false,
+        missing: [],
+        obsolete: [],
+        skippedDontRecord: [],
+        unresolvedCount: 0,
+        notes: ['無源碼，無法與 CreateConVar 同步。'],
+      };
+    } else {
+      const parsedCvars = await parsePluginCvarsWithIncludes(cfgInfo.resolvedSource, cfgInfo.sourceData.text);
+      const computed = computeCvarSync({
+        cvars: parsedCvars.cvars,
+        unresolved: parsedCvars.unresolved,
+        entries: cfgData.entries,
+      });
+      sync = {
+        available: true,
+        canCreate: false,
+        missing: formatSyncMissing(computed.missing),
+        obsolete: computed.obsolete.map((item) => ({ name: item.name, value: item.value })),
+        skippedDontRecord: computed.skippedDontRecord,
+        unresolvedCount: computed.unresolvedCount,
+        notes: computed.notes,
+      };
+    }
+
+    res.json({
+      ok: true,
+      plugin,
+      sourceRel: cfgInfo.sourceRel,
       reason: null,
       message: null,
-      autoExec,
+      autoExec: cfgInfo.autoExec,
       exists: true,
-      cfgRel: autoExec.cfgRel,
+      cfgRel: cfgInfo.cfgRel,
+      matchedByName: cfgInfo.matchedByName,
+      matchNote: cfgInfo.matchNote,
       invalidUtf8: cfgData.invalidUtf8,
       entries: cfgData.entries,
       mtime: cfgData.mtime,
       hash: cfgData.hash,
+      sync,
     });
   }));
 
   api.post('/plugins/cfg', wrap(async (req, res) => {
     const body = req.body || {};
-    const plugin = assertPluginFileName(body.plugin, '.smx');
-    const resolved = await resolvePluginSource(plugin, null);
-    if (!resolved) {
-      throw new PanelError('無源碼，無法判斷設定檔。', 'NO_SOURCE', 404);
+    const plugin = assertPluginRel(body.plugin);
+    const cfgInfo = await resolvePluginCfg(plugin);
+    if (!cfgInfo.cfgFile) {
+      if (cfgInfo.reason === 'NO_SOURCE') {
+        throw new PanelError('無源碼，無法判斷設定檔。', 'NO_SOURCE', 404);
+      }
+      if (cfgInfo.reason === 'NO_AUTOEXEC') {
+        throw new PanelError('原始碼未使用 AutoExecConfig。', 'NO_AUTOEXEC', 404);
+      }
+      if (cfgInfo.reason === 'UNRESOLVED' || cfgInfo.reason === 'INVALID_PATH') {
+        throw new PanelError('AutoExecConfig 設定檔路徑無法解析或不合法。', cfgInfo.reason, 400);
+      }
+      throw new PanelError('目錄不存在，請檢查 config.json 的路徑設定。', 'ROOT_MISSING', 404);
     }
-    const sourceData = await readSource(resolved);
-    const pluginBase = plugin.replace(/\.smx$/i, '');
-    const autoExec = findAutoExecConfig(sourceData.text, pluginBase);
-    if (!autoExec.found) {
-      throw new PanelError('原始碼未使用 AutoExecConfig。', 'NO_AUTOEXEC', 404);
-    }
-    if (autoExec.error) {
-      throw new PanelError('AutoExecConfig 設定檔路徑無法解析或不合法。', autoExec.error, 400);
-    }
-    const cfgFile = await resolveCfgFile(ctx.paths, autoExec.cfgRel);
-    if (!cfgFile.exists) {
+    if (!cfgInfo.exists) {
       throw new PanelError('找不到設定檔。', 'CFG_MISSING', 404);
     }
+    const cfgFile = cfgInfo.cfgFile;
     const saved = await saveCfgFile({
       abs: cfgFile.abs,
       rootReal: cfgFile.rootReal,
@@ -569,7 +826,8 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     const changedNames = saved.changed.map((item) => item.name);
     await record(req, 'plugin.cfg.save', true, {
       plugin,
-      cfgRel: autoExec.cfgRel,
+      cfgRel: cfgInfo.cfgRel,
+      matchedByName: cfgInfo.matchedByName,
       changed: changedNames,
       backup: saved.backup?.id || null,
       unchanged: saved.unchanged,
@@ -602,7 +860,8 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       }
       await record(req, 'plugin.cfg.apply', applyResults.every((item) => item.ok), {
         plugin,
-        cfgRel: autoExec.cfgRel,
+        cfgRel: cfgInfo.cfgRel,
+        matchedByName: cfgInfo.matchedByName,
         results: applyResults.map((item) => ({
           name: item.name,
           ok: item.ok,
@@ -614,13 +873,213 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     res.json({
       ok: true,
       plugin,
-      cfgRel: autoExec.cfgRel,
+      cfgRel: cfgInfo.cfgRel,
+      matchedByName: cfgInfo.matchedByName,
       unchanged: saved.unchanged,
       changed: changedNames,
       hash: saved.hash,
       mtime: saved.mtime,
       backup: saved.backup,
       applyResults,
+    });
+  }));
+
+  api.post('/plugins/cfg/sync', wrap(async (req, res) => {
+    const body = req.body || {};
+    requireConfirm(body);
+    const plugin = assertPluginRel(body.plugin);
+    const createMode = body.create === true;
+    const addNames = normalizeNameList(body.add);
+    const removeNames = createMode ? [] : normalizeNameList(body.remove);
+    if (createMode && addNames.length === 0) {
+      throw new PanelError('請至少勾選一個要寫入設定檔的參數。', 'BAD_SYNC', 400);
+    }
+    if (!createMode && addNames.length === 0 && removeNames.length === 0) {
+      throw new PanelError('請至少勾選一個要新增或移除的參數。', 'BAD_SYNC', 400);
+    }
+
+    const cfgInfo = await resolvePluginCfg(plugin);
+    if (!cfgInfo.resolvedSource) {
+      throw new PanelError('無源碼，無法同步設定檔。', 'NO_SOURCE', 404);
+    }
+    if (!cfgInfo.cfgFile) {
+      if (cfgInfo.reason === 'NO_AUTOEXEC') {
+        throw new PanelError('原始碼未使用 AutoExecConfig。', 'NO_AUTOEXEC', 404);
+      }
+      if (cfgInfo.reason === 'UNRESOLVED' || cfgInfo.reason === 'INVALID_PATH') {
+        throw new PanelError('AutoExecConfig 設定檔路徑無法解析或不合法。', cfgInfo.reason, 400);
+      }
+      throw new PanelError('目錄不存在，請檢查 config.json 的路徑設定。', 'ROOT_MISSING', 404);
+    }
+    const resolved = cfgInfo.resolvedSource;
+    const sourceData = cfgInfo.sourceData;
+    const cfgFile = cfgInfo.cfgFile;
+    const cfgRel = cfgInfo.cfgRel;
+    const parsedCvars = await parsePluginCvarsWithIncludes(resolved, sourceData.text);
+    const maxBytes = ctx.config.limits.maxEditBytes;
+
+    if (createMode) {
+      if (cfgFile.exists) {
+        throw new PanelError('設定檔已經存在，請重新載入後再同步。', 'CONFLICT', 409);
+      }
+      const computed = computeCvarSync({
+        cvars: parsedCvars.cvars,
+        unresolved: parsedCvars.unresolved,
+        entries: [],
+      });
+      const missingByLower = new Map(computed.missing.map((item) => [item.name.toLowerCase(), item]));
+      const chosen = [];
+      for (const name of addNames) {
+        const cvar = missingByLower.get(name.toLowerCase());
+        if (!cvar || cvar.unsafe) {
+          throw new PanelError(`參數「${name}」不在可新增清單中或預設值不合法。`, 'BAD_SYNC', 400);
+        }
+        chosen.push(cvar);
+      }
+      const nextText = buildNewCfg(plugin, chosen);
+      const nextBuf = Buffer.from(nextText, 'utf8');
+      if (nextBuf.length > maxBytes) {
+        throw new PanelError('建立的設定檔超過大小限制。', 'TOO_LARGE', 400);
+      }
+      const parentDir = path.dirname(cfgFile.abs);
+      if (!isInside(cfgFile.rootReal, parentDir)) {
+        throw new PanelError('設定檔路徑不合法。', 'PATH_ESCAPE', 400);
+      }
+      await fs.mkdir(parentDir, { recursive: true });
+      const tmp = `${cfgFile.abs}.panel-tmp`;
+      if (!isInside(cfgFile.rootReal, tmp)) {
+        throw new PanelError('暫存寫入路徑不合法。', 'PATH_ESCAPE', 500);
+      }
+      try {
+        await fs.writeFile(tmp, nextBuf);
+        await replaceFile(tmp, cfgFile.abs);
+      } catch (err) {
+        await fs.rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+      const newSt = await fs.stat(cfgFile.abs);
+      const added = chosen.map((item) => item.name);
+      const nextHash = sha256Hex(nextBuf);
+      await record(req, 'plugin.cfg.sync', true, {
+        plugin,
+        cfgRel,
+        matchedByName: cfgInfo.matchedByName,
+        added,
+        removed: [],
+        created: true,
+        backup: null,
+      });
+      res.json({
+        ok: true,
+        plugin,
+        cfgRel,
+        matchedByName: cfgInfo.matchedByName,
+        added,
+        removed: [],
+        hash: nextHash,
+        mtime: Math.round(newSt.mtimeMs),
+        backup: null,
+      });
+      return;
+    }
+
+    if (!cfgFile.exists) {
+      throw new PanelError('找不到設定檔，請重新載入。', 'CONFLICT', 409);
+    }
+    const st = await fs.stat(cfgFile.abs);
+    if (!st.isFile()) throw new PanelError('這不是檔案。', 'NOT_FILE', 400);
+    if (st.size > maxBytes) throw new PanelError('設定檔太大，無法編輯。', 'TOO_LARGE', 400);
+    const currentBuf = await fs.readFile(cfgFile.abs);
+    if (currentBuf.includes(0)) throw new PanelError('設定檔含有二進位內容，已拒絕儲存。', 'BINARY', 400);
+    const currentHash = sha256Hex(currentBuf);
+    if (typeof body.hash !== 'string' || !body.hash || body.hash !== currentHash) {
+      throw new PanelError('設定檔已被其他程式修改，請重新載入後再同步。', 'CONFLICT', 409);
+    }
+    const currentText = currentBuf.toString('utf8');
+    if (currentText.includes('\uFFFD')) {
+      throw new PanelError('設定檔不是有效的 UTF-8 編碼，為避免毀損檔案已拒絕儲存。', 'INVALID_UTF8', 400);
+    }
+    const parsedCfg = parseCfg(currentText);
+    const computed = computeCvarSync({
+      cvars: parsedCvars.cvars,
+      unresolved: parsedCvars.unresolved,
+      entries: parsedCfg.entries,
+    });
+
+    const missingByLower = new Map(computed.missing.map((item) => [item.name.toLowerCase(), item]));
+    const obsoleteByLower = new Map(computed.obsolete.map((item) => [item.name.toLowerCase(), item]));
+
+    const toAdd = [];
+    for (const name of addNames) {
+      const cvar = missingByLower.get(name.toLowerCase());
+      if (!cvar || cvar.unsafe) {
+        throw new PanelError(`參數「${name}」不在可新增清單中或預設值不合法。`, 'BAD_SYNC', 400);
+      }
+      toAdd.push(cvar);
+    }
+    const toRemove = [];
+    for (const name of removeNames) {
+      const obs = obsoleteByLower.get(name.toLowerCase());
+      if (!obs) {
+        throw new PanelError(`參數「${name}」不在可移除清單中。`, 'BAD_SYNC', 400);
+      }
+      toRemove.push(obs.name);
+    }
+
+    let nextText = currentText;
+    let removed = [];
+    if (toRemove.length > 0) {
+      const remRes = removeCvarsFromCfg(nextText, toRemove);
+      nextText = remRes.text;
+      removed = remRes.removed;
+    }
+    if (toAdd.length > 0) {
+      nextText = appendCvarsToCfg(nextText, toAdd);
+    }
+    const added = toAdd.map((item) => item.name);
+
+    const nextBuf = Buffer.from(nextText, 'utf8');
+    if (nextBuf.length > maxBytes) {
+      throw new PanelError('同步後的設定檔超過大小限制。', 'TOO_LARGE', 400);
+    }
+    const backup = await ctx.backups.add({
+      kind: 'plugin-cfg-sync',
+      gameRel: cfgFile.gameRel,
+      user: req.user.username,
+      sourceAbs: cfgFile.abs,
+    });
+    const tmp = `${cfgFile.abs}.panel-tmp`;
+    if (!isInside(cfgFile.rootReal, tmp)) {
+      throw new PanelError('暫存寫入路徑不合法。', 'PATH_ESCAPE', 500);
+    }
+    try {
+      await fs.writeFile(tmp, nextBuf);
+      await replaceFile(tmp, cfgFile.abs);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
+    const newSt = await fs.stat(cfgFile.abs);
+    const nextHash = sha256Hex(nextBuf);
+    await record(req, 'plugin.cfg.sync', true, {
+      plugin,
+      cfgRel,
+      matchedByName: cfgInfo.matchedByName,
+      added,
+      removed,
+      created: false,
+      backup: backup.id,
+    });
+    res.json({
+      ok: true,
+      plugin,
+      cfgRel,
+      matchedByName: cfgInfo.matchedByName,
+      added,
+      removed,
+      hash: nextHash,
+      mtime: Math.round(newSt.mtimeMs),
+      backup,
     });
   }));
 }

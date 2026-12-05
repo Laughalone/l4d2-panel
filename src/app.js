@@ -3,7 +3,8 @@
 const path = require('path');
 const express = require('express');
 const { PanelError, explainFsError } = require('./errors');
-const { normalizeRelative, isInside, assertPluginFileName } = require('./safe-path');
+const { normalizeRelative, isInside, assertPluginRel } = require('./safe-path');
+const { buildPluginCommand } = require('./plugin-actions');
 const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
@@ -451,27 +452,11 @@ function createApp(ctx) {
     await record(req, 'changelevel', true, { map: req.body.map });
     res.json({ ok: true, output });
   }));
-  api.post('/actions/plugins-list', wrap(async (req, res) => {
-    const output = await ctx.rcon.exec('sm plugins list');
-    await record(req, 'rcon', true, { command: 'sm plugins list' });
-    res.json({ ok: true, output });
-  }));
-  api.post('/actions/plugins-refresh', wrap(async (req, res) => {
-    const output = await ctx.rcon.exec('sm plugins refresh');
-    await record(req, 'rcon', true, { command: 'sm plugins refresh' });
-    res.json({ ok: true, output });
-  }));
-  api.post('/actions/plugins-reload', wrap(async (req, res) => {
-    const name = assertPluginFileName(req.body?.name, '.smx');
-    const output = await ctx.rcon.exec(`sm plugins reload ${name}`);
-    await record(req, 'rcon', true, { command: `sm plugins reload ${name}` });
-    res.json({ ok: true, output });
-  }));
 
   api.get('/plugins', wrap(async (_req, res) => {
     res.json({ ok: true, ...(await ctx.plugins.list()) });
   }));
-  registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon });
+  registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm });
   api.post('/plugins/compile', wrap(async (req, res) => {
     const names = req.body?.names;
     if (!Array.isArray(names) || names.length === 0 || names.length > 8 || names.some((name) => typeof name !== 'string')) {
@@ -493,24 +478,70 @@ function createApp(ctx) {
   }));
   api.post('/plugins/deploy', wrap(async (req, res) => {
     requireConfirm(req.body);
-    const name = assertPluginFileName(req.body?.name, '.smx');
+    const name = assertPluginRel(req.body?.name);
     const stagedName = typeof req.body?.stagedName === 'string' && req.body.stagedName ? req.body.stagedName : null;
     const deployed = await ctx.plugins.deploy({ name, stagedName, user: req.user.username, backups: ctx.backups });
     let reload = null;
     if (req.body.reload === true) {
       const refresh = await tryRcon('sm plugins refresh');
-      const reloaded = await tryRcon(`sm plugins reload ${name}`);
-      reload = { refresh, reload: reloaded };
+      const reloadCmd = buildPluginCommand('reload', name);
+      const reloaded = await tryRcon(reloadCmd);
+      reload = { refresh, reload: { command: reloadCmd, ...reloaded } };
     }
     await record(req, 'plugin.deploy', true, { name, reload: req.body.reload === true, backup: deployed.backup?.id || null });
     res.json({ ok: true, ...deployed, reload });
   }));
+  api.post('/plugins/reload', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const name = assertPluginRel(req.body?.name);
+    const binary = await ctx.plugins.statBinary(name);
+    if (binary.where !== 'enabled' && binary.where !== 'both') {
+      throw new PanelError('此插件目前未啟用，無法重載。', 'NOT_ENABLED', 400);
+    }
+    const command = buildPluginCommand('reload', name);
+    const rconRes = await tryRcon(command);
+    if (!rconRes.ok) {
+      await record(req, 'plugin.reload', false, {
+        name,
+        command,
+        output: '',
+        code: rconRes.code || 'RCON',
+        error: rconRes.error || 'RCON',
+      });
+      throw new PanelError('RCON 無法連線，無法重載（伺服器可能未啟動）。', 'RCON', 502);
+    }
+    const output = rconRes.output || '';
+    await record(req, 'plugin.reload', true, {
+      name,
+      command,
+      output: output.trim().slice(0, 300),
+    });
+    res.json({ ok: true, output, command });
+  }));
   api.post('/plugins/enabled', wrap(async (req, res) => {
     requireConfirm(req.body);
     if (typeof req.body?.enabled !== 'boolean') throw new PanelError('請指定啟用或停用。', 'PLUGIN', 400);
-    const name = assertPluginFileName(req.body.name, '.smx');
+    const name = assertPluginRel(req.body.name);
+    const commands = [];
+    const rconAudit = [];
     let rconBefore = null;
-    if (req.body.rcon !== false && req.body.enabled === false) rconBefore = await tryRcon(`sm plugins unload ${name}`);
+    if (req.body.rcon !== false && req.body.enabled === false) {
+      const cmd = buildPluginCommand('unload', name);
+      commands.push(cmd);
+      const resBefore = await tryRcon(cmd);
+      rconBefore = {
+        command: cmd,
+        ok: resBefore.ok,
+        output: resBefore.output || '',
+        error: resBefore.ok ? null : (resBefore.error || 'RCON 無法連線'),
+      };
+      rconAudit.push({
+        command: cmd,
+        ok: rconBefore.ok,
+        output: rconBefore.output.trim().slice(0, 300),
+        error: rconBefore.error,
+      });
+    }
     const moved = await ctx.plugins.setEnabled({
       name,
       enabled: req.body.enabled,
@@ -518,15 +549,35 @@ function createApp(ctx) {
       backups: ctx.backups,
     });
     let rconAfter = null;
-    if (req.body.rcon !== false && req.body.enabled === true) rconAfter = await tryRcon(`sm plugins load ${name}`);
-    await record(req, req.body.enabled ? 'plugin.enable' : 'plugin.disable', true, { name });
-    res.json({ ok: true, ...moved, rconBefore, rconAfter });
+    if (req.body.rcon !== false && req.body.enabled === true) {
+      const cmd = buildPluginCommand('load', name);
+      commands.push(cmd);
+      const resAfter = await tryRcon(cmd);
+      rconAfter = {
+        command: cmd,
+        ok: resAfter.ok,
+        output: resAfter.output || '',
+        error: resAfter.ok ? null : (resAfter.error || 'RCON 無法連線'),
+      };
+      rconAudit.push({
+        command: cmd,
+        ok: rconAfter.ok,
+        output: rconAfter.output.trim().slice(0, 300),
+        error: rconAfter.error,
+      });
+    }
+    await record(req, req.body.enabled ? 'plugin.enable' : 'plugin.disable', true, {
+      name,
+      backup: moved.backup?.id || null,
+      rcon: rconAudit,
+    });
+    res.json({ ok: true, ...moved, rconBefore, rconAfter, commands });
   }));
   api.get('/backups', wrap(async (req, res) => {
     let rows;
     if (typeof req.query.name === 'string' && req.query.name) {
-      const name = assertPluginFileName(req.query.name, '.smx');
-      rows = ctx.backups.list((entry) => entry.gameRel.split('/').pop() === name);
+      const name = assertPluginRel(req.query.name);
+      rows = ctx.backups.list((entry) => entry.gameRel === name || entry.gameRel.endsWith(`/${name}`));
     } else if (typeof req.query.root === 'string' && typeof req.query.path === 'string') {
       const file = await ctx.files.read(req.query.root, req.query.path).catch((err) => {
         if (err.code === 'NOT_FOUND') return null;

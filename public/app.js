@@ -25,7 +25,8 @@
     plugins: [],
     unmatchedSources: [],
     selectedPlugin: null,
-    pluginTab: 'source',
+    pluginTab: 'info',
+    pluginInfo: null,
     pluginSource: null,
     pluginCompiled: null,
     pluginCfg: null,
@@ -50,10 +51,12 @@
     'plugin.rollback': '還原備份',
     'plugin.enable': '啟用插件',
     'plugin.disable': '停用插件',
+    'plugin.reload': '重載插件',
     'plugin.source.save': '儲存插件原始碼',
     'plugin.source.push': '推送插件原始碼',
     'plugin.cfg.save': '儲存插件設定檔',
     'plugin.cfg.apply': '套用插件設定檔',
+    'plugin.cfg.sync': '同步插件設定檔參數',
     'file.save': '儲存檔案',
     'file.denied': '拒絕檔案修改存取',
     'git.commit': 'Git 提交',
@@ -933,6 +936,32 @@
     el.scrollTop = el.scrollHeight;
   }
 
+  const QUICK_COMMANDS = [
+    { id: 'btnPluginList', label: '插件清單', command: 'sm plugins list' },
+    { label: 'SourceMod 版本', command: 'sm version' },
+    { label: 'Metamod 版本', command: 'meta version' },
+    { label: 'Metamod 插件清單', command: 'meta list' },
+    { label: '擴充模組清單', command: 'sm exts list' },
+  ];
+
+  function renderQuickCommands() {
+    const container = $('quickCommands');
+    if (!container) return;
+    container.replaceChildren();
+    for (const item of QUICK_COMMANDS) {
+      const btn = document.createElement('button');
+      if (item.id) btn.id = item.id;
+      btn.type = 'button';
+      btn.className = 'ghost';
+      btn.textContent = item.label;
+      btn.title = item.command;
+      btn.addEventListener('click', () => {
+        sendRcon(item.command, $('quickOut')).catch((err) => toast(err.message, 'bad'));
+      });
+      container.appendChild(btn);
+    }
+  }
+
   async function sendRcon(command, target) {
     const data = await api('/api/rcon', { method: 'POST', body: { command } });
     if (target) target.textContent = data.output || '（沒有輸出）';
@@ -965,6 +994,10 @@
       badge.textContent = label;
       badgesEl.appendChild(badge);
     }
+    const reloadBtn = $('pluginDetailReloadBtn');
+    if (reloadBtn) {
+      reloadBtn.hidden = item.where !== 'enabled';
+    }
   }
 
   function renderPluginTabs() {
@@ -973,6 +1006,7 @@
       button.className = active ? 'primary' : 'ghost';
       button.setAttribute('aria-selected', active ? 'true' : 'false');
     });
+    $('pluginInfoPane').hidden = state.pluginTab !== 'info';
     $('pluginSourcePane').hidden = state.pluginTab !== 'source';
     $('pluginCfgPane').hidden = state.pluginTab !== 'cfg';
   }
@@ -1032,6 +1066,7 @@
   function closePluginDetail() {
     const wasOpen = Boolean(state.selectedPlugin) || ($('pluginDetailCard') && !$('pluginDetailCard').hidden);
     state.selectedPlugin = null;
+    state.pluginInfo = null;
     state.pluginSource = null;
     state.pluginCompiled = null;
     state.pluginCfg = null;
@@ -1043,6 +1078,7 @@
 
   async function selectPlugin(item) {
     state.selectedPlugin = item.binaryName;
+    state.pluginInfo = null;
     state.pluginSource = null;
     state.pluginCompiled = null;
     state.pluginCfg = null;
@@ -1055,15 +1091,16 @@
     renderCompileOutput('');
     $('pluginCfgOut').hidden = true;
     $('pluginCfgOut').textContent = '';
+    $('pluginCfgMatchNote').hidden = true;
+    $('pluginCfgMatchNote').textContent = '';
+    $('pluginCfgSyncNote').hidden = true;
+    $('pluginCfgSyncNote').textContent = '';
+    $('pluginCfgSyncCard').hidden = true;
     renderPluginDetailHeader(item);
-    state.pluginTab = item.hasSource ? 'source' : 'cfg';
+    state.pluginTab = 'info';
     renderPluginTabs();
     renderPlugins();
-    if (state.pluginTab === 'source') {
-      await loadPluginSource(item);
-    } else {
-      await loadPluginCfg(item);
-    }
+    await loadPluginInfo(item);
   }
 
   async function switchPluginTab(tab) {
@@ -1071,7 +1108,11 @@
     if (!item) return;
     state.pluginTab = tab;
     renderPluginTabs();
-    if (tab === 'source') {
+    if (tab === 'info') {
+      if (!state.pluginInfo || state.pluginInfo.plugin !== item.binaryName) {
+        await loadPluginInfo(item);
+      }
+    } else if (tab === 'source') {
       if (!state.pluginSource || state.pluginSource.plugin !== item.binaryName) {
         await loadPluginSource(item);
       }
@@ -1079,6 +1120,142 @@
       if (!state.pluginCfg || state.pluginCfg.plugin !== item.binaryName) {
         await loadPluginCfg(item);
       }
+    }
+  }
+
+  function renderPluginInfo(data) {
+    const pane = $('pluginInfoPane');
+    pane.replaceChildren();
+
+    const metaSec = document.createElement('div');
+    metaSec.className = 'plugin-info-section';
+    const metaTitle = document.createElement('h4');
+    metaTitle.textContent = '插件基本資訊';
+    metaSec.appendChild(metaTitle);
+
+    if (!data.hasSource) {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.textContent = '無源碼，無法讀取 Plugin myinfo。';
+      metaSec.appendChild(p);
+    } else if (!data.info || !data.info.found) {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.textContent = '此原始碼未定義 Plugin myinfo。';
+      metaSec.appendChild(p);
+    } else {
+      const dl = document.createElement('dl');
+      dl.className = 'file-info-grid plugin-info-grid';
+      const resolved = data.info.resolved || {};
+      const fields = [
+        ['名稱', 'name'],
+        ['作者', 'author'],
+        ['版本', 'version'],
+        ['說明', 'description'],
+        ['網址', 'url'],
+      ];
+      for (const [label, key] of fields) {
+        const dt = document.createElement('dt');
+        dt.textContent = label;
+        const dd = document.createElement('dd');
+        const val = data.info[key];
+        const isUnresolved = Boolean(val) && resolved[key] === false;
+        if (!val) {
+          dd.textContent = '—';
+          dd.className = 'muted';
+        } else if (key === 'url' && !isUnresolved && /^https?:\/\//i.test(val)) {
+          const a = document.createElement('a');
+          a.href = val;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = val;
+          dd.appendChild(a);
+        } else {
+          dd.textContent = val;
+          if (isUnresolved) {
+            dd.className = 'muted';
+            dd.title = '無法從源碼解析，顯示原始運算式';
+          }
+        }
+        dl.append(dt, dd);
+      }
+      metaSec.appendChild(dl);
+    }
+
+    const fileSec = document.createElement('div');
+    fileSec.className = 'plugin-info-section';
+    const fileTitle = document.createElement('h4');
+    fileTitle.textContent = '檔案';
+    fileSec.appendChild(fileTitle);
+
+    const fileDl = document.createElement('dl');
+    fileDl.className = 'file-info-grid plugin-info-grid';
+    const bin = data.binary || {};
+    const whereText = bin.where === 'enabled'
+      ? '啟用中'
+      : bin.where === 'disabled'
+        ? '已停用'
+        : bin.where === 'both'
+          ? '兩邊都有同名檔'
+          : '—';
+    const binPath = bin.where === 'disabled'
+      ? `plugins/disabled/${bin.rel || data.plugin}`
+      : `plugins/${bin.rel || data.plugin}`;
+    const srcText = data.source && data.source.rel
+      ? `scripting/${data.source.rel}`
+      : '無源碼';
+    let cfgText = '—';
+    if (data.cfg) {
+      if (data.cfg.rel) {
+        cfgText = data.cfg.matchedByName
+          ? `cfg/${data.cfg.rel}（依名稱比對）`
+          : `cfg/${data.cfg.rel}（${data.cfg.exists ? '已存在' : '尚未建立'}）`;
+      } else if (data.cfg.message) {
+        cfgText = `—（${data.cfg.message}）`;
+      }
+    }
+
+    const fileRows = [
+      ['.smx 檔案與狀態', `${binPath}（${whereText}）`, true],
+      ['.smx 大小與時間', `${formatBytes(bin.size)} · ${formatTime(bin.mtime)}`, false],
+      ['原始碼路徑', srcText, Boolean(data.source && data.source.rel)],
+      ['設定檔路徑', cfgText, Boolean(data.cfg && data.cfg.rel)],
+    ];
+    if (data.cvarCount != null) {
+      fileRows.push(['源碼參數數量', `${data.cvarCount} 個`, false]);
+    }
+    for (const [label, value, isMono] of fileRows) {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      if (isMono) dd.className = 'mono';
+      dd.textContent = value;
+      fileDl.append(dt, dd);
+    }
+    fileSec.appendChild(fileDl);
+    pane.append(metaSec, fileSec);
+  }
+
+  async function loadPluginInfo(item) {
+    const pluginName = item.binaryName;
+    const pane = $('pluginInfoPane');
+    pane.replaceChildren();
+    const loading = document.createElement('p');
+    loading.className = 'muted';
+    loading.textContent = '載入基本資訊中…';
+    pane.appendChild(loading);
+    try {
+      const data = await api(`/api/plugins/info?plugin=${encodeURIComponent(pluginName)}`);
+      if (state.selectedPlugin !== pluginName) return;
+      state.pluginInfo = data;
+      renderPluginInfo(data);
+    } catch (err) {
+      if (state.selectedPlugin !== pluginName) return;
+      pane.replaceChildren();
+      const errP = document.createElement('p');
+      errP.className = 'banner';
+      errP.textContent = err.message;
+      pane.appendChild(errP);
     }
   }
 
@@ -1147,6 +1324,8 @@
       state.pluginSource.text = text;
       state.pluginSource.mtime = data.mtime;
       state.pluginSource.hash = data.hash;
+      state.pluginInfo = null;
+      state.pluginCfg = null;
       $('pluginSourceMeta').textContent = `scripting/${data.sourceRel} · 修改時間 ${formatTime(data.mtime)}`;
       state.pluginCompiled = null;
       updateSourceDirtyState();
@@ -1319,22 +1498,303 @@
     }
   }
 
+  function hasUnsavedCfgEdits() {
+    const rows = [...document.querySelectorAll('#pluginCfgRows tr')];
+    for (const tr of rows) {
+      const input = tr.querySelector('input');
+      if (input && input.value !== input.dataset.origValue) return true;
+    }
+    return false;
+  }
+
+  function getSelectedSyncNames(listId) {
+    const list = $(listId);
+    if (!list) return [];
+    return [...list.querySelectorAll('input[type="checkbox"]:checked:not(:disabled)')]
+      .map((cb) => cb.dataset.cvarName)
+      .filter(Boolean);
+  }
+
+  function updateCfgSyncButtons() {
+    const data = state.pluginCfg;
+    if (!data || !data.sync || !data.sync.available) return;
+    const addSelected = getSelectedSyncNames('pluginCfgSyncMissingList');
+    const removeSelected = getSelectedSyncNames('pluginCfgSyncObsoleteList');
+    const dirty = hasUnsavedCfgEdits();
+    const isCreate = Boolean(!data.exists && data.sync.canCreate);
+    const applyBtn = $('pluginCfgSyncApplyBtn');
+    const createBtn = $('pluginCfgSyncCreateBtn');
+    const dirtyWarn = $('pluginCfgSyncDirtyWarn');
+
+    if (isCreate) {
+      applyBtn.hidden = true;
+      createBtn.hidden = false;
+      createBtn.disabled = addSelected.length === 0;
+      dirtyWarn.hidden = true;
+    } else {
+      createBtn.hidden = true;
+      applyBtn.hidden = false;
+      dirtyWarn.hidden = !dirty;
+      applyBtn.disabled = Boolean(data.invalidUtf8) || dirty || (addSelected.length === 0 && removeSelected.length === 0);
+    }
+  }
+
+  function toggleCfgSyncGroup(listId) {
+    const list = $(listId);
+    if (!list) return;
+    const boxes = [...list.querySelectorAll('input[type="checkbox"]:not(:disabled)')];
+    if (boxes.length === 0) return;
+    const allChecked = boxes.every((cb) => cb.checked);
+    for (const cb of boxes) cb.checked = !allChecked;
+    updateCfgSyncButtons();
+  }
+
+  function renderPluginCfgSync(data) {
+    const card = $('pluginCfgSyncCard');
+    const syncNote = $('pluginCfgSyncNote');
+    const notesBox = $('pluginCfgSyncNotes');
+    const missingWrap = $('pluginCfgSyncMissingWrap');
+    const missingList = $('pluginCfgSyncMissingList');
+    const obsoleteWrap = $('pluginCfgSyncObsoleteWrap');
+    const obsoleteList = $('pluginCfgSyncObsoleteList');
+
+    notesBox.replaceChildren();
+    missingList.replaceChildren();
+    obsoleteList.replaceChildren();
+    missingWrap.hidden = true;
+    obsoleteWrap.hidden = true;
+    syncNote.hidden = true;
+    syncNote.textContent = '';
+
+    const sync = data && data.sync;
+    if (!sync || !sync.available) {
+      card.hidden = true;
+      if (data && data.matchedByName && (!data.sourceRel || sync?.reason === 'NO_SOURCE')) {
+        syncNote.hidden = false;
+        syncNote.textContent = '無源碼，無法與原始碼同步參數。';
+      }
+      return;
+    }
+
+    const isCreate = Boolean(!data.exists && sync.canCreate);
+    const missing = Array.isArray(sync.missing) ? sync.missing : [];
+    const obsolete = Array.isArray(sync.obsolete) ? sync.obsolete : [];
+    const hasAnything = Boolean(isCreate || missing.length > 0 || obsolete.length > 0);
+    if (!hasAnything) {
+      card.hidden = true;
+      return;
+    }
+
+    card.hidden = false;
+
+    const noteLines = [...(Array.isArray(sync.notes) ? sync.notes : [])];
+    noteLines.push('只會比對 .sp 與其 include 檔；若參數是用變數組出來的，請勿直接移除。');
+    for (const text of noteLines) {
+      const p = document.createElement('p');
+      p.className = 'muted small';
+      p.textContent = text;
+      notesBox.appendChild(p);
+    }
+
+    if (missing.length > 0) {
+      missingWrap.hidden = false;
+      $('pluginCfgSyncMissingTitle').textContent = isCreate
+        ? `將寫入新設定檔的源碼參數（${missing.length}）`
+        : `源碼有、設定檔沒有（新增，${missing.length}）`;
+      for (const cvar of missing) {
+        const row = document.createElement('label');
+        row.className = cvar.unsafe ? 'cfg-sync-row unsafe' : 'cfg-sync-row';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.dataset.cvarName = cvar.name;
+        cb.disabled = Boolean(cvar.unsafe) || Boolean(data.invalidUtf8);
+        cb.checked = isCreate && !cvar.unsafe;
+        cb.addEventListener('change', updateCfgSyncButtons);
+
+        const body = document.createElement('div');
+        body.className = 'cfg-sync-body';
+        const head = document.createElement('div');
+        head.className = 'cfg-sync-head';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'cfg-sync-name';
+        nameEl.textContent = cvar.name;
+        const valEl = document.createElement('span');
+        valEl.className = 'cfg-sync-val';
+        valEl.textContent = `預設 "${cvar.defaultValue}"`;
+        head.append(nameEl, valEl);
+
+        const rangeBits = [];
+        if (cvar.hasMin && cvar.min != null) rangeBits.push(`Min ${cvar.min}`);
+        if (cvar.hasMax && cvar.max != null) rangeBits.push(`Max ${cvar.max}`);
+        if (rangeBits.length > 0) {
+          const rangeEl = document.createElement('span');
+          rangeEl.className = 'cfg-sync-range';
+          rangeEl.textContent = `(${rangeBits.join(' / ')})`;
+          head.appendChild(rangeEl);
+        }
+        body.appendChild(head);
+
+        if (cvar.description) {
+          const descEl = document.createElement('div');
+          descEl.className = 'cfg-sync-desc cell-ellipsis';
+          descEl.textContent = cvar.description.replace(/\r?\n/g, ' ');
+          descEl.title = cvar.description;
+          body.appendChild(descEl);
+        }
+        if (cvar.unsafe && cvar.unsafeReason) {
+          const reasonEl = document.createElement('div');
+          reasonEl.className = 'cfg-sync-reason';
+          reasonEl.textContent = `無法自動寫入：${cvar.unsafeReason}`;
+          body.appendChild(reasonEl);
+        }
+        row.append(cb, body);
+        missingList.appendChild(row);
+      }
+    }
+
+    if (!isCreate && obsolete.length > 0) {
+      obsoleteWrap.hidden = false;
+      $('pluginCfgSyncObsoleteTitle').textContent = `設定檔有、源碼沒有（可能已廢棄，${obsolete.length}）`;
+      for (const item of obsolete) {
+        const row = document.createElement('label');
+        row.className = 'cfg-sync-row';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.dataset.cvarName = item.name;
+        cb.disabled = Boolean(data.invalidUtf8);
+        cb.addEventListener('change', updateCfgSyncButtons);
+
+        const body = document.createElement('div');
+        body.className = 'cfg-sync-body';
+        const head = document.createElement('div');
+        head.className = 'cfg-sync-head';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'cfg-sync-name';
+        nameEl.textContent = item.name;
+        const valEl = document.createElement('span');
+        valEl.className = 'cfg-sync-val';
+        valEl.textContent = `目前值 "${item.value}"`;
+        head.append(nameEl, valEl);
+        body.appendChild(head);
+
+        row.append(cb, body);
+        obsoleteList.appendChild(row);
+      }
+    }
+
+    updateCfgSyncButtons();
+  }
+
+  async function applyPluginCfgSync(createMode) {
+    const item = findSelectedPluginItem();
+    const data = state.pluginCfg;
+    if (!item || !data || !data.sync || !data.sync.available) return;
+    if (!createMode && hasUnsavedCfgEdits()) {
+      toast('請先儲存上方修改後再執行同步。', 'bad');
+      return;
+    }
+    const add = getSelectedSyncNames('pluginCfgSyncMissingList');
+    const remove = createMode ? [] : getSelectedSyncNames('pluginCfgSyncObsoleteList');
+    if (createMode && add.length === 0) {
+      toast('請至少勾選一個要寫入的參數。', 'bad');
+      return;
+    }
+    if (!createMode && add.length === 0 && remove.length === 0) {
+      toast('請至少勾選一個要新增或移除的參數。', 'bad');
+      return;
+    }
+
+    let confirmTitle;
+    let confirmBody;
+    if (createMode) {
+      confirmTitle = '建立設定檔';
+      confirmBody = `確定要依原始碼建立設定檔 cfg/${data.cfgRel}，共寫入 ${add.length} 個參數？\n\n新增（${add.length}）：${add.join('、')}`;
+    } else {
+      confirmTitle = '套用設定檔同步';
+      const parts = [`即將同步 cfg/${data.cfgRel}，寫入前會先自動備份目前的設定檔。`];
+      if (add.length > 0) parts.push(`新增（${add.length}）：${add.join('、')}`);
+      if (remove.length > 0) parts.push(`移除（${remove.length}）：${remove.join('、')}`);
+      confirmBody = parts.join('\n\n');
+    }
+
+    const ok = await confirmAction({
+      title: confirmTitle,
+      body: confirmBody,
+      danger: remove.length > 0,
+      okLabel: createMode ? '確認建立' : '確認同步',
+    });
+    if (!ok) return;
+
+    $('pluginCfgSyncApplyBtn').disabled = true;
+    $('pluginCfgSyncCreateBtn').disabled = true;
+    try {
+      const res = await api('/api/plugins/cfg/sync', {
+        method: 'POST',
+        body: {
+          plugin: item.binaryName,
+          hash: createMode ? null : data.hash,
+          add,
+          remove,
+          create: Boolean(createMode),
+          confirm: true,
+        },
+      });
+      if (state.selectedPlugin !== item.binaryName) return;
+      const lines = [];
+      if (createMode) {
+        lines.push(`已建立設定檔 cfg/${res.cfgRel}（寫入 ${res.added.length} 個參數）。`);
+      } else {
+        if (res.added.length > 0) lines.push(`已新增（${res.added.length}）：${res.added.join('、')}`);
+        if (res.removed.length > 0) lines.push(`已移除（${res.removed.length}）：${res.removed.join('、')}`);
+        if (res.backup && res.backup.id) lines.push(`已先建立備份：${res.backup.id}`);
+      }
+      toast(createMode ? '已建立設定檔。' : '設定檔參數同步完成。', 'ok');
+      state.pluginInfo = null;
+      await loadPluginCfg(item);
+      if (state.selectedPlugin === item.binaryName) {
+        $('pluginCfgOut').hidden = false;
+        $('pluginCfgOut').textContent = lines.join('\n');
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+      updateCfgSyncButtons();
+    }
+  }
+
+  function formatPluginCfgMeta(data) {
+    if (data.matchedByName) {
+      return `設定檔：cfg/${data.cfgRel}（依名稱比對 · 修改時間 ${formatTime(data.mtime)}）`;
+    }
+    if (data.sourceRel && data.autoExec && data.autoExec.line) {
+      return `設定檔：cfg/${data.cfgRel}（來源：${data.sourceRel} 第 ${data.autoExec.line} 行 · 修改時間 ${formatTime(data.mtime)}）`;
+    }
+    return `設定檔：cfg/${data.cfgRel}（修改時間 ${formatTime(data.mtime)}）`;
+  }
+
   async function loadPluginCfg(item) {
     const pluginName = item.binaryName;
     $('pluginCfgMeta').hidden = true;
+    $('pluginCfgMatchNote').hidden = true;
+    $('pluginCfgMatchNote').textContent = '';
     $('pluginCfgStatus').hidden = true;
     $('pluginCfgTableWrap').hidden = true;
     $('pluginCfgActions').hidden = true;
     $('pluginCfgOut').hidden = true;
     $('pluginCfgOut').textContent = '';
+    $('pluginCfgSyncNote').hidden = true;
+    $('pluginCfgSyncNote').textContent = '';
+    $('pluginCfgSyncCard').hidden = true;
     $('pluginCfgRows').replaceChildren();
     try {
       const data = await api(`/api/plugins/cfg?plugin=${encodeURIComponent(pluginName)}`);
       if (state.selectedPlugin !== pluginName) return;
       state.pluginCfg = data;
       if (data.reason) {
-        $('pluginCfgStatus').hidden = false;
-        $('pluginCfgStatus').textContent = data.message || data.reason;
+        const canCreate = Boolean(data.reason === 'CFG_MISSING' && data.sync && data.sync.canCreate);
+        if (!canCreate) {
+          $('pluginCfgStatus').hidden = false;
+          $('pluginCfgStatus').textContent = data.message || data.reason;
+        }
         if (data.cfgRel && data.autoExec && data.autoExec.line) {
           $('pluginCfgMeta').hidden = false;
           $('pluginCfgMeta').textContent = `預期路徑：cfg/${data.cfgRel}（來源：${data.sourceRel} 第 ${data.autoExec.line} 行）`;
@@ -1342,10 +1802,15 @@
           $('pluginCfgMeta').hidden = false;
           $('pluginCfgMeta').textContent = `來源：${data.sourceRel} 第 ${data.autoExec.line} 行`;
         }
+        renderPluginCfgSync(data);
         return;
       }
       $('pluginCfgMeta').hidden = false;
-      $('pluginCfgMeta').textContent = `設定檔：cfg/${data.cfgRel}（來源：${data.sourceRel} 第 ${data.autoExec.line} 行 · 修改時間 ${formatTime(data.mtime)}）`;
+      $('pluginCfgMeta').textContent = formatPluginCfgMeta(data);
+      if (data.matchedByName && data.matchNote) {
+        $('pluginCfgMatchNote').hidden = false;
+        $('pluginCfgMatchNote').textContent = data.matchNote;
+      }
       if (data.invalidUtf8) {
         $('pluginCfgStatus').hidden = false;
         $('pluginCfgStatus').textContent = '設定檔不是有效的 UTF-8 編碼，為避免毀損檔案已停用儲存。';
@@ -1368,6 +1833,7 @@
         input.dataset.origValue = entry.value;
         input.addEventListener('input', () => {
           tr.classList.toggle('cfg-changed', input.value !== input.dataset.origValue);
+          updateCfgSyncButtons();
         });
         valTd.appendChild(input);
         const helpTd = document.createElement('td');
@@ -1384,6 +1850,7 @@
       $('pluginCfgActions').hidden = (data.entries || []).length === 0;
       $('pluginCfgSaveBtn').disabled = Boolean(data.invalidUtf8);
       $('pluginCfgApply').checked = false;
+      renderPluginCfgSync(data);
     } catch (err) {
       if (state.selectedPlugin !== pluginName) return;
       $('pluginCfgStatus').hidden = false;
@@ -1426,13 +1893,14 @@
       if (state.selectedPlugin !== item.binaryName) return;
       state.pluginCfg.hash = data.hash;
       state.pluginCfg.mtime = data.mtime;
-      $('pluginCfgMeta').textContent = `設定檔：cfg/${data.cfgRel}（來源：${state.pluginCfg.sourceRel} 第 ${state.pluginCfg.autoExec.line} 行 · 修改時間 ${formatTime(data.mtime)}）`;
+      $('pluginCfgMeta').textContent = formatPluginCfgMeta(state.pluginCfg);
       for (const tr of rows) {
         const input = tr.querySelector('input');
         if (!input) continue;
         input.dataset.origValue = input.value;
         tr.classList.remove('cfg-changed');
       }
+      updateCfgSyncButtons();
       if (Array.isArray(data.applyResults) && data.applyResults.length > 0) {
         const lines = data.applyResults.map((res) => {
           if (res.skipped) return `${res.name}: 略過（${res.error}）`;
@@ -1481,13 +1949,45 @@
     }
   }
 
+  function pluginCmdName(rel) {
+    return String(rel || '').replace(/\.smx$/i, '');
+  }
+
+  function showPluginActionOutput(lines) {
+    const out = $('pluginActionOut');
+    if (!out) return;
+    if (!lines || lines.length === 0) {
+      out.hidden = true;
+      out.textContent = '';
+      return;
+    }
+    out.hidden = false;
+    out.textContent = lines.join('\n');
+  }
+
+  function formatRconActionLines(entry, { isReload = false } = {}) {
+    const lines = [`> ${entry.command}`];
+    if (entry.ok) {
+      const trimmed = String(entry.output || '').trim();
+      lines.push(trimmed || '（沒有輸出）');
+    } else if (isReload) {
+      lines.push(entry.error || 'RCON 無法連線，無法重載（伺服器可能未啟動）。');
+    } else {
+      lines.push('RCON 無法連線（伺服器可能未啟動），已只移動檔案，不會影響下次啟動。');
+    }
+    return lines;
+  }
+
   function renderPlugins() {
     const q = $('pluginFilter').value.trim().toLowerCase();
     const body = $('pluginRows');
     body.replaceChildren();
     let shown = 0;
     for (const item of state.plugins) {
-      const blob = `${item.sourceRel || ''} ${item.binaryName || ''}`.toLowerCase();
+      const infoName = (item.info && item.info.name) || '';
+      const infoAuthor = (item.info && item.info.author) || '';
+      const infoVersion = (item.info && item.info.version) || '';
+      const blob = `${item.sourceRel || ''} ${item.binaryName || ''} ${infoName} ${infoAuthor} ${infoVersion}`.toLowerCase();
       if (q && !blob.includes(q)) continue;
       shown += 1;
       const tr = document.createElement('tr');
@@ -1503,6 +2003,40 @@
       binaryTimeEl.className = 'muted small';
       binaryTimeEl.textContent = formatTime(item.binaryMtime);
       binary.append(binaryNameEl, binaryTimeEl);
+
+      const authorTd = document.createElement('td');
+      const authorEl = document.createElement('div');
+      authorEl.className = 'cell-ellipsis';
+      if (infoAuthor) {
+        authorEl.textContent = infoAuthor;
+        if (item.infoResolved && item.infoResolved.author === false) {
+          authorEl.classList.add('muted');
+          authorEl.title = `無法從源碼解析，顯示原始運算式：${infoAuthor}`;
+        } else {
+          authorEl.title = infoAuthor;
+        }
+      } else {
+        authorEl.textContent = '—';
+        authorEl.classList.add('muted');
+      }
+      authorTd.appendChild(authorEl);
+
+      const versionTd = document.createElement('td');
+      const versionEl = document.createElement('div');
+      versionEl.className = 'cell-ellipsis';
+      if (infoVersion) {
+        versionEl.textContent = infoVersion;
+        if (item.infoResolved && item.infoResolved.version === false) {
+          versionEl.classList.add('muted');
+          versionEl.title = `無法從源碼解析，顯示原始運算式：${infoVersion}`;
+        } else {
+          versionEl.title = infoVersion;
+        }
+      } else {
+        versionEl.textContent = '—';
+        versionEl.classList.add('muted');
+      }
+      versionTd.appendChild(versionEl);
 
       const source = document.createElement('td');
       const sourceEl = document.createElement('div');
@@ -1522,6 +2056,19 @@
 
       const actions = document.createElement('td');
       if (item.where === 'enabled' || item.where === 'disabled') {
+        const wrap = document.createElement('div');
+        wrap.className = 'plugin-row-actions';
+        if (item.where === 'enabled') {
+          const reloadBtn = document.createElement('button');
+          reloadBtn.className = 'ghost';
+          reloadBtn.type = 'button';
+          reloadBtn.textContent = '重載';
+          reloadBtn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            reloadPlugin(item.binaryName);
+          });
+          wrap.appendChild(reloadBtn);
+        }
         const toggle = document.createElement('button');
         toggle.className = 'ghost';
         toggle.type = 'button';
@@ -1530,10 +2077,11 @@
           event.stopPropagation();
           togglePlugin(item.binaryName, item.where !== 'enabled');
         });
-        actions.appendChild(toggle);
+        wrap.appendChild(toggle);
+        actions.appendChild(wrap);
       }
 
-      tr.append(binary, source, status, actions);
+      tr.append(binary, authorTd, versionTd, source, status, actions);
       body.appendChild(tr);
     }
     $('pluginsEmpty').hidden = shown !== 0;
@@ -1567,25 +2115,56 @@
     }
   }
 
+  async function reloadPlugin(name) {
+    const cmdName = pluginCmdName(name);
+    const ok = await confirmAction({
+      title: '重載插件',
+      body: `對 ${name} 執行 sm plugins reload ${cmdName}？`,
+    });
+    if (!ok) return;
+    try {
+      const data = await api('/api/plugins/reload', {
+        method: 'POST',
+        body: { name, confirm: true },
+      });
+      showPluginActionOutput(formatRconActionLines({
+        command: data.command || `sm plugins reload ${cmdName}`,
+        ok: true,
+        output: data.output || '',
+      }, { isReload: true }));
+      toast(`已重載 ${name}。`, 'ok');
+    } catch (err) {
+      showPluginActionOutput(formatRconActionLines({
+        command: `sm plugins reload ${cmdName}`,
+        ok: false,
+        error: err.message,
+      }, { isReload: true }));
+      toast(err.message, 'bad');
+    }
+  }
+
   async function togglePlugin(name, enabled) {
+    const cmdName = pluginCmdName(name);
     const ok = await confirmAction({
       title: enabled ? '啟用插件' : '停用插件',
       body: enabled
-        ? `把 ${name} 從 disabled 移回 plugins，並嘗試用 RCON 載入。`
-        : `先嘗試用 RCON 卸載 ${name}，再移到 disabled。移動前會備份。`,
+        ? `先移回 plugins，再送出 sm plugins load ${cmdName}。移動前會備份。`
+        : `先送出 sm plugins unload ${cmdName}，再移到 disabled。移動前會備份。`,
     });
     if (!ok) return;
     try {
       const data = await api('/api/plugins/enabled', { method: 'POST', body: { name, enabled, confirm: true, rcon: true } });
-      const bits = [];
-      if (data.rconBefore) bits.push(data.rconBefore.ok ? data.rconBefore.output : data.rconBefore.error);
-      if (data.rconAfter) bits.push(data.rconAfter.ok ? data.rconAfter.output : data.rconAfter.error);
-      if (bits.length) {
-        $('pluginActionOut').hidden = false;
-        $('pluginActionOut').textContent = bits.join(' / ');
-      }
+      const lines = [];
+      if (data.rconBefore) lines.push(...formatRconActionLines(data.rconBefore));
+      if (data.rconAfter) lines.push(...formatRconActionLines(data.rconAfter));
+      showPluginActionOutput(lines);
       toast(enabled ? '已啟用。' : '已停用。', 'ok');
+      state.pluginInfo = null;
       await loadPlugins();
+      if (state.selectedPlugin === name && state.pluginTab === 'info') {
+        const cur = findSelectedPluginItem();
+        if (cur) await loadPluginInfo(cur);
+      }
     } catch (err) {
       toast(err.message, 'bad');
     }
@@ -2866,17 +3445,7 @@
       toast(err.message, 'bad');
     }
   });
-  $('btnPluginList').addEventListener('click', () => sendRcon('sm plugins list', $('quickOut')).catch((err) => toast(err.message, 'bad')));
-  $('btnPluginRefresh').addEventListener('click', () => sendRcon('sm plugins refresh', $('quickOut')).catch((err) => toast(err.message, 'bad')));
-  $('btnReload').addEventListener('click', async () => {
-    const name = $('reloadName').value.trim();
-    try {
-      const data = await api('/api/actions/plugins-reload', { method: 'POST', body: { name } });
-      $('quickOut').textContent = data.output || '（沒有輸出）';
-    } catch (err) {
-      toast(err.message, 'bad');
-    }
-  });
+  renderQuickCommands();
   $('consoleForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const command = $('consoleIn').value.trim();
@@ -2957,7 +3526,15 @@
     $('pluginPushPassword').value = '';
   });
   $('pluginPushForm').addEventListener('submit', submitPluginPush);
+  $('pluginDetailReloadBtn').addEventListener('click', () => {
+    const item = findSelectedPluginItem();
+    if (item && item.where === 'enabled') reloadPlugin(item.binaryName);
+  });
   $('pluginCfgSaveBtn').addEventListener('click', savePluginCfg);
+  $('pluginCfgSyncMissingToggle').addEventListener('click', () => toggleCfgSyncGroup('pluginCfgSyncMissingList'));
+  $('pluginCfgSyncObsoleteToggle').addEventListener('click', () => toggleCfgSyncGroup('pluginCfgSyncObsoleteList'));
+  $('pluginCfgSyncApplyBtn').addEventListener('click', () => applyPluginCfgSync(false));
+  $('pluginCfgSyncCreateBtn').addEventListener('click', () => applyPluginCfgSync(true));
   $('gitStatusBtn').addEventListener('click', loadGit);
   $('gitPullBtn').addEventListener('click', gitPull);
   $('loadBackups').addEventListener('click', loadBackups);

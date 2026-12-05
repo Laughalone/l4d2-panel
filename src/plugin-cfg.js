@@ -10,6 +10,8 @@ const { analyzeNewlines } = require('./textutil');
 const CFG_EXT = new Set(['.cfg']);
 const MAX_VALUE_LENGTH = 512;
 const MAX_HELP_LINES = 10;
+const CVAR_NAME_RE = /^[A-Za-z0-9_.-]+$/;
+const HEADER_COMMENT_RE = /^\/\/\s*(?:This file was (?:auto-generated|created) by |ConVars for plugin )/i;
 
 function unescapeStringLiteral(raw) {
   return raw.replace(/\\(.)/g, (_m, ch) => {
@@ -490,6 +492,259 @@ function applyCfgChanges(text, changes) {
   return { text: nextText, changed };
 }
 
+function assertValidCvarName(name) {
+  if (typeof name !== 'string' || !CVAR_NAME_RE.test(name)) {
+    throw new PanelError('參數名稱不合法。', 'BAD_VALUE', 400);
+  }
+}
+
+function formatCvarBlockLines(cvar) {
+  if (!cvar || typeof cvar !== 'object') {
+    throw new PanelError('參數項目格式不正確。', 'BAD_VALUE', 400);
+  }
+  assertValidCvarName(cvar.name);
+  const defaultValue = String(cvar.defaultValue == null ? '' : cvar.defaultValue);
+  assertValidCfgValue(defaultValue);
+
+  const lines = [];
+  const rawDesc = String(cvar.description == null ? '' : cvar.description)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+  if (rawDesc !== '') {
+    for (const descLine of rawDesc.split('\n')) {
+      lines.push(descLine === '' ? '//' : `// ${descLine}`);
+    }
+  }
+  lines.push('// -');
+  lines.push(`// Default: "${defaultValue}"`);
+  if (cvar.hasMin && cvar.min !== null && cvar.min !== undefined && Number.isFinite(Number(cvar.min))) {
+    lines.push(`// Minimum: "${Number(cvar.min).toFixed(6)}"`);
+  }
+  if (cvar.hasMax && cvar.max !== null && cvar.max !== undefined && Number.isFinite(Number(cvar.max))) {
+    lines.push(`// Maximum: "${Number(cvar.max).toFixed(6)}"`);
+  }
+  lines.push(`${cvar.name} "${defaultValue}"`);
+  return lines;
+}
+
+function appendCvarsToCfg(text, cvars, options = {}) {
+  if (typeof text !== 'string') {
+    throw new PanelError('設定檔內容無效。', 'BAD_TEXT', 400);
+  }
+  if (text.includes('\uFFFD')) {
+    throw new PanelError('設定檔不是有效的 UTF-8 編碼，為避免毀損檔案已拒絕儲存。', 'INVALID_UTF8', 400);
+  }
+  if (!Array.isArray(cvars)) {
+    throw new PanelError('參數清單格式不正確。', 'BAD_VALUE', 400);
+  }
+  if (cvars.length === 0) return text;
+
+  const formattedBlocks = cvars.map((cvar) => formatCvarBlockLines(cvar));
+  const bom = text.charCodeAt(0) === 0xfeff;
+  const body = bom ? text.slice(1) : text;
+  const eol = options.newline === 'crlf'
+    ? '\r\n'
+    : options.newline === 'lf'
+      ? '\n'
+      : analyzeNewlines(body);
+
+  if (body === '') {
+    const joined = formattedBlocks.map((block) => block.join(eol)).join(`${eol}${eol}`);
+    return `${bom ? '\uFEFF' : ''}${joined}${eol}`;
+  }
+
+  const lines = splitLinesExact(body);
+  const hasTrailingSentinel = lines.length > 1
+    && lines[lines.length - 1].raw === ''
+    && lines[lines.length - 1].eol === '';
+  const realLines = hasTrailingSentinel ? lines.slice(0, -1) : lines.slice();
+
+  let lastNonBlank = -1;
+  for (let i = realLines.length - 1; i >= 0; i -= 1) {
+    if (realLines[i].raw.trim() !== '') {
+      lastNonBlank = i;
+      break;
+    }
+  }
+
+  const buildBlockLines = (omitFinalEol) => {
+    const out = [];
+    for (let bi = 0; bi < formattedBlocks.length; bi += 1) {
+      if (bi > 0) out.push({ raw: '', eol });
+      const block = formattedBlocks[bi];
+      for (let li = 0; li < block.length; li += 1) {
+        const isVeryLast = bi === formattedBlocks.length - 1 && li === block.length - 1;
+        out.push({ raw: block[li], eol: isVeryLast && omitFinalEol ? '' : eol });
+      }
+    }
+    return out;
+  };
+
+  let outLines;
+  if (lastNonBlank === -1) {
+    outLines = [...buildBlockLines(false), ...realLines];
+  } else {
+    const prefix = realLines.slice(0, lastNonBlank + 1);
+    const trailingBlanks = realLines.slice(lastNonBlank + 1);
+    const hadNoFinalEol = trailingBlanks.length === 0 && prefix[prefix.length - 1].eol === '';
+    if (hadNoFinalEol) {
+      prefix[prefix.length - 1] = { raw: prefix[prefix.length - 1].raw, eol };
+    }
+    const addedLines = [{ raw: '', eol }, ...buildBlockLines(hadNoFinalEol)];
+    outLines = [...prefix, ...addedLines, ...trailingBlanks];
+  }
+
+  return (bom ? '\uFEFF' : '') + outLines.map((line) => line.raw + line.eol).join('');
+}
+
+function isHeaderCommentLine(raw) {
+  return HEADER_COMMENT_RE.test(String(raw || '').trim());
+}
+
+function removeCvarsFromCfg(text, names) {
+  if (typeof text !== 'string') {
+    throw new PanelError('設定檔內容無效。', 'BAD_TEXT', 400);
+  }
+  if (text.includes('\uFFFD')) {
+    throw new PanelError('設定檔不是有效的 UTF-8 編碼，為避免毀損檔案已拒絕儲存。', 'INVALID_UTF8', 400);
+  }
+  if (!Array.isArray(names)) {
+    throw new PanelError('移除清單格式不正確。', 'BAD_VALUE', 400);
+  }
+
+  const requested = [];
+  const requestedSet = new Set();
+  for (const rawName of names) {
+    if (typeof rawName !== 'string' || !rawName.trim()) continue;
+    const key = rawName.trim().toLowerCase();
+    if (requestedSet.has(key)) continue;
+    requestedSet.add(key);
+    requested.push({ raw: rawName.trim(), key });
+  }
+  if (requested.length === 0) {
+    return { text, removed: [], notFound: [] };
+  }
+
+  const parsed = parseCfg(text);
+  const matchingEntries = [];
+  const foundKeys = new Set();
+  for (const entry of parsed.entries) {
+    if (!entry.editable) continue;
+    const key = entry.name.toLowerCase();
+    if (requestedSet.has(key)) {
+      matchingEntries.push(entry);
+      foundKeys.add(key);
+    }
+  }
+
+  const removed = [];
+  const removedSeen = new Set();
+  for (const entry of matchingEntries) {
+    const key = entry.name.toLowerCase();
+    if (!removedSeen.has(key)) {
+      removedSeen.add(key);
+      removed.push(entry.name);
+    }
+  }
+  const notFound = requested.filter((item) => !foundKeys.has(item.key)).map((item) => item.raw);
+
+  if (matchingEntries.length === 0) {
+    return { text, removed: [], notFound };
+  }
+
+  const lines = parsed.lines;
+  const hasTrailingSentinel = lines.length > 1
+    && lines[lines.length - 1].raw === ''
+    && lines[lines.length - 1].eol === '';
+  const realLines = hasTrailingSentinel ? lines.slice(0, -1) : lines.slice();
+
+  const entryIndexSet = new Set(parsed.entries.map((entry) => entry.index));
+  const blocks = [];
+  for (const entry of matchingEntries) {
+    const endIdx = entry.index;
+    let startIdx = endIdx;
+    while (startIdx > 0) {
+      const prevIdx = startIdx - 1;
+      if (entryIndexSet.has(prevIdx)) break;
+      const prevRaw = realLines[prevIdx].raw;
+      const prevTrim = prevRaw.trim();
+      if (!prevTrim.startsWith('//')) break;
+      if (isHeaderCommentLine(prevRaw)) break;
+      startIdx = prevIdx;
+    }
+    blocks.push({ startIdx, endIdx });
+  }
+
+  // Delete in reverse order so earlier indices remain valid.
+  blocks.sort((a, b) => b.startIdx - a.startIdx);
+  for (const block of blocks) {
+    const { startIdx, endIdx } = block;
+    const removedHadNoEol = endIdx === realLines.length - 1 && realLines[endIdx].eol === '';
+
+    let prevBlankStart = startIdx;
+    while (prevBlankStart > 0 && realLines[prevBlankStart - 1].raw.trim() === '') {
+      prevBlankStart -= 1;
+    }
+    const prevBlanks = startIdx - prevBlankStart;
+
+    let nextBlankEnd = endIdx;
+    while (nextBlankEnd + 1 < realLines.length && realLines[nextBlankEnd + 1].raw.trim() === '') {
+      nextBlankEnd += 1;
+    }
+    const nextBlanks = nextBlankEnd - endIdx;
+
+    const hasPrev = prevBlankStart > 0;
+    const hasNext = nextBlankEnd + 1 < realLines.length;
+
+    let delStart = startIdx;
+    let delEnd = endIdx;
+
+    if (!hasPrev && !hasNext) {
+      delStart = startIdx;
+      delEnd = endIdx;
+    } else if (!hasPrev && hasNext) {
+      delStart = startIdx;
+      delEnd = nextBlankEnd;
+    } else if (hasPrev && hasNext) {
+      if (prevBlanks > 0 && nextBlanks > 0) {
+        if (prevBlanks >= nextBlanks) {
+          delEnd = nextBlankEnd;
+        } else {
+          delStart = prevBlankStart;
+        }
+      }
+    } else {
+      // hasPrev && !hasNext (last non-blank block in the file)
+      if (prevBlanks > 0) {
+        delStart = startIdx - 1;
+      }
+    }
+
+    realLines.splice(delStart, delEnd - delStart + 1);
+    if (removedHadNoEol && realLines.length > 0 && !hasNext) {
+      realLines[realLines.length - 1] = {
+        raw: realLines[realLines.length - 1].raw,
+        eol: '',
+      };
+    }
+  }
+
+  const nextText = (parsed.bom ? '\uFEFF' : '') + realLines.map((line) => line.raw + line.eol).join('');
+  return { text: nextText, removed, notFound };
+}
+
+function buildNewCfg(pluginFile, cvars) {
+  const safePlugin = String(pluginFile || '').replace(/[\r\n\0"]/g, '');
+  const header = `// This file was created by L4D2 Panel from the plugin source\n// ConVars for plugin "${safePlugin}"\n\n\n`;
+  if (!Array.isArray(cvars)) {
+    throw new PanelError('參數清單格式不正確。', 'BAD_VALUE', 400);
+  }
+  if (cvars.length === 0) return header;
+  const blocks = cvars.map((cvar) => formatCvarBlockLines(cvar).join('\n'));
+  return `${header}${blocks.join('\n\n')}\n`;
+}
+
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -520,6 +775,77 @@ async function resolveCfgFile(paths, cfgRel) {
     exists: resolved.exists,
     gameRel,
   };
+}
+
+async function findCfgByPluginName(paths, pluginRel) {
+  if (!paths || !paths.cfg || typeof pluginRel !== 'string' || !pluginRel) return null;
+  const base = path.posix.basename(pluginRel.replace(/\\/g, '/')).replace(/\.smx$/i, '');
+  if (!base) return null;
+
+  let smDir;
+  try {
+    smDir = await resolveInside(paths.cfg, 'sourcemod');
+  } catch (err) {
+    if (err instanceof PanelError && (err.code === 'ROOT_MISSING' || err.code === 'ROOT_NOT_DIR' || err.code === 'PATH_ESCAPE')) {
+      return null;
+    }
+    throw err;
+  }
+  if (!smDir.exists) return null;
+
+  let dirStat;
+  try {
+    dirStat = await fs.lstat(smDir.abs);
+  } catch {
+    return null;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+
+  let entries;
+  try {
+    entries = await fs.readdir(smDir.abs, { withFileTypes: true });
+  } catch (err) {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
+    throw err;
+  }
+
+  const candidates = [
+    `${base}.cfg`,
+    `plugin.${base}.cfg`,
+  ];
+
+  for (const candidate of candidates) {
+    const targetLower = candidate.toLowerCase();
+    const matching = entries
+      .filter((entry) => entry.name.toLowerCase() === targetLower)
+      .sort((a, b) => {
+        const aExact = a.name === candidate ? 0 : 1;
+        const bExact = b.name === candidate ? 0 : 1;
+        if (aExact !== bExact) return aExact - bExact;
+        return a.name.localeCompare(b.name);
+      });
+
+    for (const entry of matching) {
+      if (entry.isSymbolicLink() || entry.isDirectory()) continue;
+      const cfgRel = `sourcemod/${entry.name}`;
+      let cfgFile;
+      try {
+        cfgFile = await resolveCfgFile(paths, cfgRel);
+      } catch {
+        continue;
+      }
+      if (!cfgFile.exists) continue;
+      let st;
+      try {
+        st = await fs.lstat(cfgFile.abs);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      return { cfgRel, cfgFile };
+    }
+  }
+  return null;
 }
 
 async function readCfgFile(abs, maxBytes) {
@@ -606,10 +932,20 @@ module.exports = {
   findAutoExecConfig,
   parseCfg,
   applyCfgChanges,
+  appendCvarsToCfg,
+  removeCvarsFromCfg,
+  buildNewCfg,
   resolveCfgFile,
+  findCfgByPluginName,
   readCfgFile,
   saveCfgFile,
   isValidCfgName,
   isValidCfgFolder,
+  assertValidCfgValue,
+  stripCommentsPreserveLines,
+  unescapeStringLiteral,
+  collectStringDefines,
+  splitTopLevelArgs,
+  findMatchingParen,
   sha256Hex,
 };

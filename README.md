@@ -175,10 +175,10 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 ## 功能
 
 - **公開首頁**：`/` 無需登入即可檢視伺服器主機名稱、目前地圖、線上人數、上線／離線狀態與玩家清單（僅顯示人類玩家的名稱、延遲與連線時間，不顯示 Bot，不暴露 Steam ID、IP 或 RCON 資訊）。狀態由伺服器端背景輪詢並快取，所有訪客與管理總覽共用同一份快取；輪詢間隔可於 `config.json` 的 `status.pollSeconds` 設定（預設 15 秒，允許 3–120 秒），前端（公開頁與管理總覽）皆跟隨伺服器排程更新。公開頁面的「重新整理」只會重讀快取，不會增加 RCON 查詢；管理總覽的「重新整理」可強制立即執行一次 RCON `status` 查詢並重設排程（全域每 2 秒最多一次）。右上角提供「管理員登入」入口，其餘所有管理功能皆需登入後才可使用。
-- **總覽**：RCON `status`（伺服器名稱、地圖、玩家）、人類玩家踢出／封禁（優先使用 SourceMod `sm_kick` / `sm_ban`，若無 `basecommands.smx` / `basebans.smx` 則回退 `kickid` / `banid` + `writeid`，支援選填原因與封禁時間並寫入稽核，Bot 不顯示操作按鈕）、更換地圖、啟動／停止專用伺服器、`sm plugins list` / `reload` / `refresh`，以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。右上角提供「離開後台」按鈕返回公開首頁。
+- **總覽**：RCON `status`（伺服器名稱、地圖、玩家）、人類玩家踢出／封禁（優先使用 SourceMod `sm_kick` / `sm_ban`，若無 `basecommands.smx` / `basebans.smx` 則回退 `kickid` / `banid` + `writeid`，支援選填原因與封禁時間並寫入稽核，Bot 不顯示操作按鈕）、更換地圖、啟動／停止專用伺服器、快捷命令（「插件清單」`sm plugins list`、「SourceMod 版本」`sm version`、「Metamod 版本」`meta version`、「Metamod 插件清單」`meta list`、「擴充模組清單」`sm exts list`，滑鼠懸停按鈕可檢視原始指令），以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。右上角提供「離開後台」按鈕返回公開首頁。
 - **啟動參數**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或開機自動啟動時才會套用。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
 - **開機自動啟動**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。
-- **插件**：以 `plugins\` 與 `plugins\disabled\` 中的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，未對應插件的 `.sp` 收納於下方折疊區。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「原始碼」與「設定檔」之間切換：線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub，以及解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
+- **插件**：以 `plugins\` 與 `plugins\disabled\` 中（支援最多 3 層子資料夾，自動略過 `disabled`、`compiler_logs` 與符號連結）的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，列表同時顯示從 `Plugin myinfo` 解析出的「作者」與「版本」（依檔案修改時間與大小快取，並支援搜尋篩選），未對應插件的 `.sp` 收納於下方折疊區。每個已啟用插件提供「重載」（RCON `sm plugins reload`）與「停用」（先 `unload` 再移入 `disabled`），已停用插件提供「啟用」（先移回 `plugins` 再 `load`），並顯示指令與 RCON 輸出。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「基本資訊」、「原始碼」與「設定檔」之間切換：檢視 `myinfo` 與檔案狀態、線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub，以及解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）與「與原始碼同步」參數（新增缺少的 cvar、移除已廢棄項目或直接由源碼建立設定檔）。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
 - **檔案**：可瀏覽整個 `left4dead2` 遊戲目錄樹（既有設定檔只列出舊版 `editorRoots` 也可直接瀏覽整個遊戲目錄），自動封鎖 `.git` 與符號連結／目錄連接點跳脫。文字類檔案（`.cfg`、`.txt`、`.ini`、`.vdf`、`.kv`、`.nut`、`.sp`、`.inc`、`.json`、`.xml`、`.yml`、`.md`、`.log`、`.cfg.bak` 等，以及無副檔名的純文字檔）在大小上限（預設 1.5 MB）內可直接開啟；非 UTF-8 編碼採唯讀檢視；二進位、不支援類型或過大的檔案僅顯示基本資訊（大小、修改時間），不會直接開啟或報錯。**僅擁有者（`owner`）可修改檔案與推送到遠端**，操作員（`operator`）僅能唯讀瀏覽（嘗試儲存、預覽差異或推送會回傳 `403 FORBIDDEN` 並記錄於稽核 `file.denied`）。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案；**推送是獨立按鈕**，不會在儲存時一起執行。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
 - **HTTPS 憑證**：**僅擁有者（`owner`）可使用**，操作員不會看到此分頁且無法存取 `/api/tls*` API（嘗試存取會回傳 `403 FORBIDDEN` 並記錄於稽核 `tls.denied`）。透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
@@ -189,20 +189,28 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 提交時只會加入允許編輯的那個檔，不會 `git add -A`，所以 sqlite 等執行期檔案不會被一起提交。若追蹤中的檔案有本機修改，快轉拉取會失敗，面板不會自動 stash。
 
-## 插件管理（原始碼與設定檔）
+## 插件管理（基本資訊、操作、原始碼與設定檔）
 
-- **有源碼／無源碼狀態**：主列表以 `.smx` 插件為主（啟用中在前、已停用在後），依檔名（不分大小寫）搜尋 `addons\sourcemod\scripting\`（排除 `include\` 與 `compiled\`），優先序為根目錄 `scripting\<base>.sp` → 子資料夾 `scripting\<base>\<base>.sp` → 最短路徑的同名檔。找到即顯示「有源碼」與相對路徑，否則顯示「無源碼」；其餘未對應任何 `.smx` 的 `.sp` 則列於「其他原始碼（未對應插件）」折疊區塊。
+- **子資料夾插件與有源碼／無源碼狀態**：主列表以 `.smx` 插件為主（啟用中在前、已停用在後），遞迴掃描 `plugins\`（略過 `disabled` 與 `compiler_logs`）與 `plugins\disabled\` 最多 3 層且不跟隨符號連結；停用／啟用／發佈均會保留子資料夾相對路徑。依 `.smx` 檔名（不分大小寫）搜尋 `addons\sourcemod\scripting\`（排除 `include\` 與 `compiled\`），優先序為根目錄 `scripting\<base>.sp` → 子資料夾 `scripting\<base>\<base>.sp` → 最短路徑的同名檔。找到即顯示「有源碼」與相對路徑，否則顯示「無源碼」；其餘未對應任何 `.smx` 的 `.sp` 則列於「其他原始碼（未對應插件）」折疊區塊。
+- **插件重載、停用與啟用**：
+  - 每個已啟用插件的操作欄（以及詳情抽屜標題列）提供「重載」按鈕，確認後透過 RCON 送出 `sm plugins reload <相對路徑不含 .smx>` 並寫入稽核（`plugin.reload`）；若伺服器未啟動導致 RCON 無法連線，會回傳錯誤訊息並記錄失敗。
+  - 「停用」會先嘗試送出 `sm plugins unload <相對路徑不含 .smx>`，再備份並移動至 `plugins\disabled\`（`plugin.disable`）；「啟用」會先備份並移回 `plugins\`，再嘗試送出 `sm plugins load <相對路徑不含 .smx>`（`plugin.enable`）。若 RCON 無法連線，檔案移動仍會完成並清楚提示不影響下次啟動。執行後的指令與 RCON 輸出會顯示於列表下方。
+- **基本資訊與作者／版本欄位**：
+  - 插件列表顯示「作者」與「版本」欄位（從 `.sp` 的 `Plugin myinfo` 解析，支援 `#define`、`const char` 與 `...` 字串串接；無法靜態解析的巨集例如 `SOURCEMOD_VERSION` 會以淡色顯示原始運算式），並透過 `mtime` + `size` 快取避免重複讀檔；篩選框可同時比對檔名、插件名稱、作者、版本與原始碼路徑。
+  - 點選插件後預設開啟「基本資訊」分頁，顯示 `myinfo`（名稱、作者、版本、說明、網址，僅 `http://`／`https://` 顯示為可點擊連結）以及檔案資訊（`.smx` 路徑／狀態／大小／時間、原始碼路徑、設定檔路徑與存在狀態、偵測到的參數數量）。
 - **原始碼編輯、編譯、發佈與推送流程**：
   1. 點選「有源碼」插件後，在「原始碼」分頁載入 `.sp`（含行號列與 Tab 縮排），按「儲存」會先建立時間戳備份並記錄稽核（`plugin.source.save`），亦可勾選「儲存後同時編譯」。
   2. 按「編譯」會呼叫 `spcomp.exe` 輸出到 `data\staging\`（不會直接蓋掉 `plugins\`），並高亮顯示錯誤與警告。
   3. 僅在本次工作階段編譯成功且原始碼未再修改時，「發佈到 plugins」按鈕才會啟用。確認對話框可勾選「發佈後重新載入插件（`sm plugins reload`）」；覆蓋前會先備份舊 `.smx` 並記錄稽核（`plugin.deploy`）。
   4. 按「推送到 GitHub」需填寫單行提交訊息並重新輸入面板密碼（不記錄密碼，錯誤計入登入鎖定）。面板只會 `git add`／`git commit` 該 `.sp` 單一檔案再 `git push origin HEAD`，不會帶入工作目錄內其他未追蹤或修改中的執行期檔案；若該檔沒有新變更：之前已提交但推送失敗的本機提交仍會補推，否則提示「沒有變更可提交」。操作結果會寫入稽核（`plugin.source.push`）。
   5. **推送驗證需求**：伺服器端（例如 DeskMiniX300）必須由「執行面板的同一個作業系統使用者帳號」事先完成 Git Credential Manager（或 SSH）登入 GitHub，否則推送會因 `GIT_TERMINAL_PROMPT=0` 而回報驗證失敗。
-- **設定檔編輯（`AutoExecConfig`）**：
-  - 切換至「設定檔」分頁時，面板會解析原始碼中第一個未註解的 `AutoExecConfig(autoCreate, name, folder)` 呼叫（支援字串常值與同檔內的 `#define` 字串巨集；若省略名稱或為空字串 `""`，依 SourceMod 規則預設為 `plugin.<插件名>`，資料夾預設為 `sourcemod`，對應 `cfg\<folder>\<name>.cfg`）。
-  - 無源碼、未使用 `AutoExecConfig`、無法解析巨集或找不到 `.cfg` 檔時會顯示清楚原因（若 `autoCreate` 為 `true`，插件通常會在首次載入時自動產生設定檔）。
+- **設定檔編輯與參數同步（`AutoExecConfig` 與依名稱比對）**：
+  - 切換至「設定檔」分頁時，面板會先解析原始碼中第一個未註解的 `AutoExecConfig(autoCreate, name, folder)` 呼叫（支援字串常值與同檔內的 `#define` 字串巨集；若省略名稱或為空字串 `""`，依 SourceMod 規則預設為 `plugin.<插件名>`，資料夾預設為 `sourcemod`，對應 `cfg\<folder>\<name>.cfg`）。
+  - **依插件名稱回退比對**：當插件沒有原始碼，或原始碼未使用 `AutoExecConfig`、路徑無法解析或不合法時，面板會自動在 `cfg\sourcemod\`（不遞迴、不分大小寫，略過符號連結與資料夾）依序比對 `<插件名>.cfg` 與 `plugin.<插件名>.cfg`（子資料夾插件僅取 `.smx` 檔名本身）。比對到時會標註「依名稱比對」並可正常表格式編輯與儲存；若無原始碼則隱藏「與原始碼同步」卡片並顯示說明，若有原始碼則仍可與該設定檔同步參數。若 `AutoExecConfig` 已解析出合法路徑但該檔尚未建立，則**不會**套用名稱比對，維持既有的缺少提示與「用源碼參數建立設定檔」流程。
+  - 無源碼、未使用 `AutoExecConfig`、無法解析巨集且名稱比對亦無相符 `.cfg`，或 `AutoExecConfig` 找不到 `.cfg` 檔時會顯示清楚原因（若 `autoCreate` 為 `true`，插件通常會在首次載入時自動產生設定檔）；當 `.cfg` 尚未建立但源碼含有可建立的 `CreateConVar` 參數時，可直接點選「用源碼參數建立設定檔」。
   - 編輯器以表格列出各項設定名稱、值與上方註解說明，儲存時僅改動被修改的值並完整保留 BOM、換行格式（CRLF／LF）、中文註解與其餘每一行，同時拒絕引號、分號、換行或控制字元注入，並檢查檔案雜湊避免覆蓋外部修改。
-  - 不是一般 `cvar 值` 格式的行（例如 KeyValues 區塊、大括號、值裡本身含引號的行）只會顯示、不能修改。
+  - **與原始碼同步**：面板會比對 `.sp` 及其雙引號本機 `#include`／`#tryinclude` 內的 `CreateConVar`／`AutoExecConfig_CreateConVar` 與現有 `.cfg` 項目，自動略過標記 `FCVAR_DONTRECORD` 的參數（例如版本號），並將差異分為「源碼有、設定檔沒有（新增）」與「設定檔有、源碼沒有（可能已廢棄）」兩組供逐項勾選（若上方表格有未儲存修改會先要求儲存）。確認同步前會先自動備份（`plugin-cfg-sync`），新增時以 SourceMod 格式附加於檔尾，移除時僅刪除該參數與緊鄰上方註解並保留檔頭與其餘設定，並寫入稽核（`plugin.cfg.sync`）。
+  - 不是一般 `cvar 值` 格式的行（例如 KeyValues 區塊、大括號、值裡本身含引號的行）只會顯示、不能修改，也不會被列為已廢棄項目。
   - 非 UTF-8 編碼的 `.sp` 或 `.cfg`（例如以 GBK／Big5 存檔）只能檢視，面板會拒絕儲存以免亂碼，請先在電腦上轉成 UTF-8。
   - 儲存前會自動建立備份（`plugin-cfg`）並寫入稽核（`plugin.cfg.save`）。可勾選「同時透過 RCON 即時套用」（送出 `<cvar> "<值>"` 並寫入稽核 `plugin.cfg.apply`）；若未即時套用，設定會在換圖或伺服器重啟後生效。
 

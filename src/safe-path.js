@@ -113,6 +113,33 @@ function assertPluginFileName(name, ext) {
   return name;
 }
 
+const MAX_PLUGIN_REL_LENGTH = 160;
+const FORBIDDEN_PLUGIN_ROOT_SEGMENTS = new Set(['disabled', 'compiler_logs']);
+
+function assertPluginRel(name) {
+  if (typeof name !== 'string') throw pathEscape('插件路徑不合法。');
+  if (name.length === 0 || name.length > MAX_PLUGIN_REL_LENGTH) throw pathEscape('插件路徑不合法。');
+  if (name.trim() !== name || name.includes('\\') || name.includes('\0') || name.includes('%') || name.includes(';')) {
+    throw pathEscape('插件路徑不合法。');
+  }
+  if (/\s/.test(name)) throw pathEscape('插件路徑不合法。');
+  if (name.startsWith('/') || name.endsWith('/') || /^[a-zA-Z]:/.test(name)) {
+    throw pathEscape('插件路徑不合法。');
+  }
+  const parts = name.split('/');
+  if (parts.length < 1 || parts.length > 3) throw pathEscape('插件路徑不合法。');
+  if (parts.some((part) => part.length === 0)) throw pathEscape('插件路徑不合法。');
+  for (const part of parts) assertSegment(part);
+  if (FORBIDDEN_PLUGIN_ROOT_SEGMENTS.has(parts[0].toLowerCase())) {
+    throw pathEscape('插件路徑不合法。');
+  }
+  const last = parts[parts.length - 1];
+  if (!last.toLowerCase().endsWith('.smx') || last.length <= 4) {
+    throw pathEscape('插件路徑不合法。');
+  }
+  return parts.join('/');
+}
+
 function assertSourceRel(rel) {
   const parts = normalizeRelative(rel);
   if (!parts[parts.length - 1].toLowerCase().endsWith('.sp')) {
@@ -129,6 +156,7 @@ module.exports = {
   extensionOf,
   assertExtension,
   assertPluginFileName,
+  assertPluginRel,
   assertSourceRel,
   pathEscape,
 };
