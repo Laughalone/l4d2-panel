@@ -357,7 +357,14 @@ function createApp(ctx) {
     const result = ctx.mapCatalog
       ? await ctx.mapCatalog.get({ refresh })
       : { source: 'scan', fetchedAt: new Date().toISOString(), stale: false, groups: await listMaps(ctx.paths.gameDir) };
-    res.json({ ok: true, ...result });
+    if (ctx.changelevel) {
+      try { await ctx.changelevel.probe({ force: refresh }); } catch { /* 探測失敗不阻擋地圖清單 */ }
+    }
+    res.json({
+      ok: true,
+      ...result,
+      changelevel: ctx.changelevel ? ctx.changelevel.status() : null,
+    });
   }));
   api.get('/server/launch', wrap(async (req, res) => {
     const config = await ctx.launch.load();
@@ -477,10 +484,22 @@ function createApp(ctx) {
   api.post('/actions/changelevel', wrap(async (req, res) => {
     requireConfirm(req.body);
     assertMapName(req.body?.map);
-    const command = `changelevel ${req.body.map}`;
-    const output = await ctx.rcon.exec(command);
-    await record(req, 'changelevel', true, { map: req.body.map });
-    res.json({ ok: true, output });
+    const map = req.body.map;
+    try {
+      const result = ctx.changelevel
+        ? await ctx.changelevel.change(map)
+        : { method: 'changelevel', command: `changelevel ${map}`, output: await ctx.rcon.exec(`changelevel ${map}`), warning: null };
+      await record(req, 'changelevel', true, { map, method: result.method, command: result.command });
+      res.json({
+        ok: true,
+        output: result.output,
+        method: result.method,
+        warning: result.warning || null,
+      });
+    } catch (err) {
+      await record(req, 'changelevel', false, { map, error: err.code || 'CHANGELEVEL' });
+      throw err;
+    }
   }));
 
   api.get('/plugins', wrap(async (_req, res) => {

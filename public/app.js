@@ -1085,6 +1085,17 @@
           warnEl.hidden = true;
         }
       }
+      const clWarnEl = $('mapChangelevelWarn');
+      if (clWarnEl) {
+        const clWarning = data.changelevel && data.changelevel.warning;
+        if (clWarning) {
+          clWarnEl.textContent = clWarning;
+          clWarnEl.hidden = false;
+        } else {
+          clWarnEl.textContent = '';
+          clWarnEl.hidden = true;
+        }
+      }
       const groups = Array.isArray(data.groups) ? data.groups : [];
       let foundSelected = null;
       let firstAvailable = null;
@@ -4237,15 +4248,32 @@
     event.preventDefault();
     if (!state.selectedMap) return;
     const { name, label, groupTitle } = state.selectedMap;
+    const method = (state.mapsData && state.mapsData.changelevel && state.mapsData.changelevel.method) || 'sm_changelevel';
     const body = label
-      ? `確定更換地圖為「${groupTitle ? `${groupTitle} - ` : ''}${label}」（${name}）？\n將對伺服器送出 changelevel ${name}`
-      : `對伺服器送出 changelevel ${name}？`;
+      ? `確定更換地圖為「${groupTitle ? `${groupTitle} - ` : ''}${label}」（${name}）？\n將對伺服器送出 ${method} ${name}`
+      : `對伺服器送出 ${method} ${name}？`;
     const ok = await confirmAction({ title: '更換地圖', body });
     if (!ok) return;
     try {
       const data = await api('/api/actions/changelevel', { method: 'POST', body: { map: name, confirm: true } });
       $('quickOut').textContent = data.output || '已送出。';
-      toast('已送出換圖。', 'ok');
+      if (data.warning) {
+        const clWarnEl = $('mapChangelevelWarn');
+        if (clWarnEl) {
+          clWarnEl.textContent = data.warning;
+          clWarnEl.hidden = false;
+        }
+        if (state.mapsData) {
+          state.mapsData.changelevel = {
+            ...(state.mapsData.changelevel || {}),
+            method: data.method || 'changelevel',
+            warning: data.warning,
+          };
+        }
+        toast(data.warning, 'warn');
+      } else {
+        toast('已送出換圖。', 'ok');
+      }
       refreshStatus({ force: true });
     } catch (err) {
       toast(err.message, 'bad');

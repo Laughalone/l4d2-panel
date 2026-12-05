@@ -17,6 +17,7 @@ const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
 const { createRconService } = require('./rcon-service');
 const { createMapCatalog } = require('./maps');
+const { createChangelevelService } = require('./changelevel');
 const { createServerLaunch } = require('./launch');
 const { createAutoStart } = require('./autostart');
 const { createKiller } = require('./kill');
@@ -90,6 +91,11 @@ async function buildContext(config, extras = {}) {
     refreshMinIntervalMs: extras.mapsRefreshMinIntervalMs,
     now: extras.mapsNow,
   });
+  const changelevel = extras.changelevel || createChangelevelService({
+    rcon,
+    ttlMs: extras.changelevelTtlMs,
+    now: extras.changelevelNow,
+  });
   const publicStatus = extras.publicStatus || createPublicStatusService({
     rcon,
     intervalMs: extras.publicStatusIntervalMs != null
@@ -157,6 +163,7 @@ async function buildContext(config, extras = {}) {
     logs,
     rcon,
     mapCatalog,
+    changelevel,
     publicStatus,
     publicRateLimit,
     launch,
@@ -167,7 +174,7 @@ async function buildContext(config, extras = {}) {
     updates,
     tls,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, pluginFiles, mapCatalog, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, pluginFiles, mapCatalog, changelevel, version };
 }
 
 async function listen(ctx) {
