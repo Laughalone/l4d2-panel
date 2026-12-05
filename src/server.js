@@ -23,6 +23,7 @@ const { createAutoStart } = require('./autostart');
 const { createKiller } = require('./kill');
 const { createUpdateService } = require('./update/service');
 const { createTlsManager } = require('./tls');
+const { createWorkshopService } = require('./workshop');
 const { createPublicStatusService, createPublicRateLimiter } = require('./public-status');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
@@ -147,6 +148,19 @@ async function buildContext(config, extras = {}) {
     dnsIntervalMs: extras.dnsIntervalMs,
   });
   if (!extras.tls) await tls.load();
+  const workshop = extras.workshop || createWorkshopService({
+    paths,
+    launch,
+    audit,
+    mapCatalog,
+    fetchImpl: extras.workshopFetch,
+    steamcmdRunner: extras.workshopSteamcmdRunner,
+    defaultSteamcmdPath: extras.workshopDefaultSteamcmdPath,
+    steamcmdTimeoutMs: extras.workshopSteamcmdTimeoutMs,
+    apiTimeoutMs: extras.workshopApiTimeoutMs,
+    platform: extras.workshopPlatform,
+  });
+  if (!extras.workshop) await workshop.load();
   const app = createApp({
     config,
     paths,
@@ -173,8 +187,9 @@ async function buildContext(config, extras = {}) {
     publicDir,
     updates,
     tls,
+    workshop,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, pluginFiles, mapCatalog, changelevel, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, workshop, publicStatus, pluginFiles, mapCatalog, changelevel, version };
 }
 
 async function listen(ctx) {

@@ -171,6 +171,14 @@ function createMapCatalog({
   let lastResult = null;
   let lastAttemptMs = -Infinity;
   let inflight = null;
+  let generation = 0;
+
+  function invalidate() {
+    generation += 1;
+    rconCache = null;
+    lastResult = null;
+    lastAttemptMs = -Infinity;
+  }
 
   async function scanFallback() {
     const names = new Set(OFFICIAL_MAP_CODES);
@@ -192,6 +200,7 @@ function createMapCatalog({
   }
 
   async function fetchFresh() {
+    const gen = generation;
     lastAttemptMs = now();
     let parsed = [];
     if (rcon && typeof rcon.exec === 'function') {
@@ -206,27 +215,32 @@ function createMapCatalog({
       const fetchedAtMs = now();
       const fetchedAt = new Date(fetchedAtMs).toISOString();
       const groups = groupMaps(parsed);
-      rconCache = { fetchedAtMs, fetchedAt, groups };
-      lastResult = {
+      const fresh = {
         source: 'rcon',
         fetchedAt,
         stale: false,
         groups,
       };
-      return lastResult;
+      if (gen === generation) {
+        rconCache = { fetchedAtMs, fetchedAt, groups };
+        lastResult = fresh;
+      }
+      return fresh;
     }
     if (rconCache) {
-      lastResult = {
+      const stale = {
         source: 'rcon',
         fetchedAt: rconCache.fetchedAt,
         stale: true,
         warning: STALE_CACHE_WARNING,
         groups: rconCache.groups,
       };
-      return lastResult;
+      if (gen === generation) lastResult = stale;
+      return stale;
     }
-    lastResult = await scanFallback();
-    return lastResult;
+    const scanned = await scanFallback();
+    if (gen === generation) lastResult = scanned;
+    return scanned;
   }
 
   async function get({ refresh = false } = {}) {
@@ -249,7 +263,7 @@ function createMapCatalog({
     return inflight;
   }
 
-  return { get };
+  return { get, invalidate, clear: invalidate };
 }
 
 module.exports = {

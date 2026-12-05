@@ -3,7 +3,7 @@
   const FALLBACK_STATUS_MS = 15000;
   const MIN_STATUS_DELAY_MS = 1000;
   const STATUS_JITTER_MS = 500;
-  const ADMIN_VIEWS = ['dashboard', 'plugins', 'files', 'logs', 'tls', 'accounts', 'audit'];
+  const ADMIN_VIEWS = ['dashboard', 'plugins', 'workshop', 'files', 'logs', 'tls', 'accounts', 'audit'];
   const state = {
     mode: 'public',
     user: null,
@@ -55,6 +55,11 @@
     updateTimer: null,
     tls: null,
     tlsAuthAction: null,
+    workshopData: null,
+    workshopJob: null,
+    workshopJobTimer: null,
+    workshopLinkFile: null,
+    workshopSteamcmdDirty: false,
   };
   const ACTIONS = {
     'login.ok': '登入成功',
@@ -108,6 +113,16 @@
     'account.password_change': '變更密碼',
     'account.forced_change_completed': '完成強制變更密碼',
     'account.denied': '拒絕帳號管理存取',
+    'workshop.download': '下載工作坊地圖',
+    'workshop.update': '更新工作坊地圖',
+    'workshop.enable': '啟用工作坊 VPK',
+    'workshop.disable': '停用工作坊 VPK',
+    'workshop.delete': '刪除工作坊 VPK',
+    'workshop.link': '連結工作坊項目',
+    'workshop.unlink': '取消連結工作坊',
+    'workshop.settings': '儲存工作坊設定',
+    'workshop.check': '檢查工作坊更新',
+    'workshop.denied': '拒絕工作坊管理存取',
   };
 
   function toast(message, kind) {
@@ -516,10 +531,12 @@
     if (state.me && state.me.user) state.me.user.mustChangePassword = true;
     stopStatus();
     stopLogs();
+    stopWorkshopJobPoll();
     stopUpdatePoll();
     stopPublicStatus();
     closePluginDetail();
     closeLoginModal();
+    if ($('workshopLinkDialog') && $('workshopLinkDialog').open) $('workshopLinkDialog').close();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
     if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
     if ($('pluginPushDialog') && $('pluginPushDialog').open) $('pluginPushDialog').close();
@@ -540,6 +557,25 @@
 
   function canManageLaunch() {
     return Boolean(state.me && state.me.canManageLaunch);
+  }
+
+  function canManageWorkshop() {
+    return Boolean(state.me && state.me.user && state.me.user.role === 'owner');
+  }
+
+  function applyWorkshopPermissions() {
+    const owner = canManageWorkshop();
+    const pathEl = $('workshopSteamcmdPath');
+    const saveBtn = $('workshopSteamcmdSaveBtn');
+    const noteEl = $('workshopSteamcmdReadOnlyNote');
+    const dlForm = $('workshopDownloadForm');
+    if (pathEl) pathEl.readOnly = !owner;
+    if (saveBtn) {
+      saveBtn.hidden = !owner;
+      saveBtn.disabled = !owner;
+    }
+    if (noteEl) noteEl.hidden = owner;
+    if (dlForm) dlForm.hidden = !owner;
   }
 
   function applyLaunchPermissions() {
@@ -605,6 +641,11 @@
     state.root = '';
     state.rootLabel = 'left4dead2';
     state.dir = '';
+    state.workshopData = null;
+    state.workshopJob = null;
+    state.workshopLinkFile = null;
+    state.workshopSteamcmdDirty = false;
+    stopWorkshopJobPoll();
     if ($('navAccounts')) $('navAccounts').hidden = true;
     if ($('navTls')) $('navTls').hidden = true;
     if ($('editorTitle')) {
@@ -621,6 +662,8 @@
     if ($('fileTruncatedNote')) $('fileTruncatedNote').hidden = true;
     applyFilePermissions();
     applyLaunchPermissions();
+    applyWorkshopPermissions();
+    if ($('workshopLinkDialog') && $('workshopLinkDialog').open) $('workshopLinkDialog').close();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
     if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
     if ($('pluginPushDialog') && $('pluginPushDialog').open) $('pluginPushDialog').close();
@@ -635,6 +678,7 @@
     state.mode = 'public';
     stopStatus();
     stopLogs();
+    stopWorkshopJobPoll();
     stopUpdatePoll();
     closePluginDetail();
     closeChangePasswordModal();
@@ -662,6 +706,7 @@
     if ($('navTls')) $('navTls').hidden = !me.canManageTls;
     applyFilePermissions();
     applyLaunchPermissions();
+    applyWorkshopPermissions();
     updatePublicAdminButton();
   }
 
@@ -800,12 +845,17 @@
     banner('');
     if (view !== 'dashboard') stopStatus();
     if (view !== 'logs') stopLogs();
+    if (view !== 'workshop') stopWorkshopJobPoll();
     if (view !== 'plugins' && state.selectedPlugin) closePluginDetail();
     if (view === 'dashboard') {
       startStatus();
       loadLaunch();
     }
     if (view === 'plugins') loadPlugins();
+    if (view === 'workshop') {
+      applyWorkshopPermissions();
+      loadWorkshop();
+    }
     if (view === 'files') {
       applyFilePermissions();
       loadFileRoots();
@@ -5390,6 +5440,574 @@
       }
     }
   });
+  function stopWorkshopJobPoll() {
+    if (state.workshopJobTimer) {
+      clearInterval(state.workshopJobTimer);
+      state.workshopJobTimer = null;
+    }
+  }
+
+  function isWorkshopJobRunning() {
+    return Boolean(state.workshopJob && (state.workshopJob.state === 'queued' || state.workshopJob.state === 'running'));
+  }
+
+  function workshopJobStateMeta(jobState) {
+    if (jobState === 'queued') return { label: '排隊中', cls: 'badge muted' };
+    if (jobState === 'running') return { label: '執行中', cls: 'badge warn' };
+    if (jobState === 'done') return { label: '已完成', cls: 'badge ok' };
+    if (jobState === 'failed') return { label: '失敗', cls: 'badge bad' };
+    return { label: '—', cls: 'badge muted' };
+  }
+
+  function renderWorkshopJob(job) {
+    state.workshopJob = job || null;
+    const card = $('workshopJobCard');
+    if (!card) return;
+    if (!job) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const kindLabel = job.kind === 'download' ? '下載' : '更新';
+    const titleSuffix = job.title ? `：${job.title}` : '';
+    $('workshopJobTitle').textContent = `${kindLabel}任務${titleSuffix}`;
+    const meta = workshopJobStateMeta(job.state);
+    const badge = $('workshopJobState');
+    badge.textContent = meta.label;
+    badge.className = meta.cls;
+    const metaParts = [];
+    if (job.publishedfileid) metaParts.push(`ID ${job.publishedfileid}`);
+    if (job.result && job.result.method) metaParts.push(`方式：${job.result.method}`);
+    if (job.finishedAt) metaParts.push(`結束：${formatTime(job.finishedAt)}`);
+    else if (job.startedAt) metaParts.push(`開始：${formatTime(job.startedAt)}`);
+    $('workshopJobMeta').textContent = metaParts.join(' · ');
+    $('workshopJobStep').textContent = job.step || '';
+
+    const errEl = $('workshopJobError');
+    if (job.error) {
+      errEl.hidden = false;
+      errEl.textContent = job.error;
+    } else {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+
+    const logEl = $('workshopJobLog');
+    const logText = Array.isArray(job.log) ? job.log.join('\n') : (job.log || '');
+    logEl.textContent = logText || '（尚無輸出）';
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function startWorkshopJobPoll() {
+    stopWorkshopJobPoll();
+    if (!isWorkshopJobRunning()) return;
+    state.workshopJobTimer = setInterval(() => {
+      if (state.view !== 'workshop') {
+        stopWorkshopJobPoll();
+        return;
+      }
+      pollWorkshopJob();
+    }, 1500);
+  }
+
+  async function pollWorkshopJob() {
+    try {
+      const prevRunning = isWorkshopJobRunning();
+      const data = await api('/api/workshop/job');
+      renderWorkshopJob(data.job);
+      if (!isWorkshopJobRunning()) {
+        stopWorkshopJobPoll();
+        if (prevRunning && data.job) {
+          if (data.job.state === 'done') {
+            toast(data.job.step || '工作坊任務已完成。', 'ok');
+          } else if (data.job.state === 'failed') {
+            toast(data.job.error || '工作坊任務失敗。', 'bad');
+          }
+          await loadWorkshop();
+        }
+      }
+    } catch {
+      // Ignore transient poll errors; next tick will retry.
+    }
+  }
+
+  function makeBadge(text, cls) {
+    const span = document.createElement('span');
+    span.className = cls ? `badge ${cls}` : 'badge';
+    span.textContent = text;
+    return span;
+  }
+
+  function renderWorkshopList() {
+    const container = $('workshopList');
+    const emptyEl = $('workshopEmpty');
+    if (!container || !emptyEl) return;
+    container.replaceChildren();
+    const data = state.workshopData;
+    const allItems = (data && Array.isArray(data.items)) ? data.items : [];
+    const owner = canManageWorkshop();
+    const serverRunning = Boolean(data && data.serverRunning);
+    const jobRunning = isWorkshopJobRunning();
+    const lockReason = jobRunning
+      ? '目前有下載／更新任務進行中，請稍候。'
+      : (serverRunning ? '伺服器執行中會鎖住載入中的 VPK，請先停止伺服器再操作。' : '');
+
+    const query = ($('workshopFilter') ? $('workshopFilter').value : '').trim().toLowerCase();
+    const onlyUpdates = Boolean($('workshopOnlyUpdates') && $('workshopOnlyUpdates').checked);
+
+    const filtered = allItems.filter((item) => {
+      if (onlyUpdates && !(item.update && item.update.available)) return false;
+      if (!query) return true;
+      const hay = [
+        item.title || '',
+        item.addonTitle || '',
+        item.file || '',
+        item.publishedfileid || '',
+      ].join(' ').toLowerCase();
+      return hay.includes(query);
+    });
+
+    if (filtered.length === 0) {
+      emptyEl.hidden = false;
+      emptyEl.textContent = allItems.length === 0
+        ? '目前 addons 目錄中沒有 VPK 檔案。'
+        : '沒有符合篩選條件的 VPK 檔案。';
+      return;
+    }
+    emptyEl.hidden = true;
+
+    for (const item of filtered) {
+      const card = document.createElement('article');
+      card.className = 'workshop-item';
+
+      const head = document.createElement('div');
+      head.className = 'workshop-item-head';
+
+      const main = document.createElement('div');
+      main.className = 'workshop-item-main';
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'workshop-item-title';
+      titleEl.textContent = item.title || item.file;
+      main.appendChild(titleEl);
+
+      const fileEl = document.createElement('div');
+      fileEl.className = 'workshop-item-file';
+      fileEl.textContent = item.file;
+      main.appendChild(fileEl);
+
+      const badges = document.createElement('div');
+      badges.className = 'workshop-item-badges';
+      badges.appendChild(makeBadge(item.enabled ? '啟用中' : '已停用', item.enabled ? 'ok' : 'muted'));
+
+      if (item.publishedfileid) {
+        if (item.pendingRestart) {
+          badges.appendChild(makeBadge('待重啟載入', 'warn'));
+        }
+        if (item.update && item.update.available) {
+          badges.appendChild(makeBadge('有更新', 'warn'));
+        } else if (item.update && item.update.removed) {
+          badges.appendChild(makeBadge('工作坊已移除', 'bad'));
+        } else if (item.update) {
+          badges.appendChild(makeBadge('已是最新', 'ok'));
+        } else {
+          badges.appendChild(makeBadge('未檢查', 'muted'));
+        }
+      } else {
+        badges.appendChild(makeBadge('未連結', 'muted'));
+      }
+
+      head.appendChild(main);
+      head.appendChild(badges);
+      card.appendChild(head);
+
+      const meta = document.createElement('div');
+      meta.className = 'workshop-item-meta';
+
+      const sizeSpan = document.createElement('span');
+      sizeSpan.textContent = `大小：${formatBytes(item.size)}`;
+      meta.appendChild(sizeSpan);
+
+      const mtimeSpan = document.createElement('span');
+      mtimeSpan.textContent = `修改：${formatTime(item.mtime)}`;
+      meta.appendChild(mtimeSpan);
+
+      if (item.publishedfileid) {
+        const idSpan = document.createElement('span');
+        idSpan.textContent = `工作坊 ID：${item.publishedfileid}`;
+        meta.appendChild(idSpan);
+
+        const link = document.createElement('a');
+        link.className = 'workshop-link';
+        link.href = `https://steamcommunity.com/sharedfiles/filedetails/?id=${encodeURIComponent(item.publishedfileid)}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = '工作坊頁面';
+        meta.appendChild(link);
+      }
+
+      if (item.update && item.update.remoteTimeUpdated) {
+        const remoteSpan = document.createElement('span');
+        remoteSpan.textContent = `工作坊更新：${formatTime(item.update.remoteTimeUpdated * 1000)}`;
+        meta.appendChild(remoteSpan);
+      }
+
+      card.appendChild(meta);
+
+      if (owner) {
+        const actions = document.createElement('div');
+        actions.className = 'workshop-item-actions';
+
+        if (item.update && item.update.available) {
+          const updateBtn = document.createElement('button');
+          updateBtn.type = 'button';
+          updateBtn.className = 'primary';
+          updateBtn.textContent = '更新';
+          updateBtn.disabled = serverRunning || jobRunning;
+          if (lockReason) updateBtn.title = lockReason;
+          updateBtn.addEventListener('click', () => updateWorkshopItem(item));
+          actions.appendChild(updateBtn);
+        }
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'ghost';
+        toggleBtn.textContent = item.enabled ? '停用' : '啟用';
+        toggleBtn.disabled = serverRunning || jobRunning;
+        if (lockReason) toggleBtn.title = lockReason;
+        toggleBtn.addEventListener('click', () => toggleWorkshopEnabled(item, !item.enabled));
+        actions.appendChild(toggleBtn);
+
+        if (item.publishedfileid && !item.inferred) {
+          const unlinkBtn = document.createElement('button');
+          unlinkBtn.type = 'button';
+          unlinkBtn.className = 'ghost';
+          unlinkBtn.textContent = '取消連結';
+          unlinkBtn.addEventListener('click', () => unlinkWorkshopItem(item));
+          actions.appendChild(unlinkBtn);
+        } else if (!item.publishedfileid) {
+          // Numeric file names are already the workshop ID; only non-workshop names need manual linking.
+          const linkBtn = document.createElement('button');
+          linkBtn.type = 'button';
+          linkBtn.className = 'ghost';
+          linkBtn.textContent = '連結工作坊';
+          linkBtn.addEventListener('click', () => openWorkshopLinkDialog(item));
+          actions.appendChild(linkBtn);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'danger';
+        delBtn.textContent = '刪除';
+        delBtn.disabled = serverRunning || jobRunning;
+        if (lockReason) delBtn.title = lockReason;
+        delBtn.addEventListener('click', () => deleteWorkshopItem(item));
+        actions.appendChild(delBtn);
+
+        card.appendChild(actions);
+      }
+
+      container.appendChild(card);
+    }
+  }
+
+  function renderWorkshop(data) {
+    state.workshopData = data;
+    applyWorkshopPermissions();
+
+    const srvBanner = $('workshopServerBanner');
+    if (srvBanner) {
+      srvBanner.hidden = false;
+      if (data.serverRunning) {
+        srvBanner.className = 'banner warn';
+        srvBanner.textContent = '伺服器執行中：僅允許下載新的工作坊地圖（需重新啟動伺服器才會載入）；更新、啟用、停用、刪除 VPK 需先停止伺服器。';
+      } else {
+        srvBanner.className = 'banner ok';
+        srvBanner.textContent = '伺服器已停止：可進行下載、更新、啟用、停用與刪除 VPK 操作。';
+      }
+    }
+
+    const steamcmd = data.steamcmd || { path: '', exists: false };
+    const pathEl = $('workshopSteamcmdPath');
+    if (pathEl && !state.workshopSteamcmdDirty) {
+      pathEl.value = steamcmd.path || '';
+    }
+    const scBadge = $('workshopSteamcmdBadge');
+    if (scBadge) {
+      scBadge.textContent = steamcmd.exists ? '已找到' : '找不到檔案';
+      scBadge.className = steamcmd.exists ? 'badge ok' : 'badge bad';
+    }
+
+    renderWorkshopJob(data.job);
+    if (isWorkshopJobRunning()) startWorkshopJobPoll();
+    else stopWorkshopJobPoll();
+
+    const dlBtn = $('workshopDownloadBtn');
+    if (dlBtn) {
+      dlBtn.disabled = isWorkshopJobRunning();
+      dlBtn.title = isWorkshopJobRunning() ? '目前有下載／更新任務進行中，請稍候。' : '';
+    }
+
+    const lastCheckEl = $('workshopLastCheck');
+    if (lastCheckEl) {
+      lastCheckEl.textContent = data.lastCheck
+        ? `上次檢查：${formatTime(data.lastCheck)}`
+        : '尚未檢查更新';
+    }
+
+    const updateAllBtn = $('workshopUpdateAllBtn');
+    if (updateAllBtn) {
+      const owner = canManageWorkshop();
+      const availCount = (data.items || []).filter((it) => it.update && it.update.available).length;
+      updateAllBtn.hidden = !owner || availCount === 0;
+      updateAllBtn.textContent = availCount > 0 ? `全部更新（${availCount}）` : '全部更新';
+      const blocked = Boolean(data.serverRunning) || isWorkshopJobRunning();
+      updateAllBtn.disabled = blocked;
+      updateAllBtn.title = isWorkshopJobRunning()
+        ? '目前有下載／更新任務進行中，請稍候。'
+        : (data.serverRunning ? '伺服器執行中會鎖住載入中的 VPK，請先停止伺服器再操作。' : '');
+    }
+
+    renderWorkshopList();
+  }
+
+  async function loadWorkshop() {
+    try {
+      const data = await api('/api/workshop');
+      renderWorkshop(data);
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function checkWorkshopUpdates() {
+    const btn = $('workshopCheckBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/workshop/check', { method: 'POST', body: {} });
+      await loadWorkshop();
+      if (res.count === 0) {
+        toast('目前沒有對應工作坊 ID 的 VPK（檔名為純數字或已手動連結的才會檢查）。', 'warn');
+      } else if (res.updatesAvailable > 0) {
+        toast(`檢查完成：發現 ${res.updatesAvailable} 個可更新項目。`, 'ok');
+      } else {
+        toast(`檢查完成（共 ${res.count} 項），皆為最新版本。`, 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveWorkshopSteamcmd(event) {
+    event.preventDefault();
+    if (!canManageWorkshop()) return;
+    const btn = $('workshopSteamcmdSaveBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const steamcmdPath = $('workshopSteamcmdPath').value.trim();
+      await api('/api/workshop/settings', { method: 'POST', body: { steamcmdPath } });
+      state.workshopSteamcmdDirty = false;
+      toast('已儲存 steamcmd 路徑。', 'ok');
+      await loadWorkshop();
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      if (btn) btn.disabled = !canManageWorkshop();
+    }
+  }
+
+  async function submitWorkshopDownload(event) {
+    event.preventDefault();
+    if (!canManageWorkshop()) return;
+    const inputEl = $('workshopDownloadInput');
+    const input = (inputEl ? inputEl.value : '').trim();
+    if (!input) {
+      toast('請輸入 Steam 工作坊網址或 ID。', 'warn');
+      return;
+    }
+    const btn = $('workshopDownloadBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/workshop/download', {
+        method: 'POST',
+        body: { input, confirm: true },
+      });
+      if (inputEl) inputEl.value = '';
+      toast(res.kind === 'update' ? `已開始更新 ${res.title || res.file}。` : `已開始下載 ${res.title || res.file}。`, 'ok');
+      await loadWorkshop();
+      startWorkshopJobPoll();
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      if (btn) btn.disabled = isWorkshopJobRunning();
+    }
+  }
+
+  async function updateWorkshopItem(item) {
+    if (!canManageWorkshop()) return;
+    const ok = await confirmAction({
+      title: '更新工作坊 VPK',
+      body: `確定要更新「${item.title || item.file}」（${item.file}）？將會覆蓋現有檔案。`,
+      okLabel: '開始更新',
+    });
+    if (!ok) return;
+    try {
+      await api('/api/workshop/update', {
+        method: 'POST',
+        body: { file: item.file, confirm: true },
+      });
+      toast(`已開始更新 ${item.title || item.file}。`, 'ok');
+      await loadWorkshop();
+      startWorkshopJobPoll();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function updateAllWorkshopItems() {
+    if (!canManageWorkshop()) return;
+    const availCount = ((state.workshopData && state.workshopData.items) || [])
+      .filter((it) => it.update && it.update.available).length;
+    if (availCount === 0) return;
+    const ok = await confirmAction({
+      title: '全部更新工作坊 VPK',
+      body: `確定要依序更新所有 ${availCount} 個有更新的項目？`,
+      okLabel: '開始全部更新',
+    });
+    if (!ok) return;
+    try {
+      await api('/api/workshop/update-all', {
+        method: 'POST',
+        body: { confirm: true },
+      });
+      toast(`已開始批次更新（共 ${availCount} 項）。`, 'ok');
+      await loadWorkshop();
+      startWorkshopJobPoll();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function toggleWorkshopEnabled(item, enable) {
+    if (!canManageWorkshop()) return;
+    const ok = await confirmAction({
+      title: enable ? '啟用 VPK' : '停用 VPK',
+      body: enable
+        ? `確定要將 ${item.file} 從 addons/disabled 移回 addons？`
+        : `確定要將 ${item.file} 從 addons 移至 addons/disabled？`,
+      okLabel: enable ? '啟用' : '停用',
+    });
+    if (!ok) return;
+    try {
+      await api(enable ? '/api/workshop/enable' : '/api/workshop/disable', {
+        method: 'POST',
+        body: { file: item.file, confirm: true },
+      });
+      toast(enable ? `已啟用 ${item.file}。` : `已停用 ${item.file}。`, 'ok');
+      await loadWorkshop();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function deleteWorkshopItem(item) {
+    if (!canManageWorkshop()) return;
+    const ok = await confirmAction({
+      title: '刪除 VPK 檔案',
+      body: `確定要永久刪除「${item.file}」？此動作無法復原，並會一併移除對應的工作坊連結記錄。`,
+      danger: true,
+      okLabel: '永久刪除',
+    });
+    if (!ok) return;
+    try {
+      await api('/api/workshop/delete', {
+        method: 'POST',
+        body: { file: item.file, enabled: item.enabled, confirm: true },
+      });
+      toast(`已刪除 ${item.file}。`, 'ok');
+      await loadWorkshop();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  function openWorkshopLinkDialog(item) {
+    state.workshopLinkFile = item.file;
+    $('workshopLinkFile').textContent = item.file;
+    $('workshopLinkInput').value = item.publishedfileid || '';
+    $('workshopLinkError').hidden = true;
+    $('workshopLinkError').textContent = '';
+    $('workshopLinkDialog').showModal();
+    $('workshopLinkInput').focus();
+  }
+
+  async function submitWorkshopLink(event) {
+    event.preventDefault();
+    if (!canManageWorkshop() || !state.workshopLinkFile) return;
+    const btn = $('workshopLinkSubmit');
+    const errEl = $('workshopLinkError');
+    if (btn) btn.disabled = true;
+    errEl.hidden = true;
+    try {
+      const input = $('workshopLinkInput').value.trim();
+      const res = await api('/api/workshop/link', {
+        method: 'POST',
+        body: { file: state.workshopLinkFile, input },
+      });
+      $('workshopLinkDialog').close();
+      state.workshopLinkFile = null;
+      toast(`已連結工作坊項目：${res.title || res.publishedfileid}。`, 'ok');
+      await loadWorkshop();
+    } catch (err) {
+      errEl.hidden = false;
+      errEl.textContent = err.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function unlinkWorkshopItem(item) {
+    if (!canManageWorkshop()) return;
+    const ok = await confirmAction({
+      title: '取消連結工作坊',
+      body: `確定要取消 ${item.file} 與工作坊項目 ${item.publishedfileid} 的連結？（不會刪除本機 VPK 檔案）`,
+      okLabel: '取消連結',
+    });
+    if (!ok) return;
+    try {
+      await api('/api/workshop/unlink', {
+        method: 'POST',
+        body: { file: item.file },
+      });
+      toast(`已取消 ${item.file} 的工作坊連結。`, 'ok');
+      await loadWorkshop();
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  $('workshopRefreshBtn').addEventListener('click', loadWorkshop);
+  $('workshopCheckBtn').addEventListener('click', checkWorkshopUpdates);
+  $('workshopUpdateAllBtn').addEventListener('click', updateAllWorkshopItems);
+  $('workshopSteamcmdForm').addEventListener('submit', saveWorkshopSteamcmd);
+  $('workshopSteamcmdPath').addEventListener('input', () => {
+    state.workshopSteamcmdDirty = true;
+  });
+  $('workshopDownloadForm').addEventListener('submit', submitWorkshopDownload);
+  $('workshopFilter').addEventListener('input', renderWorkshopList);
+  $('workshopOnlyUpdates').addEventListener('change', renderWorkshopList);
+  $('workshopLinkForm').addEventListener('submit', submitWorkshopLink);
+  $('workshopLinkCancel').addEventListener('click', () => {
+    state.workshopLinkFile = null;
+    $('workshopLinkDialog').close();
+  });
+  $('workshopLinkDialog').addEventListener('close', () => {
+    state.workshopLinkFile = null;
+    $('workshopLinkError').hidden = true;
+  });
+
   $('gitStatusBtn').addEventListener('click', loadGit);
   $('gitPullBtn').addEventListener('click', gitPull);
   $('loadBackups').addEventListener('click', loadBackups);

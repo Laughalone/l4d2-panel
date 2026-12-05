@@ -10,6 +10,7 @@ const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
 const { registerPluginDetailRoutes } = require('./plugin-routes');
+const { registerWorkshopRoutes } = require('./workshop-routes');
 const {
   parseUserId,
   parseBanMinutes,
@@ -132,6 +133,7 @@ function createApp(ctx) {
   const requireTlsOwner = makeRequireOwner('tls.denied', '只有擁有者可以管理 HTTPS 憑證。');
   const requireFileOwner = makeRequireOwner('file.denied', '只有擁有者可以修改檔案。');
   const requireLaunchOwner = makeRequireOwner('launch.denied', '只有擁有者可以修改伺服器啟動參數。');
+  const requireWorkshopOwner = makeRequireOwner('workshop.denied', '只有擁有者可以管理工作坊地圖。');
 
   function editableGameRel(gameRel) {
     const parts = normalizeRelative(gameRel);
@@ -273,6 +275,7 @@ function createApp(ctx) {
       canManageAccounts: req.user.role === 'owner',
       canManageTls: req.user.role === 'owner',
       canManageLaunch: req.user.role === 'owner',
+      canManageWorkshop: req.user.role === 'owner',
       csrfToken: req.session.csrf,
       version: ctx.version,
       rcon: { host: ctx.config.server.rcon.host, port: ctx.config.server.rcon.port },
@@ -508,6 +511,9 @@ function createApp(ctx) {
     res.json({ ok: true, ...(await ctx.plugins.list()) });
   }));
   registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm, requireFileOwner });
+  if (ctx.workshop) {
+    registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requireWorkshopOwner });
+  }
   api.post('/plugins/compile', wrap(async (req, res) => {
     const names = req.body?.names;
     if (!Array.isArray(names) || names.length === 0 || names.length > 8 || names.some((name) => typeof name !== 'string')) {

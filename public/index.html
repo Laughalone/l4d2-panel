@@ -76,6 +76,7 @@
       <nav class="nav" aria-label="主要">
         <button type="button" data-nav="dashboard" class="active">總覽</button>
         <button type="button" data-nav="plugins">插件</button>
+        <button type="button" data-nav="workshop">工作坊地圖</button>
         <button type="button" data-nav="files">檔案</button>
         <button type="button" data-nav="logs">日誌</button>
         <button id="navTls" type="button" data-nav="tls" hidden>HTTPS 憑證</button>
@@ -465,6 +466,67 @@
           </div>
         </section>
 
+        <section data-view="workshop" hidden>
+          <div class="section-head">
+            <h2>工作坊地圖／VPK</h2>
+            <div class="row">
+              <button id="workshopCheckBtn" class="ghost" type="button">檢查更新</button>
+              <button id="workshopUpdateAllBtn" class="primary" type="button" hidden>全部更新</button>
+              <button id="workshopRefreshBtn" class="ghost" type="button">重新整理</button>
+            </div>
+          </div>
+          <p id="workshopServerBanner" class="banner" hidden></p>
+
+          <form id="workshopSteamcmdForm" class="card workshop-card">
+            <div class="section-head">
+              <h3>steamcmd 設定</h3>
+              <span id="workshopSteamcmdBadge" class="badge muted">讀取中</span>
+            </div>
+            <label for="workshopSteamcmdPath">steamcmd 執行檔路徑</label>
+            <div class="row workshop-input-row">
+              <input id="workshopSteamcmdPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="D:\l4d2_new_server\steamcmd.exe">
+              <button id="workshopSteamcmdSaveBtn" class="ghost" type="submit">儲存</button>
+            </div>
+            <p id="workshopSteamcmdReadOnlyNote" class="muted small" hidden>只有擁有者可以修改 steamcmd 路徑。</p>
+            <p class="muted small">下載與更新工作坊地圖時優先呼叫此 steamcmd；若失敗且項目提供 Steam 檔案網址，會自動改用備援下載。</p>
+          </form>
+
+          <form id="workshopDownloadForm" class="card workshop-card" hidden>
+            <h3>下載工作坊地圖</h3>
+            <div class="row workshop-input-row">
+              <input id="workshopDownloadInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊網址或 ID">
+              <button id="workshopDownloadBtn" class="primary" type="submit">下載</button>
+            </div>
+            <p class="muted small">新地圖可在伺服器執行中下載，但需重新啟動伺服器才會載入（換圖不會載入新的 VPK）；更新、啟用、停用、刪除需要先停止伺服器。</p>
+          </form>
+
+          <div id="workshopJobCard" class="card workshop-card" hidden>
+            <div class="section-head">
+              <div class="row wrap">
+                <h3 id="workshopJobTitle">工作坊任務</h3>
+                <span id="workshopJobState" class="badge muted">—</span>
+              </div>
+              <span id="workshopJobMeta" class="muted small"></span>
+            </div>
+            <p id="workshopJobStep" class="muted small"></p>
+            <p id="workshopJobError" class="banner" hidden></p>
+            <pre id="workshopJobLog" class="terminal"></pre>
+          </div>
+
+          <div class="card workshop-card">
+            <div class="section-head">
+              <h3>已安裝的 VPK</h3>
+              <span id="workshopLastCheck" class="muted small">尚未檢查更新</span>
+            </div>
+            <div class="row filters">
+              <input id="workshopFilter" type="search" placeholder="篩選標題、檔名或工作坊 ID…" autocomplete="off" spellcheck="false">
+              <label class="check workshop-update-filter"><input id="workshopOnlyUpdates" type="checkbox">只顯示有更新</label>
+            </div>
+            <div id="workshopList" class="stack workshop-list"></div>
+            <p id="workshopEmpty" class="muted" hidden>目前 addons 目錄中沒有 VPK 檔案。</p>
+          </div>
+        </section>
+
         <section data-view="files" hidden>
           <div class="section-head">
             <h2>檔案</h2>
@@ -800,6 +862,21 @@
       </div>
       <div class="row end">
         <button id="genPassCloseBtn" class="ghost" type="button">我已記下，關閉</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="workshopLinkDialog" class="narrow-dialog">
+    <form id="workshopLinkForm">
+      <h3>連結工作坊項目</h3>
+      <p id="workshopLinkFile" class="muted small mono-input"></p>
+      <label for="workshopLinkInput">Steam 工作坊網址或 ID</label>
+      <input id="workshopLinkInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊網址或 ID" required>
+      <p class="muted small">若本機 VPK 的修改時間早於工作坊最新更新時間，連結後會標示為「有更新」供您決定是否更新。</p>
+      <p id="workshopLinkError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="workshopLinkCancel" class="ghost" type="button">取消</button>
+        <button id="workshopLinkSubmit" class="primary" type="submit">確認連結</button>
       </div>
     </form>
   </dialog>
