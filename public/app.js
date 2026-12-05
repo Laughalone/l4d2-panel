@@ -53,6 +53,7 @@
     dir: '',
     update: null,
     updateTimer: null,
+    updateDialogMode: 'apply',
     tls: null,
     tlsAuthAction: null,
     workshopData: null,
@@ -6266,13 +6267,24 @@
       $('updateCheckBtn').disabled = false;
     }
   });
-  $('updateNowBtn').addEventListener('click', () => {
+  function openUpdateDialog(mode) {
     const data = state.update || {};
-    $('updateSummary').textContent = `將從 ${data.currentVersion} 更新到 ${data.latestVersion}。`;
+    const isRollback = mode === 'rollback';
+    state.updateDialogMode = isRollback ? 'rollback' : 'apply';
+    $('updateDialogTitle').textContent = isRollback ? '退回上一個版本' : '更新面板';
+    $('updateSummary').textContent = isRollback
+      ? `將從 ${data.currentVersion} 退回至備份版本 ${data.rollbackVersion}。`
+      : `將從 ${data.currentVersion} 更新到 ${data.latestVersion}。`;
+    $('updateHint').textContent = isRollback
+      ? '這只會重開面板本身，不會停止 srcds。系統會從本機備份還原程式碼；若退回的版本沒有正常啟動，會自動回復目前版本。請再輸入面板密碼。'
+      : '這只會重開面板本身，不會停止 srcds。下載的更新包會先核對 SHA-256。若新版本沒有正常啟動，會自動回復備份。請再輸入面板密碼。';
+    $('updateConfirm').textContent = isRollback ? '確認退回' : '立即更新';
     $('updatePassword').value = '';
     $('updateError').hidden = true;
     $('updateDialog').showModal();
-  });
+  }
+  $('updateNowBtn').addEventListener('click', () => openUpdateDialog('apply'));
+  $('updateRollbackBtn').addEventListener('click', () => openUpdateDialog('rollback'));
   $('updateCancel').addEventListener('click', () => {
     $('updatePassword').value = '';
     $('updateDialog').close();
@@ -6280,21 +6292,28 @@
   $('updateForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const password = $('updatePassword').value;
-    const target = state.update && state.update.latestVersion;
+    const isRollback = state.updateDialogMode === 'rollback';
+    const target = isRollback
+      ? (state.update && state.update.rollbackVersion)
+      : (state.update && state.update.latestVersion);
+    const endpoint = isRollback ? '/api/update/rollback' : '/api/update/apply';
     $('updateConfirm').disabled = true;
     $('updateError').hidden = true;
     try {
-      await api('/api/update/apply', { method: 'POST', body: { confirm: true, password } });
+      await api(endpoint, { method: 'POST', body: { confirm: true, password } });
       $('updatePassword').value = '';
       $('updateDialog').close();
-      toast('正在更新並重啟面板。srcds 會繼續跑。', 'ok');
+      toast(isRollback ? '正在退回上一個版本並重啟面板。srcds 會繼續跑。' : '正在更新並重啟面板。srcds 會繼續跑。', 'ok');
       const outcome = await waitForRestart(target);
       if (outcome === 'updated') {
         location.reload();
         return;
       }
-      if (outcome === 'rolledback') toast('新版本沒有啟動，已回復原本的面板。', 'bad');
-      else toast('面板尚未恢復連線。請稍後重新整理。', 'bad');
+      if (outcome === 'rolledback') {
+        toast(isRollback ? '退回的版本沒有啟動，已回復原本的面板。' : '新版本沒有啟動，已回復原本的面板。', 'bad');
+      } else {
+        toast('面板尚未恢復連線。請稍後重新整理。', 'bad');
+      }
       refreshUpdate().catch(() => {});
     } catch (err) {
       $('updateError').hidden = false;
@@ -6330,6 +6349,16 @@
   function renderUpdate(data) {
     state.update = data;
     if (data && data.currentVersion) $('versionPill').textContent = `版本 ${data.currentVersion}`;
+    const rollbackBtn = $('updateRollbackBtn');
+    if (rollbackBtn) {
+      const canRollback = Boolean(data && data.rollbackAvailable && data.rollbackVersion);
+      rollbackBtn.hidden = !canRollback;
+      rollbackBtn.disabled = Boolean(data && data.inProgress);
+      rollbackBtn.textContent = canRollback ? `退回 v${data.rollbackVersion}` : '退回上一版';
+      rollbackBtn.title = canRollback && data.rollbackBackupAt
+        ? `退回至備份版本 ${data.rollbackVersion}（備份於 ${formatTime(data.rollbackBackupAt)}）`
+        : '';
+    }
     const banner = $('updateBanner');
     const notes = (data.notes || '').trim();
     const ghLink = $('updateGithubLink');
@@ -6355,7 +6384,10 @@
     } else if (data.lastResult && data.lastResult.rolledBack) {
       banner.hidden = false;
       banner.className = 'banner warn update-banner';
-      $('updateText').textContent = `上次更新沒有成功，已回復到 ${data.currentVersion}。${data.lastResult.error || ''}`;
+      const prefix = data.lastResult.mode === 'rollback'
+        ? `退回上一個版本沒有成功，仍維持在 ${data.currentVersion}。`
+        : `上次更新沒有成功，已回復到 ${data.currentVersion}。`;
+      $('updateText').textContent = `${prefix}${data.lastResult.error || ''}`;
       $('updateNowBtn').hidden = true;
       $('updateDetails').hidden = true;
       renderUpdateNotes($('updateNotes'), '', '');

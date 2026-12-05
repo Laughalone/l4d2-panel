@@ -218,6 +218,48 @@ async function pruneBackups(parent, keep) {
   return stale;
 }
 
+function parseBackupAt(name) {
+  const m = /^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z-/.exec(String(name || ''));
+  if (!m) return null;
+  return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`;
+}
+
+async function findLatestBackup(parent, currentVersion = '') {
+  let names;
+  try {
+    names = await fs.readdir(parent);
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  const dirs = [];
+  for (const name of names) {
+    if (!/^[0-9]{8}T[0-9]{6}Z-/.test(name)) continue;
+    const abs = path.join(parent, name);
+    const st = await fs.lstat(abs).catch(() => null);
+    if (st && st.isDirectory() && !st.isSymbolicLink()) {
+      dirs.push({ name, abs, st });
+    }
+  }
+  dirs.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+  for (const item of dirs) {
+    let ver;
+    try {
+      ver = await readStagedVersion(item.abs);
+    } catch {
+      continue;
+    }
+    if (currentVersion && ver === currentVersion) continue;
+    return {
+      name: item.name,
+      dir: item.abs,
+      version: ver,
+      at: parseBackupAt(item.name) || item.st.mtime.toISOString(),
+    };
+  }
+  return null;
+}
+
 module.exports = {
   shouldSkipRel,
   isManagedRel,
@@ -228,4 +270,5 @@ module.exports = {
   backupStamp,
   pruneBackups,
   readStagedVersion,
+  findLatestBackup,
 };

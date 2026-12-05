@@ -19,7 +19,7 @@ const {
   formatRateLimitMessage,
 } = require('./probe');
 const { extractZipSafe } = require('./zip-safe');
-const { lockfileChanged, readStagedVersion, backupStamp } = require('./tree');
+const { lockfileChanged, readStagedVersion, backupStamp, syncTree, findLatestBackup } = require('./tree');
 const { detectWindowMode, pidAlive, buildUpdaterSpawn } = require('./restart');
 
 function createUpdateService({
@@ -48,6 +48,7 @@ function createUpdateService({
     error: null,
     release: null,
     lastResult: null,
+    rollback: null,
     notice: null,
     apiLimitedUntil: 0,
     pageLimitedUntil: 0,
@@ -87,6 +88,11 @@ function createUpdateService({
       if (!state.updateAvailable) state.release = null;
     }
     refreshResult();
+    await refreshRollback();
+  }
+
+  async function refreshRollback() {
+    state.rollback = await findLatestBackup(path.join(updateDir, 'backups'), version).catch(() => null);
   }
 
   function refreshResult() {
@@ -103,6 +109,7 @@ function createUpdateService({
       error: typeof result.error === 'string' ? result.error : '',
       from: result.from || null,
       to: result.to || null,
+      mode: result.mode === 'rollback' ? 'rollback' : 'apply',
     };
   }
 
@@ -143,6 +150,9 @@ function createUpdateService({
       repo: config.update.repo,
       intervalHours: config.update.intervalHours,
       lastResult: state.lastResult,
+      rollbackAvailable: Boolean(state.rollback),
+      rollbackVersion: state.rollback ? state.rollback.version : null,
+      rollbackBackupAt: state.rollback ? state.rollback.at : null,
     };
   }
 
@@ -420,6 +430,7 @@ function createUpdateService({
         state.error = err.message || String(err);
       }
       await fsp.mkdir(updateDir, { recursive: true });
+      await refreshRollback();
       await persist();
       if (manual) {
         await audit.write({
@@ -587,6 +598,76 @@ function createUpdateService({
     }
   }
 
+  async function beginRollback({ user, ip }) {
+    const actor = typeof user === 'string' && user.trim() ? user.trim() : 'system';
+    await load();
+    if (applying || updaterRunning()) throw updateError('更新已在進行。', 'UPDATE_BUSY', 409);
+    await refreshRollback();
+    const backup = state.rollback;
+    if (!backup) throw updateError('目前沒有可退回的備份版本。', 'UPDATE_NO_BACKUP', 409);
+    const port = listenPort || config.port;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw updateError('面板連接埠未知，無法退回版本。', 'UPDATE_PORT', 500);
+    }
+    applying = true;
+    const stagingDir = path.join(updateDir, 'staging');
+    try {
+      await fsp.mkdir(updateDir, { recursive: true });
+      await fsp.rm(stagingDir, { recursive: true, force: true });
+      await fsp.mkdir(stagingDir, { recursive: true });
+      await syncTree(backup.dir, stagingDir);
+      const staged = await readStagedVersion(stagingDir);
+      if (staged !== backup.version) {
+        throw updateError(`備份版本是 ${staged}，與預期 ${backup.version} 不一致。`, 'UPDATE_PACKAGE', 400);
+      }
+      const npmCi = await lockfileChanged(paths.panelRoot, stagingDir);
+      const backupDir = path.join(updateDir, 'backups', `${backupStamp()}-${version}`);
+      const manifest = {
+        panelRoot: paths.panelRoot,
+        stagingDir,
+        backupDir,
+        runtimeFile,
+        logFile: path.join(paths.dataDir, 'panel-stdout.log'),
+        resultFile,
+        auditFile: paths.auditFile,
+        nodePath: process.execPath,
+        port,
+        previousPid: process.pid,
+        currentVersion: version,
+        targetVersion: backup.version,
+        windowMode: detectWindowMode(),
+        npmCi,
+        keepBackups: config.update.keepBackups,
+        healthTimeoutSec: config.update.healthTimeoutSec,
+        user: actor,
+        mode: 'rollback',
+      };
+      await atomicWrite(pendingFile, `${JSON.stringify(manifest)}
+`);
+      const updaterPid = await spawnUpdater(pendingFile);
+      await audit.write({
+        user: actor,
+        ip,
+        action: 'update.rollback',
+        ok: true,
+        detail: { phase: 'accepted', from: version, to: backup.version, npmCi, updaterPid, manual: true },
+      });
+      return { targetVersion: backup.version, npmCi };
+    } catch (err) {
+      applying = false;
+      await fsp.rm(pendingFile, { force: true }).catch(() => {});
+      await audit.write({
+        user: actor,
+        ip,
+        action: 'update.rollback',
+        ok: false,
+        detail: { phase: 'prepare', manual: true, error: (err.message || String(err)).slice(0, 500) },
+      }).catch(() => {});
+      if (err.code && err.status) throw err;
+      throw updateError(err.message || '無法準備退回版本。', 'UPDATE', 500);
+    }
+  }
+
   function setListenPort(port) {
     if (Number.isInteger(port) && port > 0 && port <= 65535) listenPort = port;
   }
@@ -616,9 +697,11 @@ function createUpdateService({
     check,
     status: async () => {
       await load();
+      await refreshRollback();
       return publicStatus();
     },
     beginApply,
+    beginRollback,
     setListenPort,
     start,
     stop,

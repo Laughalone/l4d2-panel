@@ -971,3 +971,214 @@ test('logon task update does not recreate a running task with Register -Force', 
   assert.match(helper, /Win32_Process/);
   assert.equal(helper.includes('Invoke-Expression'), false);
 });
+
+test('findLatestBackup selects the newest valid previous-version backup and skips current or invalid ones', async () => {
+  const { findLatestBackup } = require('../src/update/tree');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-up-bak-'));
+  const backupsDir = path.join(root, 'backups');
+  await fs.mkdir(backupsDir, { recursive: true });
+
+  // Older valid backup 1.0.13
+  const b1 = path.join(backupsDir, '20261201T010000Z-1.0.13');
+  await fs.mkdir(path.join(b1, 'src'), { recursive: true });
+  await fs.writeFile(path.join(b1, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.13' }));
+  await fs.writeFile(path.join(b1, 'src', 'index.js'), 'v13\n');
+
+  // Newer valid backup 1.0.14
+  const b2 = path.join(backupsDir, '20261205T020000Z-1.0.14');
+  await fs.mkdir(path.join(b2, 'src'), { recursive: true });
+  await fs.writeFile(path.join(b2, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.14' }));
+  await fs.writeFile(path.join(b2, 'src', 'index.js'), 'v14\n');
+
+  // Newest directory matching current version 1.0.15 should be skipped
+  const b3 = path.join(backupsDir, '20261206T030000Z-1.0.15');
+  await fs.mkdir(path.join(b3, 'src'), { recursive: true });
+  await fs.writeFile(path.join(b3, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.15' }));
+  await fs.writeFile(path.join(b3, 'src', 'index.js'), 'v15\n');
+
+  // Corrupt newest directory without src/index.js should be skipped
+  const b4 = path.join(backupsDir, '20261206T040000Z-1.0.12');
+  await fs.mkdir(b4, { recursive: true });
+  await fs.writeFile(path.join(b4, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.12' }));
+
+  const found = await findLatestBackup(backupsDir, '1.0.15');
+  assert.ok(found);
+  assert.equal(found.version, '1.0.14');
+  assert.equal(found.name, '20261205T020000Z-1.0.14');
+  assert.equal(found.at, '2026-12-05T02:00:00Z');
+});
+
+test('runPreparedUpdate in rollback mode restores target version and audits update.rollback', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-up-rb-eng-'));
+  const panel = path.join(root, 'panel');
+  const staging = path.join(panel, 'data', 'update', 'staging');
+  const backup = path.join(panel, 'data', 'update', 'backups', '20261206T000000Z-1.0.15');
+  await fs.mkdir(path.join(panel, 'src'), { recursive: true });
+  await fs.mkdir(path.join(staging, 'src'), { recursive: true });
+  await fs.writeFile(path.join(panel, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.15' }));
+  await fs.writeFile(path.join(panel, 'src', 'index.js'), 'v15\n');
+  await fs.writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.14' }));
+  await fs.writeFile(path.join(staging, 'src', 'index.js'), 'v14\n');
+
+  let running = 1;
+  const audits = [];
+  const res = await runPreparedUpdate({
+    panelRoot: panel,
+    stagingDir: staging,
+    backupDir: backup,
+    runtimeFile: path.join(panel, 'data', 'panel-runtime.json'),
+    logFile: path.join(panel, 'data', 'panel-stdout.log'),
+    nodePath: process.execPath,
+    port: 8443,
+    previousPid: 999999,
+    currentVersion: '1.0.15',
+    targetVersion: '1.0.14',
+    windowMode: 'hidden',
+    mode: 'rollback',
+    npmCi: false,
+    keepBackups: 3,
+    healthTimeoutMs: 2000,
+    stabilityMs: 0,
+    pollMs: 5,
+    sleep: async () => {},
+    pidAlive: (pid) => (pid === 999999 ? false : pid === running),
+    killPid: () => {},
+    readStamp: async () => ({ pid: running, version: '1.0.14' }),
+    startPanel: async () => { running = 8888; },
+    healthCheck: async (ver) => ver === '1.0.14',
+    auditWrite: async (entry) => audits.push(entry),
+    logger: () => {},
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.rolledBack, false);
+  assert.equal(res.version, '1.0.14');
+  assert.equal(await fs.readFile(path.join(panel, 'src', 'index.js'), 'utf8'), 'v14\n');
+  const rbAudit = audits.find((a) => a.action === 'update.rollback');
+  assert.ok(rbAudit);
+  assert.equal(rbAudit.ok, true);
+  assert.equal(rbAudit.detail.from, '1.0.15');
+  assert.equal(rbAudit.detail.to, '1.0.14');
+  assert.equal(rbAudit.detail.manual, true);
+});
+
+test('HTTP POST /api/update/rollback checks backup availability, password, CSRF, and spawns updater', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-up-rb-http-'));
+  const game = path.join(root, 'game');
+  const panel = path.join(root, 'panel');
+  await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+  await fs.mkdir(path.join(panel, 'scripts'), { recursive: true });
+  await fs.copyFile(path.join(__dirname, '..', 'scripts', 'apply-update.js'), path.join(panel, 'scripts', 'apply-update.js'));
+
+  const calls = [];
+  const spawnImpl = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    assert.equal(opts.shell, false);
+    const child = new EventEmitter();
+    child.pid = 5353;
+    child.unref = () => {};
+    process.nextTick(() => child.emit('spawn'));
+    return child;
+  };
+  const config = loadConfig({
+    panelRoot: panel,
+    skipEnv: true,
+    quiet: true,
+    overrides: {
+      host: '127.0.0.1',
+      port: 0,
+      server: {
+        root: game,
+        gameDir: game,
+        rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+      },
+      dataDir: path.join(panel, 'data'),
+      stagingDir: path.join(panel, 'staging'),
+    },
+  });
+  const ctx = await buildContext(config, { spawnImpl });
+  await ctx.users.setPassword('admin', 'correcthorsebattery');
+  const { server } = await listen(ctx);
+  const port = server.address().port;
+  ctx.updates.setListenPort(port);
+  const jar = {};
+  try {
+    const setup = await request(port, { path: '/api/setup-status' });
+    cookieJar(setup, jar);
+    const login = await request(port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const authHeaders = {
+      'content-type': 'application/json',
+      cookie: cookieHeader(jar),
+      'x-csrf-token': login.json.csrfToken,
+    };
+
+    // No backup yet
+    const statusBefore = await request(port, { path: '/api/update', headers: authHeaders });
+    assert.equal(statusBefore.status, 200);
+    assert.equal(statusBefore.json.rollbackAvailable, false);
+    assert.equal(statusBefore.json.rollbackVersion, null);
+
+    const noBak = await request(port, {
+      method: 'POST',
+      path: '/api/update/rollback',
+      headers: authHeaders,
+      body: JSON.stringify({ confirm: true, password: 'correcthorsebattery' }),
+    });
+    assert.equal(noBak.status, 409);
+    assert.equal(noBak.json.code, 'UPDATE_NO_BACKUP');
+
+    // Create a valid previous backup (1.0.14)
+    const bakDir = path.join(panel, 'data', 'update', 'backups', '20261205T010000Z-1.0.14');
+    await fs.mkdir(path.join(bakDir, 'src'), { recursive: true });
+    await fs.writeFile(path.join(bakDir, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.14' }));
+    await fs.writeFile(path.join(bakDir, 'src', 'index.js'), 'previous\n');
+
+    const statusAfter = await request(port, { path: '/api/update', headers: authHeaders });
+    assert.equal(statusAfter.status, 200);
+    assert.equal(statusAfter.json.rollbackAvailable, true);
+    assert.equal(statusAfter.json.rollbackVersion, '1.0.14');
+
+    // Wrong password rejected
+    const badPw = await request(port, {
+      method: 'POST',
+      path: '/api/update/rollback',
+      headers: authHeaders,
+      body: JSON.stringify({ confirm: true, password: 'wrongpassword' }),
+    });
+    assert.equal(badPw.status, 401);
+
+    // Valid rollback request
+    const okRes = await request(port, {
+      method: 'POST',
+      path: '/api/update/rollback',
+      headers: authHeaders,
+      body: JSON.stringify({ confirm: true, password: 'correcthorsebattery' }),
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.json.ok, true);
+    assert.equal(okRes.json.restarting, true);
+    assert.equal(okRes.json.targetVersion, '1.0.14');
+    assert.equal(calls.length, 1);
+
+    const manifest = JSON.parse(await fs.readFile(path.join(panel, 'data', 'update', 'pending.json'), 'utf8'));
+    assert.equal(manifest.mode, 'rollback');
+    assert.equal(manifest.targetVersion, '1.0.14');
+    assert.equal(manifest.currentVersion, require('../package.json').version);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

@@ -65,6 +65,7 @@
       <div class="top-meta">
         <span id="versionPill" class="pill">版本 —</span>
         <button id="updateCheckBtn" class="ghost" type="button">檢查更新</button>
+        <button id="updateRollbackBtn" class="ghost" type="button" hidden>退回上一版</button>
         <span id="connPill" class="pill">連線中</span>
         <span id="who" class="muted"></span>
         <button id="changePasswordBtn" class="ghost" type="button">變更密碼</button>
@@ -814,9 +815,9 @@
 
   <dialog id="updateDialog">
     <form id="updateForm">
-      <h3>更新面板</h3>
+      <h3 id="updateDialogTitle">更新面板</h3>
       <p id="updateSummary"></p>
-      <p>這只會重開面板本身，不會停止 srcds。下載的更新包會先核對 SHA-256。若新版本沒有正常啟動，會自動回復備份。請再輸入面板密碼。</p>
+      <p id="updateHint">這只會重開面板本身，不會停止 srcds。下載的更新包會先核對 SHA-256。若新版本沒有正常啟動，會自動回復備份。請再輸入面板密碼。</p>
       <label for="updatePassword">面板密碼</label>
       <input id="updatePassword" type="password" autocomplete="current-password">
       <p id="updateError" class="form-error" hidden></p>

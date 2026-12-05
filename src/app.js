@@ -940,6 +940,38 @@ function createApp(ctx) {
     });
     kickExit();
   }));
+  api.post('/update/rollback', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const ip = clientIp(req);
+    const check = await verifyReauth({
+      users: ctx.users,
+      lockout: ctx.lockout,
+      username: req.user.username,
+      ip,
+      password: req.body?.password,
+    });
+    if (!check.ok) {
+      await record(req, 'update.rollback', false, { code: check.code });
+      res.status(check.status).json({
+        ok: false,
+        error: check.status === 429 ? lockMessage(check.retryAfterMs) : '面板密碼錯誤。',
+        code: check.code,
+      });
+      return;
+    }
+    if (!['owner', 'operator'].includes(check.user.role)) {
+      await record(req, 'update.rollback', false, { code: 'FORBIDDEN' });
+      throw new PanelError('只有管理員可以退回面板版本。', 'FORBIDDEN', 403);
+    }
+    const result = await ctx.updates.beginRollback({ user: req.user.username, ip });
+    const kickExit = armPanelExit(res, ctx.requestPanelRestart);
+    res.json({
+      ok: true,
+      restarting: true,
+      targetVersion: result.targetVersion,
+    });
+    kickExit();
+  }));
 
   app.use('/api', publicApi);
   app.use('/api', api);

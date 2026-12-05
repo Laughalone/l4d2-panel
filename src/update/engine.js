@@ -126,6 +126,7 @@ async function runPreparedUpdate(options) {
   const pollMs = options.pollMs || 200;
   const prevModules = path.join(panelRoot, 'data', 'update', 'node_modules-prev');
   const user = typeof options.user === 'string' && options.user.trim() ? options.user.trim() : 'system';
+  const isRollback = options.mode === 'rollback';
 
   let applied = false;
   let renamed = false;
@@ -243,22 +244,24 @@ async function runPreparedUpdate(options) {
       renamed = false;
     }
     await pruneBackups(path.dirname(options.backupDir), keepBackups);
-    await writeAudit('update.apply', true, {
+    await writeAudit(isRollback ? 'update.rollback' : 'update.apply', true, {
       from: currentVersion,
       to: targetVersion,
       npmCi: Boolean(options.npmCi),
+      ...(isRollback ? { manual: true } : {}),
     });
-    logger(`已更新到 ${targetVersion}。`);
+    logger(isRollback ? `已退回至 ${targetVersion}。` : `已更新到 ${targetVersion}。`);
     return { ok: true, rolledBack: false, version: targetVersion, phase };
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
     logger(`更新失敗（${phase}）：${message}`);
     if (phase === 'wait') {
-      await writeAudit('update.apply', false, {
+      await writeAudit(isRollback ? 'update.rollback' : 'update.apply', false, {
         from: currentVersion,
         to: targetVersion,
         phase,
         reason: message.slice(0, 500),
+        ...(isRollback ? { manual: true } : {}),
       });
       return { ok: false, rolledBack: false, version: currentVersion, error: message, phase };
     }
@@ -352,6 +355,7 @@ function readManifest(file) {
     keepBackups: Number.isInteger(raw.keepBackups) ? raw.keepBackups : 3,
     healthTimeoutMs: Math.min(Math.max(Number(raw.healthTimeoutSec) || 60, 15), 300) * 1000,
     user,
+    mode: raw.mode === 'rollback' ? 'rollback' : 'apply',
   };
 }
 
@@ -401,6 +405,7 @@ async function runFromManifest(file, hooks = {}) {
       error: result && result.error ? String(result.error).slice(0, 500) : '',
       from: manifest.currentVersion,
       to: manifest.targetVersion,
+      mode: manifest.mode,
       phase: result && result.phase,
     })}\n`).catch(() => {});
     await fs.rm(runningFile, { force: true }).catch(() => {});
