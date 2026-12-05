@@ -175,6 +175,7 @@ function finalize(config, panelRoot, meta) {
     stagingDir,
     backupDir: path.join(dataDir, 'backups'),
     usersFile: path.join(dataDir, 'users.json'),
+    pluginFilesFile: path.join(dataDir, 'plugin-files.json'),
     sessionsFile: path.join(dataDir, 'sessions.json'),
     lockoutFile: path.join(dataDir, 'lockout.json'),
     auditFile: path.join(dataDir, 'audit.jsonl'),

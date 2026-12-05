@@ -97,7 +97,7 @@ async function createPanel(extras = {}) {
   const { server } = await listen(ctx);
   const port = server.address().port;
 
-  async function loginAdmin() {
+  async function loginAs(username, password) {
     const jar = {};
     const setup = await request(port, { path: '/api/setup-status' });
     cookieJar(setup, jar);
@@ -109,7 +109,7 @@ async function createPanel(extras = {}) {
         cookie: cookieHeader(jar),
         'x-csrf-token': jar.l4d2_csrf,
       },
-      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+      body: JSON.stringify({ username, password }),
     });
     assert.equal(login.status, 200);
     cookieJar(login, jar);
@@ -123,6 +123,10 @@ async function createPanel(extras = {}) {
     };
   }
 
+  function loginAdmin() {
+    return loginAs('admin', 'correcthorsebattery');
+  }
+
   return {
     root,
     game,
@@ -134,6 +138,7 @@ async function createPanel(extras = {}) {
     ctx,
     port,
     loginAdmin,
+    loginAs,
     async close() {
       ctx.publicStatus.stop();
       ctx.tls.stop();
@@ -563,6 +568,348 @@ test('HTTP plugin info, metaCache reuse, cfg sync (add/remove/create/409/400), a
     assert.equal(syncAudits.length, 2);
     assert.ok(syncAudits.some((e) => e.detail.created === false && e.detail.backup));
     assert.ok(syncAudits.some((e) => e.detail.created === true && e.detail.backup === null));
+  } finally {
+    await env.close();
+  }
+});
+
+test('HTTP GET /api/plugins returns compact cfgSync statuses and refreshes after POST /api/plugins/cfg/sync', async () => {
+  const env = await createPanel();
+  try {
+    // 1. Out of sync (missing 1, obsolete 1)
+    await fs.writeFile(path.join(env.plugins, 'alpha.smx'), 'SMX');
+    await fs.writeFile(
+      path.join(env.scripting, 'alpha.sp'),
+      [
+        'public void OnPluginStart() {',
+        '  CreateConVar("alpha_keep", "1", "Keep");',
+        '  CreateConVar("alpha_new", "2", "New");',
+        '  CreateConVar("alpha_ver", "1.0", "Ver", FCVAR_DONTRECORD);',
+        '  AutoExecConfig(true, "alpha");',
+        '}',
+      ].join('\n'),
+    );
+    await fs.writeFile(path.join(env.cfgSm, 'alpha.cfg'), 'alpha_keep "1"\nalpha_old "0"\n');
+
+    // 2. Missing cfg with createable cvar -> out_of_sync
+    await fs.writeFile(path.join(env.plugins, 'beta.smx'), 'SMX');
+    await fs.writeFile(
+      path.join(env.scripting, 'beta.sp'),
+      'public void OnPluginStart() { CreateConVar("beta_on", "1", "On"); AutoExecConfig(true, "beta"); }\n',
+    );
+
+    // 3. Uncertain (unresolved name, no missing)
+    await fs.writeFile(path.join(env.plugins, 'gamma.smx'), 'SMX');
+    await fs.writeFile(
+      path.join(env.scripting, 'gamma.sp'),
+      'public void OnPluginStart() { CreateConVar(dynName, "1", "Dyn"); AutoExecConfig(true, "gamma"); }\n',
+    );
+    await fs.writeFile(path.join(env.cfgSm, 'gamma.cfg'), 'gamma_dyn_1 "1"\n');
+
+    // 4. Synced ok
+    await fs.writeFile(path.join(env.plugins, 'delta.smx'), 'SMX');
+    await fs.writeFile(
+      path.join(env.scripting, 'delta.sp'),
+      'public void OnPluginStart() { CreateConVar("delta_on", "1", "On"); AutoExecConfig(true, "delta"); }\n',
+    );
+    await fs.writeFile(path.join(env.cfgSm, 'delta.cfg'), 'delta_on "1"\n');
+
+    // 5. No source -> null
+    await fs.writeFile(path.join(env.plugins, 'nosrc.smx'), 'SMX');
+
+    const auth = await env.loginAdmin();
+    const list1 = await request(env.port, { path: '/api/plugins', headers: auth.getHeaders() });
+    assert.equal(list1.status, 200);
+
+    const byName = (n) => list1.json.items.find((i) => i.binaryName === n);
+    assert.deepEqual(byName('alpha.smx').cfgSync, {
+      status: 'out_of_sync',
+      missing: 1,
+      obsolete: 1,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/alpha.cfg',
+    });
+    assert.equal(Array.isArray(byName('alpha.smx').cfgSync.missing), false);
+    assert.deepEqual(byName('beta.smx').cfgSync, {
+      status: 'out_of_sync',
+      missing: 1,
+      obsolete: 0,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/beta.cfg',
+    });
+    assert.deepEqual(byName('gamma.smx').cfgSync, {
+      status: 'uncertain',
+      missing: 0,
+      obsolete: 1,
+      unresolvedCount: 1,
+      cfgRel: 'sourcemod/gamma.cfg',
+    });
+    assert.deepEqual(byName('delta.smx').cfgSync, {
+      status: 'ok',
+      missing: 0,
+      obsolete: 0,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/delta.cfg',
+    });
+    assert.equal(byName('nosrc.smx').cfgSync, null);
+
+    // Sync alpha.smx (add alpha_new, remove alpha_old) and create beta.smx cfg
+    const alphaCfg = await request(env.port, { path: '/api/plugins/cfg?plugin=alpha.smx', headers: auth.getHeaders() });
+    const syncAlpha = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/cfg/sync',
+      headers: auth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'alpha.smx',
+        hash: alphaCfg.json.hash,
+        add: ['alpha_new'],
+        remove: ['alpha_old'],
+        confirm: true,
+      }),
+    });
+    assert.equal(syncAlpha.status, 200);
+
+    const createBeta = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/cfg/sync',
+      headers: auth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'beta.smx',
+        add: ['beta_on'],
+        remove: [],
+        create: true,
+        confirm: true,
+      }),
+    });
+    assert.equal(createBeta.status, 200);
+
+    // Next GET /api/plugins reflects updated ok statuses immediately
+    const list2 = await request(env.port, { path: '/api/plugins', headers: auth.getHeaders() });
+    assert.equal(list2.status, 200);
+    const byName2 = (n) => list2.json.items.find((i) => i.binaryName === n);
+    assert.deepEqual(byName2('alpha.smx').cfgSync, {
+      status: 'ok',
+      missing: 0,
+      obsolete: 0,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/alpha.cfg',
+    });
+    assert.deepEqual(byName2('beta.smx').cfgSync, {
+      status: 'ok',
+      missing: 0,
+      obsolete: 0,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/beta.cfg',
+    });
+  } finally {
+    await env.close();
+  }
+});
+
+test('HTTP plugin extra files: suggestions, link/unlink, role permissions (operator 403 save, owner backup+audit), path escapes, and content gate', async () => {
+  const env = await createPanel();
+  try {
+    // Prepare plugin, source, primary cfg, extra data/config/cvar/binary files, outside file, and .git/config
+    const smData = path.join(env.game, 'addons', 'sourcemod', 'data');
+    const smConfigs = path.join(env.game, 'addons', 'sourcemod', 'configs');
+    const gitDir = path.join(env.game, '.git');
+    await fs.mkdir(smData, { recursive: true });
+    await fs.mkdir(smConfigs, { recursive: true });
+    await fs.mkdir(gitDir, { recursive: true });
+
+    await fs.writeFile(path.join(env.plugins, 'shop.smx'), 'SMX');
+    await fs.writeFile(
+      path.join(env.scripting, 'shop.sp'),
+      [
+        'public void OnPluginStart() {',
+        '  char p[256];',
+        '  BuildPath(Path_SM, p, sizeof(p), "configs/shop_items.txt");',
+        '  AutoExecConfig(true, "shop");',
+        '}',
+      ].join('\n'),
+    );
+    await fs.writeFile(path.join(env.cfgSm, 'shop.cfg'), 'shop_enable "1"\n');
+    const dataFile = path.join(smData, 'shop_rewards.ini');
+    const itemsFile = path.join(smConfigs, 'shop_items.txt');
+    const extraCfgFile = path.join(env.cfgSm, 'shop_extra.cfg');
+    const binFile = path.join(smData, 'shop_cache.bin');
+    await fs.writeFile(dataFile, '\uFEFF[Rewards]\r\npoints=10\r\n');
+    await fs.writeFile(itemsFile, '"Items"\n{\n\t"medkit"\t"50"\n}\n');
+    await fs.writeFile(extraCfgFile, '// Extra cvar\nshop_bonus "5"\n');
+    await fs.writeFile(binFile, Buffer.from([0x00, 0x01, 0x02, 0x03]));
+    await fs.writeFile(path.join(env.root, 'outside.txt'), 'OUTSIDE');
+    await fs.writeFile(path.join(gitDir, 'config'), '[core]\n');
+
+    // Create operator account and clear forced password change
+    const createdOp = await env.ctx.users.createOperator({ username: 'op1', createdBy: 'admin' });
+    await env.ctx.users.changeOwnPassword('op1', createdOp.password, 'operatorpass1234');
+
+    const ownerAuth = await env.loginAdmin();
+    const opAuth = await env.loginAs('op1', 'operatorpass1234');
+
+    // 1. Suggestions include data file by name AND configs file from .sp, and EXCLUDE primary AutoExec cfg
+    const initial = await request(env.port, {
+      path: '/api/plugins/files?plugin=shop.smx',
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(initial.status, 200);
+    assert.deepEqual(initial.json.files, []);
+    const sugRels = initial.json.suggestions.map((s) => s.gameRel);
+    assert.ok(sugRels.includes('addons/sourcemod/configs/shop_items.txt'));
+    assert.ok(sugRels.includes('addons/sourcemod/data/shop_rewards.ini'));
+    assert.equal(sugRels.includes('cfg/sourcemod/shop.cfg'), false);
+    assert.equal(
+      initial.json.suggestions.find((s) => s.gameRel === 'addons/sourcemod/configs/shop_items.txt').reason,
+      'source',
+    );
+    assert.equal(
+      initial.json.suggestions.find((s) => s.gameRel === 'addons/sourcemod/data/shop_rewards.ini').reason,
+      'name',
+    );
+
+    // 2. Content endpoint rejects a path NOT linked to this plugin
+    const unlinkedContent = await request(env.port, {
+      path: `/api/plugins/files/content?plugin=shop.smx&path=${encodeURIComponent('addons/sourcemod/data/shop_rewards.ini')}`,
+      headers: ownerAuth.getHeaders(),
+    });
+    assert.equal(unlinkedContent.status, 404);
+    assert.equal(unlinkedContent.json.code, 'NOT_LINKED');
+
+    // 3. Linking escapes / outside / .git returns 400 PATH_ESCAPE
+    for (const badPath of ['../outside.txt', '/etc/passwd', '.git/config']) {
+      const badRes = await request(env.port, {
+        method: 'POST',
+        path: '/api/plugins/files/link',
+        headers: ownerAuth.postHeaders(),
+        body: JSON.stringify({ plugin: 'shop.smx', path: badPath, confirm: true }),
+      });
+      assert.equal(badRes.status, 400, `expected 400 for ${badPath}`);
+      assert.equal(badRes.json.code, 'PATH_ESCAPE', `expected PATH_ESCAPE for ${badPath}`);
+    }
+
+    // 4. Operator can link, list, and read content
+    const opLink = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', path: 'addons/sourcemod/data/shop_rewards.ini', confirm: true }),
+    });
+    assert.equal(opLink.status, 200);
+    assert.equal(opLink.json.added, true);
+
+    const opContent = await request(env.port, {
+      path: `/api/plugins/files/content?plugin=shop.smx&path=${encodeURIComponent('addons/sourcemod/data/shop_rewards.ini')}`,
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(opContent.status, 200);
+    assert.equal(opContent.json.readable, true);
+    assert.equal(opContent.json.editor, 'text');
+    assert.equal(opContent.json.bom, true);
+    assert.equal(opContent.json.newline, 'crlf');
+    assert.ok(opContent.json.hash);
+
+    // 5. Operator POST /api/plugins/files/save -> 403 FORBIDDEN, does NOT modify file, audits file.denied
+    const opSave = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/save',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'shop.smx',
+        path: 'addons/sourcemod/data/shop_rewards.ini',
+        text: '[Rewards]\npoints=999\n',
+        newline: 'crlf',
+        bom: true,
+        hash: opContent.json.hash,
+      }),
+    });
+    assert.equal(opSave.status, 403);
+    assert.equal(opSave.json.code, 'FORBIDDEN');
+    assert.equal(opSave.json.error, '只有擁有者可以修改檔案。');
+    assert.equal(await fs.readFile(dataFile, 'utf8'), '\uFEFF[Rewards]\r\npoints=10\r\n');
+
+    // 6. Owner saves raw text file -> backup (plugin-file-save) + preserves BOM/CRLF + audit
+    const ownerSave = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/save',
+      headers: ownerAuth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'shop.smx',
+        path: 'addons/sourcemod/data/shop_rewards.ini',
+        text: '[Rewards]\npoints=25\n',
+        newline: 'crlf',
+        bom: true,
+        hash: opContent.json.hash,
+      }),
+    });
+    assert.equal(ownerSave.status, 200);
+    assert.equal(ownerSave.json.unchanged, false);
+    assert.ok(ownerSave.json.backup && ownerSave.json.backup.id);
+    assert.equal(ownerSave.json.backup.kind, 'plugin-file-save');
+    assert.equal(await fs.readFile(dataFile, 'utf8'), '\uFEFF[Rewards]\r\npoints=25\r\n');
+
+    // 7. Owner links cvar extra cfg -> detected as editor:'cvar' and saves via changes[]
+    await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link',
+      headers: ownerAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', path: 'cfg/sourcemod/shop_extra.cfg', confirm: true }),
+    });
+    const extraCfgGet = await request(env.port, {
+      path: `/api/plugins/files/content?plugin=shop.smx&path=${encodeURIComponent('cfg/sourcemod/shop_extra.cfg')}`,
+      headers: ownerAuth.getHeaders(),
+    });
+    assert.equal(extraCfgGet.status, 200);
+    assert.equal(extraCfgGet.json.editor, 'cvar');
+    assert.equal(extraCfgGet.json.entries.length, 1);
+
+    const extraCfgSave = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/save',
+      headers: ownerAuth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'shop.smx',
+        path: 'cfg/sourcemod/shop_extra.cfg',
+        changes: [{ index: extraCfgGet.json.entries[0].index, name: 'shop_bonus', value: '12' }],
+        hash: extraCfgGet.json.hash,
+      }),
+    });
+    assert.equal(extraCfgSave.status, 200);
+    assert.deepEqual(extraCfgSave.json.changed, ['shop_bonus']);
+    assert.equal(await fs.readFile(extraCfgFile, 'utf8'), '// Extra cvar\nshop_bonus "12"\n');
+
+    // 8. Linked binary file reports readable:false
+    await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link',
+      headers: ownerAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', path: 'addons/sourcemod/data/shop_cache.bin', confirm: true }),
+    });
+    const binGet = await request(env.port, {
+      path: `/api/plugins/files/content?plugin=shop.smx&path=${encodeURIComponent('addons/sourcemod/data/shop_cache.bin')}`,
+      headers: ownerAuth.getHeaders(),
+    });
+    assert.equal(binGet.status, 200);
+    assert.equal(binGet.json.readable, false);
+    assert.equal(binGet.json.reason, 'BINARY');
+
+    // 9. Operator can unlink, and file stays intact on disk
+    const opUnlink = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/unlink',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', path: 'addons/sourcemod/data/shop_rewards.ini', confirm: true }),
+    });
+    assert.equal(opUnlink.status, 200);
+    assert.equal(opUnlink.json.removed, true);
+    assert.equal(await fs.readFile(dataFile, 'utf8'), '\uFEFF[Rewards]\r\npoints=25\r\n');
+
+    // 10. Audit entries present for link, unlink, save, and file.denied
+    const audit = await env.ctx.audit.query({ limit: 50 });
+    const actions = audit.entries.map((e) => e.action);
+    assert.ok(actions.includes('plugin.files.link'));
+    assert.ok(actions.includes('plugin.files.unlink'));
+    assert.ok(actions.includes('plugin.files.save'));
+    assert.ok(actions.includes('file.denied'));
   } finally {
     await env.close();
   }

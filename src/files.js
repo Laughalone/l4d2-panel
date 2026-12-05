@@ -351,4 +351,4 @@ function createFileService({ paths, config }) {
   return { roots, list, read, preview, save };
 }
 
-module.exports = { createFileService, isTextLikeName };
+module.exports = { createFileService, isTextLikeName, looksLikeBinary, isValidUtf8 };

@@ -456,7 +456,7 @@ function createApp(ctx) {
   api.get('/plugins', wrap(async (_req, res) => {
     res.json({ ok: true, ...(await ctx.plugins.list()) });
   }));
-  registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm });
+  registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm, requireFileOwner });
   api.post('/plugins/compile', wrap(async (req, res) => {
     const names = req.body?.names;
     if (!Array.isArray(names) || names.length === 0 || names.length > 8 || names.some((name) => typeof name !== 'string')) {

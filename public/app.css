@@ -276,9 +276,12 @@ th { color: var(--faint); font-weight: 600; }
 .badge.warn { background: rgba(230, 177, 90, 0.2); color: var(--warn); }
 .badge.bad { background: rgba(239, 116, 100, 0.18); color: #ffb2a8; }
 .badge.ok { background: rgba(157, 207, 115, 0.18); color: var(--ok); }
+.badge.muted { background: var(--bg-3); color: var(--muted); }
 .check { display: flex; gap: 6px; align-items: center; color: var(--text); }
 .check input { width: auto; min-height: 0; }
 .filters { margin: 8px 0; }
+.filters #pluginFilter { flex: 1 1 260px; width: auto; }
+.plugin-sync-filter { flex: 0 0 auto; white-space: nowrap; margin-bottom: 0; }
 .plugin-list-card, .orphan-sources-card, .plugin-backup-card, #gitCard { margin-top: 12px; }
 .drawer-backdrop {
   position: fixed;
@@ -368,6 +371,38 @@ table.plugins tbody tr.active { background: rgba(226, 161, 34, 0.16); }
 .cfg-sync-desc { color: var(--muted); font-size: 0.82rem; }
 .cfg-sync-reason { color: var(--danger); font-size: 0.8rem; }
 .plugin-cfg-sync-bar { margin-top: 4px; }
+.plugin-files-list { max-height: 260px; overflow-y: auto; }
+.plugin-files-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: #10150e;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.plugin-files-row.active { border-color: var(--accent); background: var(--bg-3); }
+.plugin-files-main { display: grid; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.plugin-files-path { font-family: var(--mono); font-size: 0.86rem; }
+.plugin-files-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--faint); font-size: 0.78rem; }
+.plugin-files-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.plugin-files-suggest, .plugin-files-editor {
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.plugin-files-suggest h4, .plugin-files-editor h4, #pluginFilesPane h4 { margin: 0; font-size: 0.96rem; color: var(--accent-2); }
+.plugin-files-suggest > p { margin: 0; }
+.plugin-files-editor .section-head > h4 { flex: 1 1 180px; min-width: 0; font-family: var(--mono); }
+#pluginFilesTextEditor { min-height: 260px; }
+.file-picker-dialog { display: grid; gap: 8px; }
+.file-picker-dialog > p { margin: 0; }
+.file-picker-list { max-height: 400px; overflow-y: auto; overflow-x: hidden; }
 .code-editor-wrap {
   display: grid;
   grid-template-columns: 52px 1fr;

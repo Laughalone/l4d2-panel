@@ -23,26 +23,24 @@ function unescapeStringLiteral(raw) {
 }
 
 function stripCommentsPreserveLines(source) {
-  const out = [];
-  const codeMask = [];
   const len = source.length;
+  const codeMask = new Uint8Array(len);
+  codeMask.fill(1);
+  const parts = [];
+  let chunkStart = 0;
   let i = 0;
   while (i < len) {
-    const ch = source[i];
-    const next = i + 1 < len ? source[i + 1] : '';
-    if (ch === '"' || ch === "'") {
+    const ch = source.charCodeAt(i);
+    if (ch === 34 || ch === 39) { // '"' or "'"
       const quote = ch;
-      out.push(ch);
-      codeMask.push(false);
+      codeMask[i] = 0;
       i += 1;
       while (i < len) {
-        const c = source[i];
-        out.push(c);
-        codeMask.push(false);
-        if (c === '\\' && i + 1 < len) {
+        const c = source.charCodeAt(i);
+        codeMask[i] = 0;
+        if (c === 92 && i + 1 < len) { // '\\'
           i += 1;
-          out.push(source[i]);
-          codeMask.push(false);
+          codeMask[i] = 0;
           i += 1;
           continue;
         }
@@ -51,39 +49,36 @@ function stripCommentsPreserveLines(source) {
       }
       continue;
     }
-    if (ch === '/' && next === '/') {
-      out.push(' ', ' ');
-      codeMask.push(true, true);
-      i += 2;
-      while (i < len && source[i] !== '\n') {
-        out.push(source[i] === '\r' ? '\r' : ' ');
-        codeMask.push(true);
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      out.push(' ', ' ');
-      codeMask.push(true, true);
-      i += 2;
-      while (i < len) {
-        if (source[i] === '*' && i + 1 < len && source[i + 1] === '/') {
-          out.push(' ', ' ');
-          codeMask.push(true, true);
-          i += 2;
-          break;
+    if (ch === 47 && i + 1 < len) { // '/'
+      const next = source.charCodeAt(i + 1);
+      if (next === 47) { // '//'
+        if (i > chunkStart) parts.push(source.slice(chunkStart, i));
+        let end = source.indexOf('\n', i + 2);
+        if (end === -1) end = len;
+        if (end > i && source.charCodeAt(end - 1) === 13) {
+          parts.push(' '.repeat(end - i - 1), '\r');
+        } else {
+          parts.push(' '.repeat(end - i));
         }
-        out.push(source[i] === '\n' || source[i] === '\r' ? source[i] : ' ');
-        codeMask.push(true);
-        i += 1;
+        i = end;
+        chunkStart = i;
+        continue;
       }
-      continue;
+      if (next === 42) { // '/*'
+        if (i > chunkStart) parts.push(source.slice(chunkStart, i));
+        const close = source.indexOf('*/', i + 2);
+        const end = close === -1 ? len : close + 2;
+        const segment = source.slice(i, end);
+        parts.push(segment.replace(/[^\r\n]/g, ' '));
+        i = end;
+        chunkStart = i;
+        continue;
+      }
     }
-    out.push(ch);
-    codeMask.push(true);
     i += 1;
   }
-  return { text: out.join(''), codeMask };
+  if (chunkStart < len) parts.push(source.slice(chunkStart));
+  return { text: parts.join(''), codeMask };
 }
 
 function collectStringDefines(stripped) {
@@ -210,6 +205,7 @@ function resolveStringArg(token, defines, defaultValue) {
 
 function findAutoExecConfig(sourceText, pluginBase) {
   const source = String(sourceText || '');
+  if (!source.includes('AutoExecConfig')) return { found: false };
   const base = String(pluginBase || '').replace(/\.smx$/i, '').replace(/\.sp$/i, '');
   const { text: stripped, codeMask } = stripCommentsPreserveLines(source);
   const defines = collectStringDefines(stripped);
@@ -777,11 +773,8 @@ async function resolveCfgFile(paths, cfgRel) {
   };
 }
 
-async function findCfgByPluginName(paths, pluginRel) {
-  if (!paths || !paths.cfg || typeof pluginRel !== 'string' || !pluginRel) return null;
-  const base = path.posix.basename(pluginRel.replace(/\\/g, '/')).replace(/\.smx$/i, '');
-  if (!base) return null;
-
+async function listSourcemodCfgDir(paths) {
+  if (!paths || !paths.cfg) return null;
   let smDir;
   try {
     smDir = await resolveInside(paths.cfg, 'sourcemod');
@@ -809,6 +802,24 @@ async function findCfgByPluginName(paths, pluginRel) {
     throw err;
   }
 
+  const byLower = new Map();
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || entry.isDirectory()) continue;
+    const lower = entry.name.toLowerCase();
+    if (!byLower.has(lower)) byLower.set(lower, []);
+    byLower.get(lower).push(entry);
+  }
+  return { abs: smDir.abs, rootReal: smDir.rootReal, entries, byLower };
+}
+
+async function findCfgByPluginName(paths, pluginRel, preloadedSmDir) {
+  if (!paths || !paths.cfg || typeof pluginRel !== 'string' || !pluginRel) return null;
+  const base = path.posix.basename(pluginRel.replace(/\\/g, '/')).replace(/\.smx$/i, '');
+  if (!base) return null;
+
+  const smDirData = preloadedSmDir !== undefined ? preloadedSmDir : await listSourcemodCfgDir(paths);
+  if (!smDirData) return null;
+
   const candidates = [
     `${base}.cfg`,
     `plugin.${base}.cfg`,
@@ -816,8 +827,10 @@ async function findCfgByPluginName(paths, pluginRel) {
 
   for (const candidate of candidates) {
     const targetLower = candidate.toLowerCase();
-    const matching = entries
-      .filter((entry) => entry.name.toLowerCase() === targetLower)
+    const bucket = smDirData.byLower.get(targetLower);
+    if (!bucket || bucket.length === 0) continue;
+    const matching = bucket
+      .slice()
       .sort((a, b) => {
         const aExact = a.name === candidate ? 0 : 1;
         const bExact = b.name === candidate ? 0 : 1;
@@ -936,6 +949,7 @@ module.exports = {
   removeCvarsFromCfg,
   buildNewCfg,
   resolveCfgFile,
+  listSourcemodCfgDir,
   findCfgByPluginName,
   readCfgFile,
   saveCfgFile,

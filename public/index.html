@@ -185,7 +185,8 @@
             <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
           </div>
           <div class="row filters">
-            <input id="pluginFilter" placeholder="篩選插件、名稱、作者、版本或原始碼" autocomplete="off">
+            <input id="pluginFilter" placeholder="篩選插件、名稱、作者、版本或原始碼（可搭配只顯示設定檔未同步）" autocomplete="off">
+            <label class="check plugin-sync-filter"><input id="pluginSyncFilter" type="checkbox">只顯示設定檔未同步</label>
           </div>
           <div id="pluginWarnings"></div>
           <div class="card plugin-list-card">
@@ -248,6 +249,7 @@
               <button type="button" role="tab" data-plugin-tab="info" class="primary" aria-selected="true">基本資訊</button>
               <button type="button" role="tab" data-plugin-tab="source" class="ghost" aria-selected="false">原始碼</button>
               <button type="button" role="tab" data-plugin-tab="cfg" class="ghost" aria-selected="false">設定檔</button>
+              <button type="button" role="tab" data-plugin-tab="files" class="ghost" aria-selected="false">其他設定檔</button>
             </div>
 
             <div id="pluginInfoPane" class="plugin-pane"></div>
@@ -324,6 +326,51 @@
                   <button id="pluginCfgSyncApplyBtn" class="primary" type="button" disabled>套用勾選的同步</button>
                   <button id="pluginCfgSyncCreateBtn" class="primary" type="button" hidden>用源碼參數建立設定檔</button>
                   <span id="pluginCfgSyncDirtyWarn" class="muted small" hidden>請先儲存上方修改</span>
+                </div>
+              </div>
+            </div>
+
+            <div id="pluginFilesPane" class="plugin-pane" hidden>
+              <div class="section-head">
+                <h4>已連結的檔案</h4>
+                <button id="pluginFilesBrowseBtn" class="ghost small-btn" type="button">從檔案樹加入</button>
+              </div>
+              <p id="pluginFilesStatus" class="banner" hidden></p>
+              <p id="pluginFilesEmpty" class="muted" hidden>尚未連結其他設定檔。</p>
+              <div id="pluginFilesList" class="stack plugin-files-list"></div>
+
+              <div id="pluginFilesSuggestWrap" class="plugin-files-suggest" hidden>
+                <h4>可能的相關檔案</h4>
+                <p class="muted small">以下為依檔名或原始碼推估的候選檔案，不會自動加入。</p>
+                <div id="pluginFilesSuggestList" class="stack plugin-files-list"></div>
+              </div>
+
+              <div id="pluginFilesEditorCard" class="plugin-files-editor" hidden>
+                <div class="section-head">
+                  <h4 id="pluginFilesEditorTitle" class="cell-ellipsis">—</h4>
+                  <button id="pluginFilesEditorClose" class="ghost small-btn" type="button">關閉編輯</button>
+                </div>
+                <p id="pluginFilesReadOnlyNote" class="muted small" hidden>此帳號為唯讀，無法修改檔案。</p>
+                <p id="pluginFilesEditorStatus" class="banner warn" hidden></p>
+                <div id="pluginFilesInfoBox" class="file-info-box" hidden></div>
+                <div id="pluginFilesCfgWrap" class="table-wrap" hidden>
+                  <table class="cfg-table">
+                    <thead>
+                      <tr>
+                        <th>設定名稱</th>
+                        <th>值</th>
+                        <th>說明</th>
+                      </tr>
+                    </thead>
+                    <tbody id="pluginFilesCfgRows"></tbody>
+                  </table>
+                </div>
+                <textarea id="pluginFilesTextEditor" spellcheck="false" hidden></textarea>
+                <div id="pluginFilesEditorActions" hidden>
+                  <div class="row plugin-cfg-bar">
+                    <button id="pluginFilesSaveBtn" class="primary" type="button">儲存</button>
+                    <span class="muted small">儲存前會先自動備份。</span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -569,6 +616,21 @@
         <button id="pluginPushConfirm" class="danger" type="submit">確認提交並推送</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="pluginFilePickerDialog">
+    <div class="file-picker-dialog">
+      <div class="section-head">
+        <h3>從檔案樹加入</h3>
+        <button id="pluginFilePickerClose" class="ghost" type="button">關閉</button>
+      </div>
+      <p class="muted small">瀏覽遊戲目錄並點選要連結至插件的檔案（不可選擇資料夾）。</p>
+      <div id="pluginFilePickerRoots" class="row wrap" hidden></div>
+      <nav id="pluginFilePickerCrumb" class="crumb muted small" aria-label="檔案樹路徑"></nav>
+      <p id="pluginFilePickerTruncated" class="muted small" hidden></p>
+      <p id="pluginFilePickerError" class="banner" hidden></p>
+      <div id="pluginFilePickerList" class="stack file-picker-list"></div>
+    </div>
   </dialog>
 
   <dialog id="killDialog">

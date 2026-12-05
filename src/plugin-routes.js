@@ -3,14 +3,17 @@
 const fs = require('fs/promises');
 const path = require('path');
 const { PanelError } = require('./errors');
-const { assertPluginRel, assertSourceRel, resolveInside, isInside } = require('./safe-path');
+const { assertPluginRel, assertSourceRel, resolveInside, isInside, extensionOf } = require('./safe-path');
 const { verifyReauth } = require('./reauth');
 const { clientIp } = require('./http-util');
 const { analyzeNewlines, applyNewline } = require('./textutil');
 const { isGitAuthError } = require('./gitops');
+const { isTextLikeName, looksLikeBinary, isValidUtf8 } = require('./files');
+const { isCvarCfgContent, findPluginFileSuggestions } = require('./plugin-files');
 const {
   findAutoExecConfig,
   parseCfg,
+  applyCfgChanges,
   appendCvarsToCfg,
   removeCvarsFromCfg,
   buildNewCfg,
@@ -90,7 +93,7 @@ async function replaceFile(tmp, dest) {
   }
 }
 
-function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm }) {
+function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm, requireFileOwner }) {
   function gameRelOf(abs) {
     const rel = path.relative(ctx.paths.gameDir, abs).split(path.sep).join('/');
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -1080,6 +1083,365 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       hash: nextHash,
       mtime: Math.round(newSt.mtimeMs),
       backup,
+    });
+  }));
+
+  api.get('/plugins/files', wrap(async (req, res) => {
+    const plugin = assertPluginRel(req.query.plugin);
+    const linked = await ctx.pluginFiles.list(plugin);
+    const maxBytes = ctx.config.limits.maxEditBytes;
+    const files = [];
+
+    for (const entry of linked) {
+      const textLike = isTextLikeName(entry.gameRel);
+      let exists = false;
+      let size = null;
+      let mtime = null;
+      let kind = 'missing';
+      try {
+        const resolved = await resolveInside(ctx.paths.gameDir, entry.gameRel);
+        if (resolved.exists) {
+          const st = await fs.lstat(resolved.abs);
+          if (!st.isSymbolicLink() && st.isFile()) {
+            exists = true;
+            size = st.size;
+            mtime = Math.round(st.mtimeMs);
+            if (!textLike) {
+              kind = 'binary';
+            } else if (st.size > maxBytes) {
+              kind = 'text';
+            } else {
+              const buf = await fs.readFile(resolved.abs);
+              const noExt = !extensionOf(entry.gameRel);
+              if (looksLikeBinary(buf, { strict: noExt })) {
+                kind = 'binary';
+              } else if (isValidUtf8(buf)) {
+                const rawText = buf.toString('utf8');
+                const parsed = parseCfg(rawText);
+                kind = isCvarCfgContent(rawText, parsed) ? 'cvar' : 'text';
+              } else {
+                kind = 'text';
+              }
+            }
+          }
+        }
+      } catch {
+        exists = false;
+        size = null;
+        mtime = null;
+        kind = 'missing';
+      }
+      files.push({
+        gameRel: entry.gameRel,
+        addedAt: entry.addedAt,
+        addedBy: entry.addedBy,
+        exists,
+        size,
+        mtime,
+        textLike,
+        kind,
+      });
+    }
+
+    let primaryCfgGameRel = null;
+    let sourceText = null;
+    try {
+      const cfgInfo = await resolvePluginCfg(plugin);
+      if (cfgInfo.cfgFile && cfgInfo.cfgFile.gameRel) {
+        primaryCfgGameRel = cfgInfo.cfgFile.gameRel;
+      } else if (cfgInfo.cfgRel) {
+        primaryCfgGameRel = `cfg/${cfgInfo.cfgRel}`;
+      }
+      if (cfgInfo.sourceData && typeof cfgInfo.sourceData.text === 'string') {
+        sourceText = cfgInfo.sourceData.text;
+      }
+    } catch {
+      // Ignore unreadable source/cfg when generating suggestions
+    }
+
+    const suggestions = await findPluginFileSuggestions({
+      gameDir: ctx.paths.gameDir,
+      pluginRel: plugin,
+      sourceText,
+      primaryCfgGameRel,
+      linkedGameRels: linked.map((entry) => entry.gameRel),
+    });
+
+    res.json({
+      ok: true,
+      plugin,
+      files,
+      suggestions,
+    });
+  }));
+
+  api.post('/plugins/files/link', wrap(async (req, res) => {
+    const body = req.body || {};
+    const rawPlugin = typeof body.plugin === 'string' ? body.plugin.slice(0, 160) : '';
+    const rawPath = typeof body.path === 'string' ? body.path.slice(0, 240) : '';
+    try {
+      requireConfirm(body);
+      const plugin = assertPluginRel(body.plugin);
+      const result = await ctx.pluginFiles.link(plugin, body.path, req.user.username);
+      await record(req, 'plugin.files.link', true, {
+        plugin,
+        gameRel: result.entry.gameRel,
+        added: result.added,
+      });
+      res.json({
+        ok: true,
+        plugin,
+        file: result.entry,
+        added: result.added,
+      });
+    } catch (err) {
+      await record(req, 'plugin.files.link', false, {
+        plugin: rawPlugin,
+        gameRel: rawPath,
+        code: err.code || 'LINK',
+      });
+      throw err;
+    }
+  }));
+
+  api.post('/plugins/files/unlink', wrap(async (req, res) => {
+    const body = req.body || {};
+    const rawPlugin = typeof body.plugin === 'string' ? body.plugin.slice(0, 160) : '';
+    const rawPath = typeof body.path === 'string' ? body.path.slice(0, 240) : '';
+    try {
+      requireConfirm(body);
+      const plugin = assertPluginRel(body.plugin);
+      const result = await ctx.pluginFiles.unlink(plugin, body.path);
+      await record(req, 'plugin.files.unlink', true, {
+        plugin,
+        gameRel: result.gameRel,
+        removed: result.removed,
+      });
+      res.json({
+        ok: true,
+        plugin,
+        gameRel: result.gameRel,
+        removed: result.removed,
+      });
+    } catch (err) {
+      await record(req, 'plugin.files.unlink', false, {
+        plugin: rawPlugin,
+        gameRel: rawPath,
+        code: err.code || 'UNLINK',
+      });
+      throw err;
+    }
+  }));
+
+  api.get('/plugins/files/content', wrap(async (req, res) => {
+    const plugin = assertPluginRel(req.query.plugin);
+    const resolved = await ctx.pluginFiles.resolve(plugin, req.query.path);
+    if (!resolved.linked) {
+      throw new PanelError('此檔案未連結至此插件。', 'NOT_LINKED', 404);
+    }
+    if (!resolved.exists) {
+      throw new PanelError('找不到檔案。', 'NOT_FOUND', 404);
+    }
+    const st = await fs.stat(resolved.abs);
+    if (!st.isFile()) {
+      throw new PanelError('這不是檔案。', 'NOT_FILE', 400);
+    }
+    const size = st.size;
+    const mtime = Math.round(st.mtimeMs);
+    const gameRel = resolved.gameRel;
+
+    if (!isTextLikeName(gameRel)) {
+      res.json({ ok: true, readable: false, reason: 'BINARY', size, mtime, gameRel });
+      return;
+    }
+    if (size > ctx.config.limits.maxEditBytes) {
+      res.json({ ok: true, readable: false, reason: 'TOO_LARGE', size, mtime, gameRel });
+      return;
+    }
+    const buf = await fs.readFile(resolved.abs);
+    const noExt = !extensionOf(gameRel);
+    if (looksLikeBinary(buf, { strict: noExt })) {
+      res.json({ ok: true, readable: false, reason: 'BINARY', size, mtime, gameRel });
+      return;
+    }
+    const invalidUtf8 = !isValidUtf8(buf);
+    const hash = sha256Hex(buf);
+    const rawText = buf.toString('utf8');
+    const bom = rawText.charCodeAt(0) === 0xfeff;
+    const bodyText = bom ? rawText.slice(1) : rawText;
+    const nl = analyzeNewlines(bodyText);
+    const parsed = parseCfg(rawText);
+    const isCvar = !invalidUtf8 && isCvarCfgContent(rawText, parsed);
+
+    res.json({
+      ok: true,
+      readable: true,
+      invalidUtf8,
+      text: bodyText.replace(/\r\n/g, '\n'),
+      newline: nl === '\r\n' ? 'crlf' : 'lf',
+      bom,
+      hash,
+      mtime,
+      size,
+      gameRel,
+      editor: isCvar ? 'cvar' : 'text',
+      ...(isCvar ? {
+        entries: parsed.entries.map((entry) => ({
+          index: entry.index,
+          name: entry.name,
+          value: entry.value,
+          quoted: entry.quoted,
+          editable: entry.editable,
+          trailingComment: entry.trailingComment,
+          help: entry.help,
+        })),
+      } : {}),
+    });
+  }));
+
+  const ownerGuard = requireFileOwner || ((_req, _res, next) => next());
+  api.post('/plugins/files/save', ownerGuard, wrap(async (req, res) => {
+    const body = req.body || {};
+    const plugin = assertPluginRel(body.plugin);
+    const resolved = await ctx.pluginFiles.resolve(plugin, body.path);
+    if (!resolved.linked) {
+      throw new PanelError('此檔案未連結至此插件。', 'NOT_LINKED', 404);
+    }
+    if (!resolved.exists) {
+      throw new PanelError('找不到檔案。', 'NOT_FOUND', 404);
+    }
+    const gameRel = resolved.gameRel;
+    if (!isTextLikeName(gameRel)) {
+      throw new PanelError('這個副檔名不允許編輯。', 'EXT_DENIED', 400);
+    }
+    const maxBytes = ctx.config.limits.maxEditBytes;
+    const st = await fs.stat(resolved.abs);
+    if (!st.isFile()) throw new PanelError('這不是檔案。', 'NOT_FILE', 400);
+    if (st.size > maxBytes) throw new PanelError('檔案太大，無法在面板編輯。', 'TOO_LARGE', 400);
+
+    const currentMtime = Math.round(st.mtimeMs);
+    const currentBuf = await fs.readFile(resolved.abs);
+    if (looksLikeBinary(currentBuf, { strict: !extensionOf(gameRel) })) {
+      throw new PanelError('檔案含有二進位內容，無法在面板編輯。', 'BINARY', 400);
+    }
+    if (!isValidUtf8(currentBuf)) {
+      throw new PanelError('檔案不是有效的 UTF-8 編碼，為避免毀損檔案已拒絕儲存。', 'INVALID_UTF8', 400);
+    }
+    const currentHash = sha256Hex(currentBuf);
+
+    const hasHash = typeof body.hash === 'string' && body.hash.length > 0;
+    const hasMtime = body.baseMtime != null;
+    if (!hasHash && !hasMtime) {
+      throw new PanelError('缺少版本檢查資訊，請重新載入後再儲存。', 'CONFLICT', 409);
+    }
+    if (hasHash && body.hash !== currentHash) {
+      throw new PanelError('檔案已被其他程式修改，請重新載入後再儲存。', 'CONFLICT', 409);
+    }
+    if (hasMtime && Math.abs(Number(body.baseMtime) - currentMtime) > 2) {
+      throw new PanelError('檔案已被其他程式修改，請重新載入後再儲存。', 'CONFLICT', 409);
+    }
+
+    const currentText = currentBuf.toString('utf8');
+    let nextBuf;
+    let changedNames = null;
+
+    if (Array.isArray(body.changes)) {
+      const { text: nextText, changed } = applyCfgChanges(currentText, body.changes);
+      changedNames = changed.map((item) => item.name);
+      if (changed.length === 0) {
+        await record(req, 'plugin.files.save', true, {
+          plugin,
+          gameRel,
+          unchanged: true,
+          backup: null,
+          changed: [],
+        });
+        res.json({
+          ok: true,
+          plugin,
+          gameRel,
+          unchanged: true,
+          changed: [],
+          hash: currentHash,
+          mtime: currentMtime,
+          backup: null,
+        });
+        return;
+      }
+      nextBuf = Buffer.from(nextText, 'utf8');
+    } else if (typeof body.text === 'string') {
+      if (body.text.includes('\0')) {
+        throw new PanelError('內容含有不允許的字元。', 'BINARY', 400);
+      }
+      const currentBom = currentText.charCodeAt(0) === 0xfeff;
+      const currentNewline = analyzeNewlines(currentBom ? currentText.slice(1) : currentText) === '\r\n' ? 'crlf' : 'lf';
+      const newline = body.newline === 'crlf' || body.newline === 'lf' ? body.newline : currentNewline;
+      const bom = typeof body.bom === 'boolean' ? body.bom : currentBom;
+      const nlStr = newline === 'crlf' ? '\r\n' : '\n';
+      let out = applyNewline(body.text, nlStr);
+      if (bom) out = `\uFEFF${out}`;
+      nextBuf = Buffer.from(out, 'utf8');
+      if (currentBuf.equals(nextBuf)) {
+        await record(req, 'plugin.files.save', true, {
+          plugin,
+          gameRel,
+          unchanged: true,
+          backup: null,
+        });
+        res.json({
+          ok: true,
+          plugin,
+          gameRel,
+          unchanged: true,
+          hash: currentHash,
+          mtime: currentMtime,
+          backup: null,
+        });
+        return;
+      }
+    } else {
+      throw new PanelError('內容格式不正確。', 'BAD_TEXT', 400);
+    }
+
+    if (nextBuf.length > maxBytes) {
+      throw new PanelError('儲存後的內容超過大小限制。', 'TOO_LARGE', 400);
+    }
+
+    const backup = await ctx.backups.add({
+      kind: 'plugin-file-save',
+      gameRel,
+      user: req.user.username,
+      sourceAbs: resolved.abs,
+    });
+    const tmp = `${resolved.abs}.panel-tmp`;
+    if (!isInside(resolved.rootReal, tmp)) {
+      throw new PanelError('暫存寫入路徑不合法。', 'PATH_ESCAPE', 500);
+    }
+    try {
+      await fs.writeFile(tmp, nextBuf);
+      await replaceFile(tmp, resolved.abs);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
+    const newSt = await fs.stat(resolved.abs);
+    const nextHash = sha256Hex(nextBuf);
+    await record(req, 'plugin.files.save', true, {
+      plugin,
+      gameRel,
+      unchanged: false,
+      backup: backup.id,
+      ...(changedNames ? { changed: changedNames } : {}),
+    });
+    res.json({
+      ok: true,
+      plugin,
+      gameRel,
+      unchanged: false,
+      hash: nextHash,
+      mtime: Math.round(newSt.mtimeMs),
+      backup,
+      ...(changedNames ? { changed: changedNames } : {}),
     });
   }));
 }

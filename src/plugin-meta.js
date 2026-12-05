@@ -3,12 +3,17 @@
 const fs = require('fs/promises');
 const path = require('path');
 const { resolveInside } = require('./safe-path');
+const { PanelError } = require('./errors');
 const {
   stripCommentsPreserveLines,
   unescapeStringLiteral,
   splitTopLevelArgs,
   findMatchingParen,
   assertValidCfgValue,
+  findAutoExecConfig,
+  parseCfg,
+  resolveCfgFile,
+  findCfgByPluginName,
 } = require('./plugin-cfg');
 
 const MAX_META_VALUE_LEN = 500;
@@ -133,38 +138,45 @@ function collectConstants(stripped) {
   // Also collect top-level (brace depth 0) char/String array constants, e.g.:
   // static const char PLUGIN_VERSION[] = "1.0";
   // new const String:PLUGIN_VERSION[] = "1.0";
-  const topLevelBuf = [];
+  const topLevelParts = [];
   let braceDepth = 0;
-  for (let i = 0; i < stripped.length; i += 1) {
-    const ch = stripped[i];
-    if (ch === '"' || ch === "'") {
+  let chunkStart = 0;
+  const len = stripped.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = stripped.charCodeAt(i);
+    if (ch === 34 || ch === 39) {
       const quote = ch;
-      const start = i;
       i += 1;
-      while (i < stripped.length) {
-        if (stripped[i] === '\\' && i + 1 < stripped.length) {
+      while (i < len) {
+        const c = stripped.charCodeAt(i);
+        if (c === 92 && i + 1 < len) {
           i += 2;
           continue;
         }
-        const c = stripped[i];
-        i += 1;
         if (c === quote) break;
+        i += 1;
       }
-      if (braceDepth === 0) topLevelBuf.push(stripped.slice(start, i));
-      i -= 1;
       continue;
     }
-    if (ch === '{') {
+    if (ch === 123) { // '{'
+      if (braceDepth === 0 && i > chunkStart) {
+        topLevelParts.push(stripped.slice(chunkStart, i));
+      }
       braceDepth += 1;
       continue;
     }
-    if (ch === '}') {
-      if (braceDepth > 0) braceDepth -= 1;
+    if (ch === 125) { // '}'
+      if (braceDepth > 0) {
+        braceDepth -= 1;
+        if (braceDepth === 0) chunkStart = i + 1;
+      }
       continue;
     }
-    if (braceDepth === 0) topLevelBuf.push(ch);
   }
-  const topLevel = topLevelBuf.join('');
+  if (braceDepth === 0 && chunkStart < len) {
+    topLevelParts.push(stripped.slice(chunkStart));
+  }
+  const topLevel = topLevelParts.join('');
   const charDeclRe = /(?:^|[;\n])[ \t]*(?:(?:public|static|stock|const|new|decl)[ \t]+)*(?:char[ \t]+|String[ \t]*:[ \t]*)([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?:\[[^\]]*\])?[ \t]*=[ \t]*([^;\n]+)[ \t]*;/gm;
   let cm;
   while ((cm = charDeclRe.exec(topLevel)) !== null) {
@@ -570,9 +582,10 @@ function classifyUnresolvedName(expr) {
 
 function parseCreateConVars(sourceText, options = {}) {
   const source = stripBom(sourceText);
-  if (!source) return { cvars: [], unresolved: [] };
-  const { text: stripped, codeMask } = stripCommentsPreserveLines(source);
-  const localConstants = collectConstants(stripped);
+  if (!source || !source.includes('CreateConVar')) return { cvars: [], unresolved: [] };
+  const preStripped = options && options.preStripped ? options.preStripped : stripCommentsPreserveLines(source);
+  const { text: stripped, codeMask } = preStripped;
+  const localConstants = options && options.preConstants ? options.preConstants : collectConstants(stripped);
   let constants = localConstants;
   if (options && options.extraConstants && options.extraConstants.size > 0) {
     constants = new Map(options.extraConstants);
@@ -794,7 +807,9 @@ function createMetaCache({ maxEntries = 512 } = {}) {
 }
 
 function extractLocalIncludes(sourceText) {
-  const { text: stripped } = stripCommentsPreserveLines(stripBom(sourceText));
+  const source = stripBom(sourceText);
+  if (!source || !/include[ \t]+"/.test(source)) return [];
+  const { text: stripped } = stripCommentsPreserveLines(source);
   const includes = [];
   const re = /^[ \t]*#[ \t]*(?:try)?include[ \t]+"([^"\r\n]+)"/gm;
   let match;
@@ -825,9 +840,11 @@ function buildIncludeCandidates(currentRel, incRaw) {
   return candidates;
 }
 
-async function loadSourcesWithIncludes({ scriptingDir, mainRel, mainText }) {
+async function loadSourcesWithIncludes({ scriptingDir, mainRel, mainText, readFileImpl, statImpl }) {
   const files = [{ rel: mainRel, text: String(mainText || '') }];
   if (!scriptingDir) return files;
+  const readFileFn = typeof readFileImpl === 'function' ? readFileImpl : fs.readFile;
+  const statFn = typeof statImpl === 'function' ? statImpl : fs.stat;
 
   const visited = new Set([mainRel.toLowerCase()]);
   const queue = [{ rel: mainRel, text: String(mainText || ''), depth: 0 }];
@@ -849,13 +866,19 @@ async function loadSourcesWithIncludes({ scriptingDir, mainRel, mainText }) {
         }
         if (!resolved.exists) continue;
         try {
-          const st = await fs.stat(resolved.abs);
+          const st = await statFn(resolved.abs);
           if (!st.isFile() || st.size > MAX_INCLUDE_FILE_BYTES) continue;
-          const buf = await fs.readFile(resolved.abs);
+          const buf = await readFileFn(resolved.abs);
           if (buf.includes(0)) continue;
           const text = buf.toString('utf8');
           visited.add(cand.toLowerCase());
-          files.push({ rel: cand, text });
+          files.push({
+            rel: cand,
+            abs: resolved.abs,
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            text,
+          });
           queue.push({ rel: cand, text, depth: current.depth + 1 });
           break;
         } catch {
@@ -869,30 +892,384 @@ async function loadSourcesWithIncludes({ scriptingDir, mainRel, mainText }) {
 }
 
 function parseCreateConVarsFromFiles(files) {
+  const prepared = files.map((file) => {
+    const source = stripBom(file.text);
+    const hasCvar = source.includes('CreateConVar');
+    if (files.length === 1 && !hasCvar) {
+      return { file, source, hasCvar: false, preStripped: null, preConstants: null };
+    }
+    const preStripped = stripCommentsPreserveLines(source);
+    const preConstants = collectConstants(preStripped.text);
+    return { file, source, hasCvar, preStripped, preConstants };
+  });
   const mergedConstants = new Map();
   // Collect constants from included files first, then main file so main file takes precedence.
-  for (let i = files.length - 1; i >= 0; i -= 1) {
-    const source = stripBom(files[i].text);
-    const { text: stripped } = stripCommentsPreserveLines(source);
-    const local = collectConstants(stripped);
+  for (let i = prepared.length - 1; i >= 0; i -= 1) {
+    const local = prepared[i].preConstants;
+    if (!local) continue;
     for (const [k, v] of local) mergedConstants.set(k, v);
   }
   const cvars = [];
   const unresolved = [];
-  for (const file of files) {
-    const parsed = parseCreateConVars(file.text, { extraConstants: mergedConstants });
+  for (const item of prepared) {
+    if (!item.hasCvar) continue;
+    const parsed = parseCreateConVars(item.source, {
+      extraConstants: mergedConstants,
+      preStripped: item.preStripped,
+      preConstants: item.preConstants,
+    });
     cvars.push(...parsed.cvars);
     unresolved.push(...parsed.unresolved);
   }
   return { cvars, unresolved };
 }
 
+function summarizeCvarSync({
+  hasSource = true,
+  cfgExists = false,
+  cfgRel = null,
+  cfgRootMissing = false,
+  computed = null,
+} = {}) {
+  if (!hasSource || !computed) return null;
+  const missingList = Array.isArray(computed.missing) ? computed.missing : [];
+  const obsoleteList = Array.isArray(computed.obsolete) ? computed.obsolete : [];
+  const unresolvedCount = Number(computed.unresolvedCount) || 0;
+
+  if (!cfgExists) {
+    if (!cfgRel || cfgRootMissing) return null;
+    const createableCount = missingList.filter((item) => !item.unsafe).length;
+    if (createableCount === 0) return null;
+    return {
+      status: 'out_of_sync',
+      missing: createableCount,
+      obsolete: 0,
+      unresolvedCount,
+      cfgRel,
+    };
+  }
+
+  const missing = missingList.length;
+  const obsolete = obsoleteList.length;
+  let status;
+  if (unresolvedCount > 0) {
+    status = missing > 0 ? 'out_of_sync' : 'uncertain';
+  } else if (missing > 0 || obsolete > 0) {
+    status = 'out_of_sync';
+  } else {
+    status = 'ok';
+  }
+  return {
+    status,
+    missing,
+    obsolete,
+    unresolvedCount,
+    cfgRel: cfgRel || null,
+  };
+}
+
+function createSyncCache({
+  maxEntries = 512,
+  maxBytes = 1500000,
+  readFileImpl,
+  lstatImpl,
+  statImpl,
+} = {}) {
+  const limit = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : 512;
+  const byteLimit = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : 1500000;
+  const readFileFn = typeof readFileImpl === 'function' ? readFileImpl : fs.readFile;
+  const lstatFn = typeof lstatImpl === 'function' ? lstatImpl : fs.lstat;
+  const statFn = typeof statImpl === 'function' ? statImpl : fs.stat;
+  const cache = new Map();
+
+  async function statFileToken(abs) {
+    try {
+      const st = await lstatFn(abs);
+      if (st.isSymbolicLink() || !st.isFile()) return 'invalid';
+      return `${st.mtimeMs}:${st.size}`;
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return 'missing';
+      return 'error';
+    }
+  }
+
+  async function statDirExistsToken(dirAbs) {
+    if (!dirAbs) return 'missing';
+    try {
+      const st = await statFn(dirAbs);
+      return st.isDirectory() ? 'dir' : 'not_dir';
+    } catch {
+      return 'missing';
+    }
+  }
+
+  async function resolveCfgTarget(autoExec, paths, pluginRel, smCfgDir) {
+    if (autoExec && autoExec.found && !autoExec.error) {
+      let cfgFile = null;
+      let cfgRootMissing = false;
+      try {
+        cfgFile = await resolveCfgFile(paths, autoExec.cfgRel);
+      } catch (err) {
+        if (err instanceof PanelError && err.code === 'ROOT_MISSING') {
+          cfgRootMissing = true;
+        } else {
+          return {
+            cfgMode: 'autoexec',
+            cfgRel: null,
+            cfgAbs: null,
+            cfgExists: false,
+            cfgRootMissing: false,
+            cfgToken: 'error',
+            cfgRootToken: await statDirExistsToken(paths.cfg),
+            cfgSize: 0,
+          };
+        }
+      }
+      if (cfgRootMissing) {
+        return {
+          cfgMode: 'autoexec',
+          cfgRel: autoExec.cfgRel,
+          cfgAbs: null,
+          cfgExists: false,
+          cfgRootMissing: true,
+          cfgToken: 'root_missing',
+          cfgRootToken: 'missing',
+          cfgSize: 0,
+        };
+      }
+      if (cfgFile && cfgFile.exists) {
+        try {
+          const st = await lstatFn(cfgFile.abs);
+          if (!st.isSymbolicLink() && st.isFile()) {
+            return {
+              cfgMode: 'autoexec',
+              cfgRel: autoExec.cfgRel,
+              cfgAbs: cfgFile.abs,
+              cfgExists: true,
+              cfgRootMissing: false,
+              cfgToken: `${st.mtimeMs}:${st.size}`,
+              cfgRootToken: 'dir',
+              cfgSize: st.size,
+            };
+          }
+        } catch {
+          // Fall through as missing
+        }
+      }
+      return {
+        cfgMode: 'autoexec',
+        cfgRel: autoExec.cfgRel,
+        cfgAbs: cfgFile ? cfgFile.abs : null,
+        cfgExists: false,
+        cfgRootMissing: false,
+        cfgToken: 'missing',
+        cfgRootToken: 'dir',
+        cfgSize: 0,
+      };
+    }
+
+    const fallback = await findCfgByPluginName(paths, pluginRel, smCfgDir);
+    if (fallback && fallback.cfgFile && fallback.cfgFile.exists) {
+      try {
+        const st = await lstatFn(fallback.cfgFile.abs);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          return {
+            cfgMode: 'fallback',
+            cfgRel: fallback.cfgRel,
+            cfgAbs: fallback.cfgFile.abs,
+            cfgExists: true,
+            cfgRootMissing: false,
+            cfgToken: `${st.mtimeMs}:${st.size}`,
+            cfgRootToken: 'dir',
+            cfgSize: st.size,
+          };
+        }
+      } catch {
+        // Fall through as missing
+      }
+    }
+    return {
+      cfgMode: 'fallback',
+      cfgRel: null,
+      cfgAbs: null,
+      cfgExists: false,
+      cfgRootMissing: false,
+      cfgToken: 'missing',
+      cfgRootToken: 'dir',
+      cfgSize: 0,
+    };
+  }
+
+  function putCache(key, entry) {
+    if (cache.has(key)) cache.delete(key);
+    else if (cache.size >= limit) {
+      const oldestKey = cache.keys().next().value;
+      cache.delete(oldestKey);
+    }
+    cache.set(key, entry);
+  }
+
+  async function getCfgSync({ pluginRel, source, paths, smCfgDir }) {
+    if (!source || !paths || !pluginRel) return null;
+    const key = `${pluginRel}\0${source.abs}`;
+    const existing = cache.get(key);
+
+    let sourceValid = false;
+    if (
+      existing
+      && existing.sourceMtimeMs === source.mtimeMs
+      && existing.sourceSize === source.size
+    ) {
+      sourceValid = true;
+      for (const inc of existing.includes) {
+        const tok = await statFileToken(inc.abs);
+        if (tok !== inc.token) {
+          sourceValid = false;
+          break;
+        }
+      }
+    }
+
+    if (sourceValid) {
+      let cfgMatch = false;
+      if (existing.cfgMode === 'autoexec') {
+        if (existing.cfgAbs) {
+          const tok = await statFileToken(existing.cfgAbs);
+          cfgMatch = tok === existing.cfgToken;
+        } else if (existing.cfgRootMissing) {
+          const rootTok = await statDirExistsToken(paths.cfg);
+          cfgMatch = rootTok === existing.cfgRootToken;
+        } else {
+          cfgMatch = true;
+        }
+      } else {
+        const target = await resolveCfgTarget(existing.autoExec, paths, pluginRel, smCfgDir);
+        cfgMatch = target.cfgAbs === existing.cfgAbs && target.cfgToken === existing.cfgToken;
+      }
+      if (cfgMatch) {
+        cache.delete(key);
+        cache.set(key, existing);
+        return existing.value;
+      }
+    }
+
+    let autoExec;
+    let parsedCvars;
+    let includes;
+    if (sourceValid) {
+      autoExec = existing.autoExec;
+      parsedCvars = existing.parsedCvars;
+      includes = existing.includes;
+    } else {
+      if (typeof source.size === 'number' && source.size > MAX_CACHE_FILE_BYTES) {
+        putCache(key, {
+          sourceMtimeMs: source.mtimeMs,
+          sourceSize: source.size,
+          includes: [],
+          autoExec: { found: false },
+          parsedCvars: { cvars: [], unresolved: [] },
+          cfgMode: 'autoexec',
+          cfgAbs: null,
+          cfgToken: 'skip',
+          cfgRootMissing: false,
+          cfgRootToken: 'skip',
+          value: null,
+        });
+        return null;
+      }
+      let mainBuf;
+      try {
+        mainBuf = await readFileFn(source.abs);
+      } catch {
+        return null;
+      }
+      if (!mainBuf || mainBuf.includes(0)) return null;
+      const mainText = mainBuf.toString('utf8');
+      const pluginBase = path.posix.basename(String(pluginRel).replace(/\\/g, '/')).replace(/\.smx$/i, '');
+      autoExec = findAutoExecConfig(mainText, pluginBase);
+      const files = await loadSourcesWithIncludes({
+        scriptingDir: paths.scripting,
+        mainRel: source.rel,
+        mainText,
+        readFileImpl: readFileFn,
+        statImpl: statFn,
+      });
+      includes = files.slice(1).map((f) => ({
+        abs: f.abs,
+        token: `${f.mtimeMs}:${f.size}`,
+      }));
+      parsedCvars = parseCreateConVarsFromFiles(files);
+    }
+
+    const target = await resolveCfgTarget(autoExec, paths, pluginRel, smCfgDir);
+    let value = null;
+
+    if (target.cfgExists && target.cfgAbs) {
+      if (target.cfgSize <= byteLimit) {
+        try {
+          const cfgBuf = await readFileFn(target.cfgAbs);
+          if (cfgBuf && !cfgBuf.includes(0)) {
+            const parsedCfg = parseCfg(cfgBuf.toString('utf8'));
+            const computed = computeCvarSync({
+              cvars: parsedCvars.cvars,
+              unresolved: parsedCvars.unresolved,
+              entries: parsedCfg.entries,
+            });
+            value = summarizeCvarSync({
+              hasSource: true,
+              cfgExists: true,
+              cfgRel: target.cfgRel,
+              cfgRootMissing: false,
+              computed,
+            });
+          }
+        } catch {
+          value = null;
+        }
+      }
+    } else if (target.cfgMode === 'autoexec' && target.cfgRel && !target.cfgRootMissing) {
+      const computed = computeCvarSync({
+        cvars: parsedCvars.cvars,
+        unresolved: parsedCvars.unresolved,
+        entries: [],
+      });
+      value = summarizeCvarSync({
+        hasSource: true,
+        cfgExists: false,
+        cfgRel: target.cfgRel,
+        cfgRootMissing: false,
+        computed,
+      });
+    }
+
+    putCache(key, {
+      sourceMtimeMs: source.mtimeMs,
+      sourceSize: source.size,
+      includes,
+      autoExec,
+      parsedCvars,
+      cfgMode: target.cfgMode,
+      cfgAbs: target.cfgAbs,
+      cfgToken: target.cfgToken,
+      cfgRootMissing: target.cfgRootMissing,
+      cfgRootToken: target.cfgRootToken,
+      value,
+    });
+    return value;
+  }
+
+  return { getCfgSync };
+}
+
 module.exports = {
   parseMyInfo,
   parseCreateConVars,
   computeCvarSync,
+  summarizeCvarSync,
   createMetaCache,
+  createSyncCache,
   collectConstants,
+  resolveStringExpr,
   extractLocalIncludes,
   loadSourcesWithIncludes,
   parseCreateConVarsFromFiles,

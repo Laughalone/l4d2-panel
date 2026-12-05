@@ -12,6 +12,7 @@ const { createBackups } = require('./backups');
 const { createGit } = require('./gitops');
 const { createCompiler } = require('./compiler');
 const { createPlugins } = require('./plugins');
+const { createPluginFilesStore } = require('./plugin-files');
 const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
 const { createRconService } = require('./rcon-service');
@@ -60,7 +61,17 @@ async function buildContext(config, extras = {}) {
     execFileImpl: extras.execFileImpl,
   });
   compiler.assertStagingSafe();
-  const plugins = createPlugins({ paths, metaCache: extras.metaCache });
+  const plugins = createPlugins({
+    paths,
+    metaCache: extras.metaCache,
+    syncCache: extras.syncCache,
+    maxEditBytes: config.limits.maxEditBytes,
+  });
+  const pluginFiles = extras.pluginFiles || createPluginFilesStore({
+    file: paths.pluginFilesFile,
+    gameDir: paths.gameDir,
+  });
+  if (!extras.pluginFiles) await pluginFiles.load();
   const files = createFileService({ paths, config });
   const logs = createLogs({
     paths,
@@ -133,6 +144,7 @@ async function buildContext(config, extras = {}) {
     git,
     compiler,
     plugins,
+    pluginFiles,
     files,
     logs,
     rcon,
@@ -146,7 +158,7 @@ async function buildContext(config, extras = {}) {
     updates,
     tls,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, publicStatus, pluginFiles, version };
 }
 
 async function listen(ctx) {

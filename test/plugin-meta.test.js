@@ -1,13 +1,19 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
 const test = require('node:test');
 const {
   parseMyInfo,
   parseCreateConVars,
   computeCvarSync,
+  summarizeCvarSync,
   createMetaCache,
+  createSyncCache,
 } = require('../src/plugin-meta');
+const { createPlugins } = require('../src/plugins');
 
 test('parseMyInfo handles defines, concat, old syntax, next-line brace, no semicolon, comment decoys, UTF-8, escapes, and unresolved fallback', () => {
   // 1. Modern syntax with #define, ... concat, next-line brace, no trailing semicolon, comment decoy, Chinese text, escaped quotes
@@ -206,4 +212,197 @@ test('createMetaCache avoids re-reading unchanged files and invalidates when mti
   assert.equal(reads, 4);
   await cache.getInfo('/p/a.sp', 2000, 50, makeReader('1.2'));
   assert.equal(reads, 5);
+});
+
+test('summarizeCvarSync classifies out_of_sync, uncertain, ok, missing-cfg-with-cvars, and no-source', () => {
+  // No source => null
+  assert.equal(
+    summarizeCvarSync({ hasSource: false, cfgExists: true, cfgRel: 'sourcemod/a.cfg', computed: { missing: [], obsolete: [], unresolvedCount: 0 } }),
+    null,
+  );
+
+  // Missing cfg + createable cvars => out_of_sync with createable count and obsolete 0
+  const missingCfg = summarizeCvarSync({
+    hasSource: true,
+    cfgExists: false,
+    cfgRel: 'sourcemod/fresh.cfg',
+    cfgRootMissing: false,
+    computed: {
+      missing: [
+        { name: 'a', unsafe: false },
+        { name: 'b', unsafe: false },
+        { name: 'bad', unsafe: true },
+      ],
+      obsolete: [],
+      unresolvedCount: 0,
+    },
+  });
+  assert.deepEqual(missingCfg, {
+    status: 'out_of_sync',
+    missing: 2,
+    obsolete: 0,
+    unresolvedCount: 0,
+    cfgRel: 'sourcemod/fresh.cfg',
+  });
+
+  // Missing cfg with NO createable cvars => null
+  assert.equal(
+    summarizeCvarSync({
+      hasSource: true,
+      cfgExists: false,
+      cfgRel: 'sourcemod/empty.cfg',
+      computed: { missing: [], obsolete: [], unresolvedCount: 1 },
+    }),
+    null,
+  );
+
+  // Existing cfg, unresolved > 0 and missing === 0 => uncertain (do not flag out_of_sync even if obsolete > 0)
+  const uncertain = summarizeCvarSync({
+    hasSource: true,
+    cfgExists: true,
+    cfgRel: 'sourcemod/dyn.cfg',
+    computed: { missing: [], obsolete: [{ name: 'maybe_dyn' }], unresolvedCount: 2 },
+  });
+  assert.deepEqual(uncertain, {
+    status: 'uncertain',
+    missing: 0,
+    obsolete: 1,
+    unresolvedCount: 2,
+    cfgRel: 'sourcemod/dyn.cfg',
+  });
+
+  // Existing cfg, unresolved > 0 AND missing > 0 => still out_of_sync for reliable missing items
+  const unresolvedWithMissing = summarizeCvarSync({
+    hasSource: true,
+    cfgExists: true,
+    cfgRel: 'sourcemod/dyn2.cfg',
+    computed: { missing: [{ name: 'known_missing', unsafe: false }], obsolete: [{ name: 'maybe' }], unresolvedCount: 1 },
+  });
+  assert.deepEqual(unresolvedWithMissing, {
+    status: 'out_of_sync',
+    missing: 1,
+    obsolete: 1,
+    unresolvedCount: 1,
+    cfgRel: 'sourcemod/dyn2.cfg',
+  });
+
+  // Existing cfg, unresolved === 0 and obsolete > 0 => out_of_sync
+  const obsoleteOnly = summarizeCvarSync({
+    hasSource: true,
+    cfgExists: true,
+    cfgRel: 'sourcemod/obs.cfg',
+    computed: { missing: [], obsolete: [{ name: 'old_cvar' }], unresolvedCount: 0 },
+  });
+  assert.deepEqual(obsoleteOnly, {
+    status: 'out_of_sync',
+    missing: 0,
+    obsolete: 1,
+    unresolvedCount: 0,
+    cfgRel: 'sourcemod/obs.cfg',
+  });
+
+  // Existing cfg, both 0 and unresolved === 0 => ok
+  const synced = summarizeCvarSync({
+    hasSource: true,
+    cfgExists: true,
+    cfgRel: 'sourcemod/ok.cfg',
+    computed: { missing: [], obsolete: [], unresolvedCount: 0 },
+  });
+  assert.deepEqual(synced, {
+    status: 'ok',
+    missing: 0,
+    obsolete: 0,
+    unresolvedCount: 0,
+    cfgRel: 'sourcemod/ok.cfg',
+  });
+});
+
+test('createSyncCache avoids re-reading unchanged files on second list() and invalidates when cfg or include changes', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-synccache-'));
+  try {
+    const gameDir = path.join(root, 'game');
+    const pluginsDir = path.join(gameDir, 'addons', 'sourcemod', 'plugins');
+    const disabledDir = path.join(pluginsDir, 'disabled');
+    const scriptingDir = path.join(gameDir, 'addons', 'sourcemod', 'scripting');
+    const cfgSmDir = path.join(gameDir, 'cfg', 'sourcemod');
+    const stagingDir = path.join(root, 'staging');
+    await fs.mkdir(disabledDir, { recursive: true });
+    await fs.mkdir(path.join(scriptingDir, 'demo'), { recursive: true });
+    await fs.mkdir(cfgSmDir, { recursive: true });
+    await fs.mkdir(stagingDir, { recursive: true });
+
+    await fs.writeFile(path.join(pluginsDir, 'demo.smx'), 'SMX');
+    const incPath = path.join(scriptingDir, 'demo', 'cvars.inc');
+    await fs.writeFile(incPath, 'void InitInc() { CreateConVar("demo_inc", "1", "Inc"); }\n');
+    await fs.writeFile(
+      path.join(scriptingDir, 'demo.sp'),
+      '#include "demo/cvars"\npublic void OnPluginStart() { CreateConVar("demo_main", "1", "Main"); AutoExecConfig(true, "demo"); }\n',
+    );
+    const cfgPath = path.join(cfgSmDir, 'demo.cfg');
+    await fs.writeFile(cfgPath, 'demo_main "1"\n');
+
+    const readLog = [];
+    const syncCache = createSyncCache({
+      maxEntries: 64,
+      readFileImpl: async (filePath) => {
+        readLog.push(path.basename(filePath));
+        return fs.readFile(filePath);
+      },
+    });
+
+    const paths = {
+      gameDir,
+      plugins: pluginsDir,
+      pluginsDisabled: disabledDir,
+      scripting: scriptingDir,
+      cfg: path.join(gameDir, 'cfg'),
+      stagingDir,
+    };
+    const pluginsSvc = createPlugins({ paths, syncCache });
+
+    // First list reads sp + inc + cfg
+    const res1 = await pluginsSvc.list();
+    assert.equal(res1.items.length, 1);
+    assert.deepEqual(res1.items[0].cfgSync, {
+      status: 'out_of_sync',
+      missing: 1,
+      obsolete: 0,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/demo.cfg',
+    });
+    assert.equal(readLog.length, 3);
+
+    // Second list with unchanged mtimes/sizes must NOT re-read any files
+    readLog.length = 0;
+    const res2 = await pluginsSvc.list();
+    assert.deepEqual(res2.items[0].cfgSync, res1.items[0].cfgSync);
+    assert.equal(readLog.length, 0);
+
+    // Update cfg file -> only cfg is re-read, and status becomes ok
+    await fs.writeFile(cfgPath, 'demo_main "1"\ndemo_inc "1"\n');
+    const future1 = new Date(Date.now() + 4000);
+    await fs.utimes(cfgPath, future1, future1);
+    readLog.length = 0;
+    const res3 = await pluginsSvc.list();
+    assert.deepEqual(res3.items[0].cfgSync, {
+      status: 'ok',
+      missing: 0,
+      obsolete: 0,
+      unresolvedCount: 0,
+      cfgRel: 'sourcemod/demo.cfg',
+    });
+    assert.deepEqual(readLog, ['demo.cfg']);
+
+    // Update include file -> source + include + cfg re-read and new cvar detected
+    await fs.writeFile(incPath, 'void InitInc() { CreateConVar("demo_inc", "1", "Inc"); CreateConVar("demo_inc2", "2", "Inc2"); }\n');
+    const future2 = new Date(Date.now() + 8000);
+    await fs.utimes(incPath, future2, future2);
+    readLog.length = 0;
+    const res4 = await pluginsSvc.list();
+    assert.equal(res4.items[0].cfgSync.status, 'out_of_sync');
+    assert.equal(res4.items[0].cfgSync.missing, 1);
+    assert.ok(readLog.includes('cvars.inc'));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

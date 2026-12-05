@@ -4,7 +4,8 @@ const fs = require('fs/promises');
 const path = require('path');
 const { assertPluginFileName, assertPluginRel, isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
-const { createMetaCache } = require('./plugin-meta');
+const { createMetaCache, createSyncCache } = require('./plugin-meta');
+const { listSourcemodCfgDir } = require('./plugin-cfg');
 
 const MAX_LIST_META_LEN = 200;
 const SKIP_PLUGIN_DIRS = new Set(['disabled', 'compiler_logs']);
@@ -159,9 +160,10 @@ async function moveReplace(src, dest) {
   }
 }
 
-function createPlugins({ paths, metaCache: providedMetaCache }) {
+function createPlugins({ paths, metaCache: providedMetaCache, syncCache: providedSyncCache, maxEditBytes }) {
   const { gameDir, plugins, pluginsDisabled, scripting, stagingDir: staging } = paths;
   const metaCache = providedMetaCache || createMetaCache({ maxEntries: 512 });
+  const syncCache = providedSyncCache || createSyncCache({ maxEntries: 512, maxBytes: maxEditBytes });
 
   function located(rel) {
     const parts = rel.split('/');
@@ -271,12 +273,14 @@ function createPlugins({ paths, metaCache: providedMetaCache }) {
       }
     }
 
+    const smCfgDir = await listSourcemodCfgDir(paths);
     const matchedRels = new Set();
     const items = [];
     for (const row of byBase.values()) {
       const matched = matchSource(sources, row.binaryName);
       let info = null;
       let infoResolved = null;
+      let cfgSync = null;
       if (matched) {
         matchedRels.add(matched.rel);
         const parsed = await metaCache.getInfo(matched.abs, matched.mtimeMs, matched.size);
@@ -292,6 +296,12 @@ function createPlugins({ paths, metaCache: providedMetaCache }) {
             version: Boolean(parsed.resolved?.version),
           };
         }
+        cfgSync = await syncCache.getCfgSync({
+          pluginRel: row.binaryName,
+          source: matched,
+          paths,
+          smCfgDir,
+        });
       }
       items.push({
         ...row,
@@ -301,6 +311,7 @@ function createPlugins({ paths, metaCache: providedMetaCache }) {
         hasSource: Boolean(matched),
         info,
         infoResolved,
+        cfgSync,
       });
     }
 
@@ -429,7 +440,7 @@ function createPlugins({ paths, metaCache: providedMetaCache }) {
     return { backup, gameRel };
   }
 
-  return { list, resolveSource, statBinary, deploy, setEnabled, rollback, metaCache };
+  return { list, resolveSource, statBinary, deploy, setEnabled, rollback, metaCache, syncCache };
 }
 
 module.exports = { createPlugins, matchSource };

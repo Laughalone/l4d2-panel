@@ -178,14 +178,14 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - **總覽**：RCON `status`（伺服器名稱、地圖、玩家）、人類玩家踢出／封禁（優先使用 SourceMod `sm_kick` / `sm_ban`，若無 `basecommands.smx` / `basebans.smx` 則回退 `kickid` / `banid` + `writeid`，支援選填原因與封禁時間並寫入稽核，Bot 不顯示操作按鈕）、更換地圖、啟動／停止專用伺服器、快捷命令（「插件清單」`sm plugins list`、「SourceMod 版本」`sm version`、「Metamod 版本」`meta version`、「Metamod 插件清單」`meta list`、「擴充模組清單」`sm exts list`，滑鼠懸停按鈕可檢視原始指令），以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。右上角提供「離開後台」按鈕返回公開首頁。
 - **啟動參數**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或開機自動啟動時才會套用。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
 - **開機自動啟動**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。
-- **插件**：以 `plugins\` 與 `plugins\disabled\` 中（支援最多 3 層子資料夾，自動略過 `disabled`、`compiler_logs` 與符號連結）的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，列表同時顯示從 `Plugin myinfo` 解析出的「作者」與「版本」（依檔案修改時間與大小快取，並支援搜尋篩選），未對應插件的 `.sp` 收納於下方折疊區。每個已啟用插件提供「重載」（RCON `sm plugins reload`）與「停用」（先 `unload` 再移入 `disabled`），已停用插件提供「啟用」（先移回 `plugins` 再 `load`），並顯示指令與 RCON 輸出。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「基本資訊」、「原始碼」與「設定檔」之間切換：檢視 `myinfo` 與檔案狀態、線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub，以及解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）與「與原始碼同步」參數（新增缺少的 cvar、移除已廢棄項目或直接由源碼建立設定檔）。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
+- **插件**：以 `plugins\` 與 `plugins\disabled\` 中（支援最多 3 層子資料夾，自動略過 `disabled`、`compiler_logs` 與符號連結）的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，列表同時顯示從 `Plugin myinfo` 解析出的「作者」與「版本」、以及與設定檔比對後的「設定檔未同步」／「比對不確定」狀態徽章（依檔案、include 與設定檔的修改時間與大小快取，並支援搜尋框與「只顯示設定檔未同步」篩選），未對應插件的 `.sp` 收納於下方折疊區。每個已啟用插件提供「重載」（RCON `sm plugins reload`）與「停用」（先 `unload` 再移入 `disabled`），已停用插件提供「啟用」（先移回 `plugins` 再 `load`），並顯示指令與 RCON 輸出。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「基本資訊」、「原始碼」、「設定檔」與「其他設定檔」之間切換：檢視 `myinfo` 與檔案狀態、線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub、解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）與「與原始碼同步」參數（新增缺少的 cvar、移除已廢棄項目或直接由源碼建立設定檔），以及連結並檢視／編輯插件位於 `data\`、`configs\`、`gamedata\`、`cfg\` 等處的其他設定檔。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
 - **檔案**：可瀏覽整個 `left4dead2` 遊戲目錄樹（既有設定檔只列出舊版 `editorRoots` 也可直接瀏覽整個遊戲目錄），自動封鎖 `.git` 與符號連結／目錄連接點跳脫。文字類檔案（`.cfg`、`.txt`、`.ini`、`.vdf`、`.kv`、`.nut`、`.sp`、`.inc`、`.json`、`.xml`、`.yml`、`.md`、`.log`、`.cfg.bak` 等，以及無副檔名的純文字檔）在大小上限（預設 1.5 MB）內可直接開啟；非 UTF-8 編碼採唯讀檢視；二進位、不支援類型或過大的檔案僅顯示基本資訊（大小、修改時間），不會直接開啟或報錯。**僅擁有者（`owner`）可修改檔案與推送到遠端**，操作員（`operator`）僅能唯讀瀏覽（嘗試儲存、預覽差異或推送會回傳 `403 FORBIDDEN` 並記錄於稽核 `file.denied`）。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案；**推送是獨立按鈕**，不會在儲存時一起執行。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
 - **HTTPS 憑證**：**僅擁有者（`owner`）可使用**，操作員不會看到此分頁且無法存取 `/api/tls*` API（嘗試存取會回傳 `403 FORBIDDEN` 並記錄於稽核 `tls.denied`）。透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
 - **帳號管理**：擁有者專屬功能，可建立、重設與刪除操作員帳號，並支援首次登入強制改密碼、自行變更密碼與工作階段立即失效。
 - **稽核**：每個寫入動作記錄誰（使用者欄位）、何時、做了什麼，並支援依使用者篩選。檔案內容、密碼、雜湊、RCON 密碼與 DuckDNS token 不會寫進稽核。
 
-編譯輸出在 `data\staging`。備份清單在 `data\backups\manifest.json`，檔案在 `data\backups\files\`。稽核在 `data\audit.jsonl`。
+編譯輸出在 `data\staging`。備份清單在 `data\backups\manifest.json`，檔案在 `data\backups\files\`。插件額外設定檔連結清單在 `data\plugin-files.json`。稽核在 `data\audit.jsonl`。
 
 提交時只會加入允許編輯的那個檔，不會 `git add -A`，所以 sqlite 等執行期檔案不會被一起提交。若追蹤中的檔案有本機修改，快轉拉取會失敗，面板不會自動 stash。
 
@@ -213,6 +213,12 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
   - 不是一般 `cvar 值` 格式的行（例如 KeyValues 區塊、大括號、值裡本身含引號的行）只會顯示、不能修改，也不會被列為已廢棄項目。
   - 非 UTF-8 編碼的 `.sp` 或 `.cfg`（例如以 GBK／Big5 存檔）只能檢視，面板會拒絕儲存以免亂碼，請先在電腦上轉成 UTF-8。
   - 儲存前會自動建立備份（`plugin-cfg`）並寫入稽核（`plugin.cfg.save`）。可勾選「同時透過 RCON 即時套用」（送出 `<cvar> "<值>"` 並寫入稽核 `plugin.cfg.apply`）；若未即時套用，設定會在換圖或伺服器重啟後生效。
+  - **列表設定檔未同步徽章與篩選**：插件列表與詳情標題列會以與「設定檔」分頁相同的比對規則（`AutoExecConfig` 或依名稱回退比對、`.sp` 含雙引號本機 `#include` 的 `CreateConVar`、排除 `FCVAR_DONTRECORD`）即時標註狀態：缺少參數、多出可編輯廢棄參數、或缺少設定檔但源碼有可建立參數時顯示「設定檔未同步」徽章（滑鼠懸停顯示「缺 N 項、多 M 項」等詳細提示）；若原始碼含無法靜態解析的參數名稱且無明確缺少項，則顯示淡色「比對不確定」徽章而不誤判為未同步。比對結果依 `.sp`、include 與 `.cfg` 的修改時間及大小快取，避免重複讀檔；在設定檔分頁同步、建立或儲存後會自動重新整理列表。搜尋列旁提供「只顯示設定檔未同步」核取方塊，可與文字搜尋同時搭配篩選。
+- **其他設定檔（附加額外檔案至插件）**：
+  - 某些插件在 `addons\sourcemod\data\`、`configs\`、`gamedata\` 或 `cfg\` 下還有額外的設定、KeyValues 或 `.ini` 檔。開啟插件抽屜後可切換至「其他設定檔」分頁管理這些關聯檔案；連結清單儲存在 `data\plugin-files.json`（與檔案分頁套用相同路徑安全規則：僅限遊戲目錄內一般檔案，封鎖 `.git` 與符號連結跳脫）。
+  - 面板會依插件名稱掃描 `data`、`configs`、`gamedata`、`cfg` 目錄，並從 `.sp` 的 `BuildPath(Path_SM, ...)` 與路徑字串常值推估「可能的相關檔案」（排除主設定檔與已連結檔案，最多 20 筆），供使用者一鍵「加入」，不會自動連結；也可點選「從檔案樹加入」瀏覽整個遊戲目錄樹選擇檔案。
+  - 點選已連結檔案的「開啟」可在抽屜內直接檢視或編輯（若為一般 cvar 設定檔會以表格呈現，其餘文字檔以文字編輯器開啟，二進位／過大／非 UTF-8 檔則唯讀或僅顯示資訊）。若磁碟上的檔案已移除，仍會保留於清單中標示「找不到檔案」，方便手動「移除連結」；「移除連結」只會解除該插件與檔案的關聯，**絕不會刪除磁碟上的檔案**。
+  - 擁有者與操作員皆可檢視、連結與取消連結（稽核 `plugin.files.link`、`plugin.files.unlink`）；**僅擁有者（`owner`）可儲存修改**（操作員送出儲存會回傳 `403 FORBIDDEN` 並記錄於稽核 `file.denied`），儲存前會先自動建立備份（`plugin-file-save`）、核對雜湊與修改時間、保留 BOM／換行格式，並寫入稽核（`plugin.files.save`）。
 
 ## 帳號管理
 
