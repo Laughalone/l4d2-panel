@@ -63,7 +63,27 @@ function createSessions({ file, ttlMs, now = () => Date.now() }) {
     });
   }
 
-  return { load, create, get, destroy };
+  function destroyAllFor(username, { exceptToken = null } = {}) {
+    return exclusive(async () => {
+      if (typeof username !== 'string' || !username) return 0;
+      const key = username.toLowerCase();
+      const keepHash = typeof exceptToken === 'string' && /^[a-f0-9]{64}$/.test(exceptToken)
+        ? tokenHash(exceptToken)
+        : null;
+      let removed = 0;
+      for (const [hash, row] of Object.entries(sessions)) {
+        if (keepHash && hash === keepHash) continue;
+        if (row && typeof row.username === 'string' && row.username.toLowerCase() === key) {
+          delete sessions[hash];
+          removed += 1;
+        }
+      }
+      if (removed > 0) await save();
+      return removed;
+    });
+  }
+
+  return { load, create, get, destroy, destroyAllFor };
 }
 
 module.exports = { createSessions };

@@ -3,12 +3,16 @@
   const FALLBACK_STATUS_MS = 15000;
   const MIN_STATUS_DELAY_MS = 1000;
   const STATUS_JITTER_MS = 500;
-  const ADMIN_VIEWS = ['dashboard', 'plugins', 'files', 'logs', 'tls', 'audit'];
+  const ADMIN_VIEWS = ['dashboard', 'plugins', 'files', 'logs', 'tls', 'accounts', 'audit'];
   const state = {
     mode: 'public',
     user: null,
     csrf: '',
     me: null,
+    mustChangePassword: false,
+    changePassForced: false,
+    accounts: [],
+    auditUser: '',
     mapsLoaded: false,
     view: 'dashboard',
     logTimer: null,
@@ -56,6 +60,12 @@
     'tls.settings': '儲存 HTTPS 設定',
     'tls.issue': '申請 HTTPS 憑證',
     'duckdns.update': '更新 DuckDNS IP',
+    'account.create': '建立帳號',
+    'account.delete': '刪除帳號',
+    'account.reset_password': '重設密碼',
+    'account.password_change': '變更密碼',
+    'account.forced_change_completed': '完成強制變更密碼',
+    'account.denied': '拒絕帳號管理存取',
   };
 
   function toast(message, kind) {
@@ -108,6 +118,13 @@
       if (data.code !== 'BAD_PASSWORD') handleAuthExpired();
       const err = new Error(data.error || '尚未登入');
       err.status = 401;
+      err.code = data.code;
+      throw err;
+    }
+    if (res.status === 403 && data.code === 'PASSWORD_CHANGE_REQUIRED') {
+      enforceForcedPasswordChange();
+      const err = new Error(data.error || '請先變更密碼。');
+      err.status = 403;
       err.code = data.code;
       throw err;
     }
@@ -396,11 +413,93 @@
     $('username').focus();
   }
 
+  function roleLabel(role) {
+    if (role === 'owner') return '擁有者';
+    if (role === 'operator') return '操作員';
+    return role || '—';
+  }
+
+  function clearGeneratedPasswordModal() {
+    if ($('genPassInput')) $('genPassInput').value = '';
+    if ($('genPassAccount')) $('genPassAccount').textContent = '';
+  }
+
+  function closeGeneratedPasswordModal() {
+    clearGeneratedPasswordModal();
+    const dialog = $('generatedPasswordDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openGeneratedPasswordModal({ title, username, password }) {
+    $('genPassTitle').textContent = title || '一次性密碼';
+    $('genPassAccount').textContent = `帳號：${username}`;
+    $('genPassInput').value = password || '';
+    const dialog = $('generatedPasswordDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    $('genPassInput').focus();
+    $('genPassInput').select();
+  }
+
+  function clearChangePasswordInputs() {
+    if ($('changeCurrentPass')) $('changeCurrentPass').value = '';
+    if ($('changeNewPass')) $('changeNewPass').value = '';
+    if ($('changeConfirmPass')) $('changeConfirmPass').value = '';
+    if ($('changePassError')) {
+      $('changePassError').hidden = true;
+      $('changePassError').textContent = '';
+    }
+  }
+
+  function closeChangePasswordModal() {
+    state.changePassForced = false;
+    clearChangePasswordInputs();
+    const dialog = $('changePasswordDialog');
+    if (dialog && dialog.open) dialog.close();
+  }
+
+  function openChangePasswordModal({ forced = false } = {}) {
+    state.changePassForced = Boolean(forced);
+    clearChangePasswordInputs();
+    $('changePassTitle').textContent = forced ? '請先變更密碼' : '變更密碼';
+    $('changePassNotice').hidden = !forced;
+    $('changePassCancel').hidden = forced;
+    $('changePassLogout').hidden = !forced;
+    const dialog = $('changePasswordDialog');
+    if (dialog && !dialog.open) dialog.showModal();
+    $('changeCurrentPass').focus();
+  }
+
+  function enforceForcedPasswordChange() {
+    state.mustChangePassword = true;
+    if (state.me && state.me.user) state.me.user.mustChangePassword = true;
+    stopStatus();
+    stopLogs();
+    stopUpdatePoll();
+    stopPublicStatus();
+    closeLoginModal();
+    if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
+    closeGeneratedPasswordModal();
+    $('publicView').hidden = true;
+    $('appView').hidden = false;
+    document.querySelectorAll('[data-view]').forEach((el) => {
+      el.hidden = true;
+    });
+    openChangePasswordModal({ forced: true });
+  }
+
   function clearSessionState() {
     state.user = null;
     state.csrf = '';
     state.me = null;
+    state.mustChangePassword = false;
+    state.changePassForced = false;
+    state.accounts = [];
+    state.auditUser = '';
     state.mapsLoaded = false;
+    if ($('navAccounts')) $('navAccounts').hidden = true;
+    if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
+    closeGeneratedPasswordModal();
+    closeChangePasswordModal();
   }
 
   function showPublic() {
@@ -408,6 +507,8 @@
     stopStatus();
     stopLogs();
     stopUpdatePoll();
+    closeChangePasswordModal();
+    closeGeneratedPasswordModal();
     $('appView').hidden = true;
     $('publicView').hidden = false;
     updatePublicAdminButton();
@@ -424,9 +525,11 @@
     state.user = me.user.username;
     state.csrf = me.csrfToken;
     state.me = me;
-    $('who').textContent = state.user;
+    state.mustChangePassword = Boolean(me.user.mustChangePassword);
+    $('who').textContent = `${state.user}（${roleLabel(me.user.role)}）`;
     $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
     $('versionPill').textContent = `版本 ${me.version || '—'}`;
+    if ($('navAccounts')) $('navAccounts').hidden = !me.canManageAccounts;
     updatePublicAdminButton();
   }
 
@@ -436,7 +539,15 @@
     closeLoginModal();
     $('publicView').hidden = true;
     $('appView').hidden = false;
-    $('who').textContent = state.user;
+    if (state.me && state.me.user) {
+      $('who').textContent = `${state.user}（${roleLabel(state.me.user.role)}）`;
+    } else {
+      $('who').textContent = state.user || '';
+    }
+    if (state.mustChangePassword) {
+      enforceForcedPasswordChange();
+      return;
+    }
     route();
     refreshUpdate().catch(() => {});
     startUpdatePoll();
@@ -453,6 +564,10 @@
     const target = hashView();
     if (target) {
       if (state.user) {
+        if (state.mustChangePassword) {
+          enforceForcedPasswordChange();
+          return;
+        }
         if (state.mode !== 'admin') showApp();
         else route();
       } else {
@@ -501,8 +616,16 @@
   }
 
   function route() {
+    if (state.mustChangePassword) {
+      enforceForcedPasswordChange();
+      return;
+    }
     const name = (location.hash || '#/dashboard').replace(/^#\//, '');
-    const view = ['dashboard', 'plugins', 'files', 'logs', 'tls', 'audit'].includes(name) ? name : 'dashboard';
+    let view = ADMIN_VIEWS.includes(name) ? name : 'dashboard';
+    if (view === 'accounts' && !(state.me && state.me.canManageAccounts)) {
+      view = 'dashboard';
+      history.replaceState(null, '', '/#/dashboard');
+    }
     state.view = view;
     document.querySelectorAll('[data-view]').forEach((el) => {
       el.hidden = el.dataset.view !== view;
@@ -521,6 +644,7 @@
     if (view === 'files') loadFileRoots();
     if (view === 'logs') loadLogList();
     if (view === 'tls') loadTls();
+    if (view === 'accounts') loadAccounts();
     if (view === 'audit') loadAudit();
   }
 
@@ -1242,11 +1366,12 @@
     };
   }
 
-  function openTlsAuth({ title, body, confirmLabel, onSubmit }) {
+  function openTlsAuth({ title, body, confirmLabel, danger, onSubmit }) {
     state.tlsAuthAction = onSubmit;
     $('tlsAuthTitle').textContent = title;
     $('tlsAuthBody').textContent = body;
     $('tlsAuthConfirm').textContent = confirmLabel || '確定';
+    $('tlsAuthConfirm').className = danger ? 'danger' : 'primary';
     $('tlsAuthPassword').value = '';
     $('tlsAuthError').hidden = true;
     $('tlsAuthError').textContent = '';
@@ -1325,16 +1450,191 @@
     });
   }
 
+  function renderAccounts() {
+    const body = $('accountsRows');
+    body.replaceChildren();
+    const list = Array.isArray(state.accounts) ? state.accounts : [];
+    $('accountsEmpty').hidden = list.length > 0;
+    for (const acc of list) {
+      const tr = document.createElement('tr');
+      const nameTd = document.createElement('td');
+      nameTd.textContent = acc.username;
+
+      const roleTd = document.createElement('td');
+      const roleBadge = document.createElement('span');
+      roleBadge.className = acc.role === 'owner' ? 'badge ok' : 'badge';
+      roleBadge.textContent = roleLabel(acc.role);
+      roleTd.appendChild(roleBadge);
+
+      const createdTd = document.createElement('td');
+      createdTd.textContent = formatTime(acc.createdAt);
+
+      const lastLoginTd = document.createElement('td');
+      lastLoginTd.textContent = formatTime(acc.lastLoginAt);
+
+      const mustTd = document.createElement('td');
+      if (acc.mustChangePassword) {
+        const badge = document.createElement('span');
+        badge.className = 'badge warn';
+        badge.textContent = '是';
+        mustTd.appendChild(badge);
+      } else {
+        mustTd.textContent = '否';
+      }
+
+      const actionsTd = document.createElement('td');
+      if (acc.role === 'operator') {
+        const wrap = document.createElement('div');
+        wrap.className = 'account-actions';
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'ghost';
+        resetBtn.textContent = '重設密碼';
+        resetBtn.addEventListener('click', () => handleAccountReset(acc.username));
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'danger';
+        delBtn.textContent = '刪除';
+        delBtn.addEventListener('click', () => handleAccountDelete(acc.username));
+        wrap.append(resetBtn, delBtn);
+        actionsTd.appendChild(wrap);
+      }
+
+      tr.append(nameTd, roleTd, createdTd, lastLoginTd, mustTd, actionsTd);
+      body.appendChild(tr);
+    }
+  }
+
+  async function loadAccounts() {
+    if (!(state.me && state.me.canManageAccounts)) return;
+    try {
+      const data = await api('/api/accounts');
+      state.accounts = data.accounts || [];
+      renderAccounts();
+    } catch (err) {
+      if (err.status !== 401 && err.code !== 'PASSWORD_CHANGE_REQUIRED') banner(err.message);
+    }
+  }
+
+  function handleAccountCreate(event) {
+    event.preventDefault();
+    const username = $('newAccountUsername').value.trim();
+    if (!username) {
+      toast('請輸入新帳號名稱。', 'bad');
+      return;
+    }
+    openTlsAuth({
+      title: '建立操作員帳號',
+      body: `即將建立操作員帳號「${username}」，系統會自動產生一次性密碼，該帳號首次登入時必須變更密碼。請再輸入您的面板密碼。`,
+      confirmLabel: '確認建立',
+      onSubmit: async (password) => {
+        const data = await api('/api/accounts', {
+          method: 'POST',
+          allow401: true,
+          body: { username, password },
+        });
+        $('newAccountUsername').value = '';
+        await loadAccounts();
+        toast(`已建立操作員帳號 ${data.account.username}。`, 'ok');
+        return () => openGeneratedPasswordModal({
+          title: '操作員帳號已建立',
+          username: data.account.username,
+          password: data.generatedPassword,
+        });
+      },
+    });
+  }
+
+  function handleAccountReset(username) {
+    openTlsAuth({
+      title: '重設操作員密碼',
+      body: `即將為帳號「${username}」產生新的一次性密碼，並立即登出該帳號所有工作階段。下次登入時必須變更密碼。請再輸入您的面板密碼。`,
+      confirmLabel: '確認重設',
+      onSubmit: async (password) => {
+        const data = await api(`/api/accounts/${encodeURIComponent(username)}/reset-password`, {
+          method: 'POST',
+          allow401: true,
+          body: { password },
+        });
+        await loadAccounts();
+        toast(`已重設 ${username} 的密碼。`, 'ok');
+        return () => openGeneratedPasswordModal({
+          title: '已重設一次性密碼',
+          username: data.username || username,
+          password: data.generatedPassword,
+        });
+      },
+    });
+  }
+
+  function handleAccountDelete(username) {
+    openTlsAuth({
+      title: '刪除操作員帳號',
+      body: `確定要刪除操作員帳號「${username}」？該帳號的所有工作階段會立即失效且無法復原。請再輸入您的面板密碼。`,
+      confirmLabel: '確認刪除',
+      danger: true,
+      onSubmit: async (password) => {
+        await api(`/api/accounts/${encodeURIComponent(username)}`, {
+          method: 'DELETE',
+          allow401: true,
+          body: { password },
+        });
+        await loadAccounts();
+        toast(`已刪除帳號 ${username}。`, 'ok');
+      },
+    });
+  }
+
+  function formatAuditDetail(entry) {
+    const detail = entry.detail || {};
+    if (typeof entry.action === 'string' && entry.action.startsWith('account.')) {
+      const parts = [];
+      if (detail.target) parts.push(`目標：${detail.target}`);
+      if (detail.role) parts.push(`角色：${roleLabel(detail.role)}`);
+      if (detail.code) parts.push(`代碼：${detail.code}`);
+      if (detail.method && detail.path) parts.push(`${detail.method} ${detail.path}`);
+      if (parts.length > 0) return parts.join('，');
+      return '—';
+    }
+    return JSON.stringify(detail);
+  }
+
+  function updateAuditUserFilter(users) {
+    const select = $('auditUserFilter');
+    if (!select) return;
+    const current = state.auditUser;
+    const list = Array.isArray(users) ? [...users] : [];
+    if (current && !list.some((u) => u.toLowerCase() === current.toLowerCase())) {
+      list.push(current);
+    }
+    select.replaceChildren();
+    const allOpt = document.createElement('option');
+    allOpt.value = '';
+    allOpt.textContent = '全部使用者';
+    select.appendChild(allOpt);
+    for (const u of list) {
+      const opt = document.createElement('option');
+      opt.value = u;
+      opt.textContent = u;
+      select.appendChild(opt);
+    }
+    select.value = current;
+  }
+
   async function loadAudit() {
     try {
-      const data = await api('/api/audit?limit=200');
+      const query = state.auditUser
+        ? `/api/audit?limit=200&user=${encodeURIComponent(state.auditUser)}`
+        : '/api/audit?limit=200';
+      const data = await api(query);
+      updateAuditUserFilter(data.users || []);
       const body = $('auditRows');
       body.replaceChildren();
       $('auditEmpty').hidden = data.entries.length > 0;
       for (const entry of data.entries) {
         const tr = document.createElement('tr');
         const detail = document.createElement('td');
-        detail.textContent = JSON.stringify(entry.detail || {});
+        detail.textContent = formatAuditDetail(entry);
         const cells = [formatTime(entry.ts), entry.user || '—', entry.ip || '', ACTIONS[entry.action] || entry.action, entry.ok ? '成功' : '失敗'];
         for (const value of cells) {
           const td = document.createElement('td');
@@ -1345,7 +1645,7 @@
         body.appendChild(tr);
       }
     } catch (err) {
-      if (err.status !== 401) banner(err.message);
+      if (err.status !== 401 && err.code !== 'PASSWORD_CHANGE_REQUIRED') banner(err.message);
     }
   }
 
@@ -1606,7 +1906,7 @@
     }
   });
 
-  $('logoutBtn').addEventListener('click', async () => {
+  async function performLogout() {
     try {
       await api('/api/logout', { method: 'POST', body: {} });
     } catch {
@@ -1615,10 +1915,104 @@
     clearSessionState();
     if (location.hash) history.replaceState(null, '', '/');
     showPublic();
+  }
+
+  $('logoutBtn').addEventListener('click', performLogout);
+  $('changePassLogout').addEventListener('click', performLogout);
+  $('changePasswordBtn').addEventListener('click', () => {
+    openChangePasswordModal({ forced: state.mustChangePassword });
+  });
+  $('changePassCancel').addEventListener('click', () => {
+    if (state.changePassForced) return;
+    closeChangePasswordModal();
+  });
+  $('changePasswordDialog').addEventListener('cancel', (event) => {
+    if (state.changePassForced) event.preventDefault();
+  });
+  $('changePasswordDialog').addEventListener('close', () => {
+    clearChangePasswordInputs();
+  });
+  $('changePasswordForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const currentPassword = $('changeCurrentPass').value;
+    const newPassword = $('changeNewPass').value;
+    const confirmPassword = $('changeConfirmPass').value;
+    const errEl = $('changePassError');
+    errEl.hidden = true;
+    errEl.textContent = '';
+    if (newPassword.length < 10) {
+      errEl.hidden = false;
+      errEl.textContent = '新密碼長度至少需要 10 個字元。';
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      errEl.hidden = false;
+      errEl.textContent = '兩次輸入的新密碼不相同。';
+      return;
+    }
+    const wasForced = state.changePassForced || state.mustChangePassword;
+    $('changePassSubmit').disabled = true;
+    try {
+      await api('/api/account/password', {
+        method: 'POST',
+        allow401: true,
+        body: { currentPassword, newPassword },
+      });
+      state.mustChangePassword = false;
+      state.changePassForced = false;
+      closeChangePasswordModal();
+      toast('密碼已更新。', 'ok');
+      if (wasForced) {
+        const me = await api('/api/me');
+        applyMe(me);
+        if (!hashView()) history.pushState(null, '', '/#/dashboard');
+        showApp();
+      }
+    } catch (err) {
+      if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
+        closeChangePasswordModal();
+        handleAuthExpired();
+        return;
+      }
+      errEl.hidden = false;
+      errEl.textContent = err.message;
+    } finally {
+      $('changePassSubmit').disabled = false;
+    }
+  });
+
+  $('accountsRefresh').addEventListener('click', loadAccounts);
+  $('accountCreateForm').addEventListener('submit', handleAccountCreate);
+  $('genPassCloseBtn').addEventListener('click', closeGeneratedPasswordModal);
+  $('generatedPasswordDialog').addEventListener('close', clearGeneratedPasswordModal);
+  $('genPassCopyBtn').addEventListener('click', async () => {
+    const input = $('genPassInput');
+    const value = input.value;
+    if (!value) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(value);
+      } else {
+        input.focus();
+        input.select();
+        document.execCommand('copy');
+      }
+      toast('已複製一次性密碼。', 'ok');
+    } catch {
+      try {
+        input.focus();
+        input.select();
+        document.execCommand('copy');
+        toast('已複製一次性密碼。', 'ok');
+      } catch {
+        toast('無法自動複製，請手動選取複製。', 'bad');
+      }
+    }
   });
 
   document.querySelectorAll('[data-nav]').forEach((button) => {
     button.addEventListener('click', () => {
+      if (state.mustChangePassword) return;
       location.hash = `#/${button.dataset.nav}`;
     });
   });
@@ -1752,6 +2146,10 @@
   });
   $('logFollow').addEventListener('change', followLogs);
   $('auditRefresh').addEventListener('click', loadAudit);
+  $('auditUserFilter').addEventListener('change', () => {
+    state.auditUser = $('auditUserFilter').value;
+    loadAudit();
+  });
   $('tlsRefresh').addEventListener('click', loadTls);
   $('tlsForm').addEventListener('submit', handleTlsSave);
   $('tlsIssueBtn').addEventListener('click', handleTlsIssue);
@@ -1759,6 +2157,10 @@
     $('tlsAuthPassword').value = '';
     state.tlsAuthAction = null;
     $('tlsAuthDialog').close();
+  });
+  $('tlsAuthDialog').addEventListener('close', () => {
+    $('tlsAuthPassword').value = '';
+    state.tlsAuthAction = null;
   });
   $('tlsAuthForm').addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -1770,10 +2172,11 @@
     $('tlsAuthConfirm').textContent = '處理中…';
     $('tlsAuthError').hidden = true;
     try {
-      await action(password);
+      const afterClose = await action(password);
       $('tlsAuthPassword').value = '';
       state.tlsAuthAction = null;
       $('tlsAuthDialog').close();
+      if (typeof afterClose === 'function') afterClose();
     } catch (err) {
       if (err.status === 401 && err.code === 'AUTH_REQUIRED') {
         $('tlsAuthDialog').close();

@@ -72,6 +72,29 @@ test('set-password script writes a verifiable hash', async () => {
   await users.load();
   const user = await users.verify('admin', 'correcthorsebattery');
   assert.equal(user.username, 'admin');
+  assert.equal(user.role, 'owner');
+  assert.equal(user.mustChangePassword, false);
   assert.equal(await users.verify('admin', 'not-the-password'), null);
+
+  // Existing operator keeps role and clears mustChangePassword when updated via set-password CLI.
+  await users.createOperator({ username: 'opcli', createdBy: 'admin' });
+  assert.equal((await users.get('opcli')).mustChangePassword, true);
+  const child2 = spawn(process.execPath, [path.join(__dirname, '..', 'scripts', 'set-password.js'), 'opcli'], {
+    cwd: dir,
+    env: { ...process.env, PANEL_CONFIG: configPath },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr2 = '';
+  child2.stderr.on('data', (chunk) => {
+    stderr2 += chunk.toString();
+  });
+  child2.stdin.end('operatornewpassword123\n');
+  const code2 = await new Promise((resolve) => child2.on('close', resolve));
+  assert.equal(code2, 0, stderr2);
+  await users.load();
+  const opVerified = await users.verify('opcli', 'operatornewpassword123');
+  assert.equal(opVerified.username, 'opcli');
+  assert.equal(opVerified.role, 'operator');
+  assert.equal(opVerified.mustChangePassword, false);
   await fs.rm(dir, { recursive: true, force: true });
 });

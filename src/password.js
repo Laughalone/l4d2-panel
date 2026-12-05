@@ -57,10 +57,37 @@ function assertPasswordPolicy(password, username) {
   }
 }
 
+const GEN_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const GEN_LOWER = 'abcdefghijkmnopqrstuvwxyz';
+const GEN_DIGITS = '23456789';
+const GEN_ALL = GEN_UPPER + GEN_LOWER + GEN_DIGITS;
+
+function generatePassword(length = 20) {
+  const targetLen = Math.max(20, Number.isInteger(length) ? length : 20);
+  const chars = [
+    GEN_UPPER[crypto.randomInt(GEN_UPPER.length)],
+    GEN_LOWER[crypto.randomInt(GEN_LOWER.length)],
+    GEN_DIGITS[crypto.randomInt(GEN_DIGITS.length)],
+  ];
+  while (chars.length < targetLen) {
+    chars.push(GEN_ALL[crypto.randomInt(GEN_ALL.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  const password = chars.join('');
+  assertPasswordPolicy(password);
+  return password;
+}
+
 module.exports = {
   SCRYPT,
   hashPassword,
   verifyPassword,
   assertUsername,
   assertPasswordPolicy,
+  generatePassword,
 };

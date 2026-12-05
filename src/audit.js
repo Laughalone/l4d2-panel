@@ -25,13 +25,14 @@ function createAudit(file, { maxBytes = 8 * 1024 * 1024 } = {}) {
     return exclusive(async () => {
       await fs.mkdir(path.dirname(file), { recursive: true });
       await rotateIfNeeded();
-      const line = `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`;
+      const raw = entry && typeof entry === 'object' ? entry : {};
+      const user = typeof raw.user === 'string' && raw.user.trim() ? raw.user.trim() : 'unknown';
+      const line = `${JSON.stringify({ ts: new Date().toISOString(), ...raw, user })}\n`;
       await fs.appendFile(file, line, 'utf8');
     });
   }
 
-  async function read(limit = 200) {
-    const cap = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+  async function readRows() {
     let text = '';
     try {
       const fh = await fs.open(file, 'r');
@@ -61,10 +62,42 @@ function createAudit(file, { maxBytes = 8 * 1024 * 1024 } = {}) {
         // Ignore a torn final line.
       }
     }
-    return rows.slice(-cap).reverse();
+    return rows;
   }
 
-  return { write, read };
+  async function query({ limit = 200, user = '', action = '' } = {}) {
+    const cap = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const rows = await readRows();
+    const userMap = new Map();
+    for (const row of rows) {
+      const actor = typeof row?.user === 'string' ? row.user.trim() : '';
+      if (!actor) continue;
+      const key = actor.toLowerCase();
+      if (!userMap.has(key)) userMap.set(key, actor);
+    }
+    const users = [...userMap.values()].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+
+    const userFilter = typeof user === 'string' ? user.trim().toLowerCase() : '';
+    const actionFilter = typeof action === 'string' ? action.trim() : '';
+    let filtered = rows;
+    if (userFilter) {
+      filtered = filtered.filter((row) => typeof row?.user === 'string' && row.user.trim().toLowerCase() === userFilter);
+    }
+    if (actionFilter) {
+      filtered = filtered.filter((row) => typeof row?.action === 'string' && row.action.startsWith(actionFilter));
+    }
+    return {
+      entries: filtered.slice(-cap).reverse(),
+      users,
+    };
+  }
+
+  async function read(limit = 200) {
+    const { entries } = await query({ limit });
+    return entries;
+  }
+
+  return { write, read, query };
 }
 
 module.exports = { createAudit };

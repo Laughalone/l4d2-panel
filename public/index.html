@@ -68,6 +68,7 @@
         <button id="updateCheckBtn" class="ghost" type="button">檢查更新</button>
         <span id="connPill" class="pill">連線中</span>
         <span id="who" class="muted"></span>
+        <button id="changePasswordBtn" class="ghost" type="button">變更密碼</button>
         <button id="publicHomeBtn" class="ghost" type="button">公開首頁</button>
         <button id="logoutBtn" class="ghost" type="button">登出</button>
       </div>
@@ -79,6 +80,7 @@
         <button type="button" data-nav="files">檔案</button>
         <button type="button" data-nav="logs">日誌</button>
         <button type="button" data-nav="tls">HTTPS 憑證</button>
+        <button id="navAccounts" type="button" data-nav="accounts" hidden>帳號管理</button>
         <button type="button" data-nav="audit">稽核</button>
       </nav>
       <main>
@@ -374,10 +376,50 @@
           </form>
         </section>
 
+        <section data-view="accounts" hidden>
+          <div class="section-head">
+            <h2>帳號管理</h2>
+            <button id="accountsRefresh" class="ghost" type="button">重新整理</button>
+          </div>
+          <p class="muted">僅擁有者可建立、重設或刪除操作員帳號。新帳號或重設後的帳號會產生一次性密碼，首次登入時必須變更密碼。</p>
+          <form id="accountCreateForm" class="card">
+            <h3>建立操作員帳號</h3>
+            <p class="muted small">帳號只可使用英數、點（.）、底線（_）與減號（-），長度 1 到 32。建立時需要重新輸入您的面板密碼。</p>
+            <div class="row account-create-row">
+              <input id="newAccountUsername" placeholder="輸入新帳號名稱" autocomplete="off" spellcheck="false" maxlength="32" required>
+              <button id="accountCreateBtn" class="primary" type="submit">建立帳號</button>
+            </div>
+          </form>
+          <div class="card">
+            <h3>面板帳號列表</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>帳號</th>
+                    <th>角色</th>
+                    <th>建立時間</th>
+                    <th>最後登入</th>
+                    <th>必須變更密碼</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="accountsRows"></tbody>
+              </table>
+            </div>
+            <p id="accountsEmpty" class="muted" hidden>目前沒有帳號資料。</p>
+          </div>
+        </section>
+
         <section data-view="audit" hidden>
           <div class="section-head">
             <h2>稽核</h2>
-            <button id="auditRefresh" class="ghost" type="button">重新整理</button>
+            <div class="row">
+              <select id="auditUserFilter" class="compact-select" aria-label="篩選使用者">
+                <option value="">全部使用者</option>
+              </select>
+              <button id="auditRefresh" class="ghost" type="button">重新整理</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
@@ -480,6 +522,41 @@
       <div class="row end">
         <button id="diffCancel" class="ghost" type="button">取消</button>
         <button id="diffSave" class="primary" type="submit">確認儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="generatedPasswordDialog" class="narrow-dialog">
+    <form method="dialog" id="generatedPasswordForm">
+      <h3 id="genPassTitle">一次性密碼</h3>
+      <p id="genPassAccount" class="muted"></p>
+      <p class="banner warn">此密碼僅顯示這一次，關閉視窗後將無法再查詢或找回。請立即複製並安全交付給使用者。</p>
+      <label for="genPassInput">產生的密碼</label>
+      <div class="row copy-row">
+        <input id="genPassInput" class="mono-input" type="text" readonly autocomplete="off" spellcheck="false">
+        <button id="genPassCopyBtn" class="primary" type="button">複製</button>
+      </div>
+      <div class="row end">
+        <button id="genPassCloseBtn" class="ghost" type="button">我已記下，關閉</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="changePasswordDialog" class="narrow-dialog">
+    <form id="changePasswordForm">
+      <h3 id="changePassTitle">變更密碼</h3>
+      <p id="changePassNotice" class="banner warn" hidden>首次登入或密碼已重設，您必須先設定新密碼才能繼續使用面板。</p>
+      <label for="changeCurrentPass">目前密碼</label>
+      <input id="changeCurrentPass" type="password" autocomplete="current-password" required>
+      <label for="changeNewPass">新密碼（至少 10 個字元，不可與帳號或目前密碼相同）</label>
+      <input id="changeNewPass" type="password" autocomplete="new-password" minlength="10" maxlength="200" required>
+      <label for="changeConfirmPass">確認新密碼</label>
+      <input id="changeConfirmPass" type="password" autocomplete="new-password" minlength="10" maxlength="200" required>
+      <p id="changePassError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="changePassLogout" class="ghost" type="button" hidden>登出</button>
+        <button id="changePassCancel" class="ghost" type="button">取消</button>
+        <button id="changePassSubmit" class="primary" type="submit">確認變更</button>
       </div>
     </form>
   </dialog>

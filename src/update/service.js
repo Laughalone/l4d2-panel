@@ -299,6 +299,7 @@ function createUpdateService({
   }
 
   async function check({ manual = false, user = 'system', ip = '' } = {}) {
+    const actor = typeof user === 'string' && user.trim() ? user.trim() : (manual ? 'unknown' : 'system');
     await load();
     if (inflight) return inflight;
     inflight = (async () => {
@@ -339,7 +340,7 @@ function createUpdateService({
       await persist();
       if (manual) {
         await audit.write({
-          user,
+          user: actor,
           ip,
           action: 'update.check',
           ok: !state.error,
@@ -425,6 +426,7 @@ function createUpdateService({
   }
 
   async function beginApply({ user, ip }) {
+    const actor = typeof user === 'string' && user.trim() ? user.trim() : 'system';
     await load();
     if (applying || updaterRunning()) throw updateError('更新已在進行。', 'UPDATE_BUSY', 409);
     const view = publicStatus();
@@ -472,12 +474,12 @@ function createUpdateService({
         npmCi,
         keepBackups: config.update.keepBackups,
         healthTimeoutSec: config.update.healthTimeoutSec,
-        user,
+        user: actor,
       };
       await atomicWrite(pendingFile, `${JSON.stringify(manifest)}\n`);
       const updaterPid = await spawnUpdater(pendingFile);
       await audit.write({
-        user,
+        user: actor,
         ip,
         action: 'update.apply',
         ok: true,
@@ -488,7 +490,7 @@ function createUpdateService({
       applying = false;
       await fsp.rm(pendingFile, { force: true }).catch(() => {});
       await audit.write({
-        user,
+        user: actor,
         ip,
         action: 'update.apply',
         ok: false,

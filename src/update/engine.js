@@ -125,7 +125,7 @@ async function runPreparedUpdate(options) {
   const keepBackups = options.keepBackups || 3;
   const pollMs = options.pollMs || 200;
   const prevModules = path.join(panelRoot, 'data', 'update', 'node_modules-prev');
-  const user = options.user || 'system';
+  const user = typeof options.user === 'string' && options.user.trim() ? options.user.trim() : 'system';
 
   let applied = false;
   let renamed = false;
@@ -332,7 +332,8 @@ function readManifest(file) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw updateError('連接埠不合法。', 'UPDATE_MANIFEST', 500);
   const previousPid = Number(raw.previousPid);
   if (!Number.isInteger(previousPid) || previousPid < 1) throw updateError('PID 不合法。', 'UPDATE_MANIFEST', 500);
-  const user = typeof raw.user === 'string' && raw.user.length <= 64 ? raw.user : 'system';
+  const rawUser = typeof raw.user === 'string' ? raw.user.trim() : '';
+  const user = rawUser && rawUser.length <= 64 ? rawUser : 'system';
   return {
     panelRoot,
     stagingDir: mustInside(panelRoot, raw.stagingDir, '暫存目錄'),

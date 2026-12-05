@@ -6,6 +6,7 @@ const { PanelError, explainFsError } = require('./errors');
 const { normalizeRelative, isInside, assertPluginFileName } = require('./safe-path');
 const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
+const { registerAccountRoutes } = require('./accounts-routes');
 const { armPanelExit } = require('./update/restart');
 const {
   readCookies,
@@ -82,8 +83,10 @@ function createApp(ctx) {
 
   async function record(req, action, ok, detail) {
     try {
+      const actor = req.user?.username
+        || (typeof detail?.username === 'string' && detail.username.trim() ? detail.username.trim() : 'unknown');
       await ctx.audit.write({
-        user: req.user?.username || detail?.username || '',
+        user: actor,
         ip: clientIp(req),
         action,
         ok,
@@ -164,14 +167,20 @@ function createApp(ctx) {
       return;
     }
     await ctx.lockout.success(user.username, ip);
+    await ctx.users.touchLogin(user.username);
     const session = await ctx.sessions.create(user.username);
     appendSetCookie(res, serializeCookie(ctx.config.session.cookieName, session.token, {
       httpOnly: true,
       maxAge: ctx.config.session.ttlHours * 3600,
     }));
-    req.user = { username: user.username };
-    await record(req, 'login.ok', true, { username: user.username });
-    res.json({ ok: true, user: { username: user.username }, csrfToken: session.csrf });
+    const userPayload = {
+      username: user.username,
+      role: user.role,
+      mustChangePassword: Boolean(user.mustChangePassword),
+    };
+    req.user = userPayload;
+    await record(req, 'login.ok', true, { username: user.username, role: user.role });
+    res.json({ ok: true, user: userPayload, csrfToken: session.csrf });
   }));
 
   async function requireAuth(req, res, next) {
@@ -179,15 +188,39 @@ function createApp(ctx) {
       if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !sameOrigin(req)) {
         throw new PanelError('來源不符。', 'ORIGIN', 403);
       }
-      const session = await ctx.sessions.get(req.cookies[ctx.config.session.cookieName]);
+      const token = req.cookies[ctx.config.session.cookieName];
+      const session = await ctx.sessions.get(token);
       if (!session) {
         res.status(401).json({ ok: false, error: '尚未登入或工作階段已過期。', code: 'AUTH_REQUIRED' });
         return;
       }
-      req.user = { username: session.username };
+      const user = await ctx.users.get(session.username);
+      if (!user) {
+        await ctx.sessions.destroy(token);
+        res.status(401).json({ ok: false, error: '尚未登入或工作階段已過期。', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      req.user = {
+        username: user.username,
+        role: user.role,
+        mustChangePassword: Boolean(user.mustChangePassword),
+      };
       req.session = session;
+      req.sessionToken = token;
       if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !timingEqual(req.get('x-csrf-token') || '', session.csrf)) {
         throw new PanelError('CSRF 驗證失敗，請重新整理頁面。', 'CSRF', 403);
+      }
+      if (req.user.mustChangePassword) {
+        const allowed = (req.method === 'GET' && req.path === '/me')
+          || (req.method === 'POST' && (req.path === '/logout' || req.path === '/account/password'));
+        if (!allowed) {
+          res.status(403).json({
+            ok: false,
+            error: '首次登入或密碼已重設，請先變更密碼。',
+            code: 'PASSWORD_CHANGE_REQUIRED',
+          });
+          return;
+        }
       }
       next();
     } catch (err) {
@@ -201,6 +234,7 @@ function createApp(ctx) {
     res.json({
       ok: true,
       user: req.user,
+      canManageAccounts: req.user.role === 'owner',
       csrfToken: req.session.csrf,
       version: ctx.version,
       rcon: { host: ctx.config.server.rcon.host, port: ctx.config.server.rcon.port },
@@ -212,6 +246,7 @@ function createApp(ctx) {
     await record(req, 'logout', true, {});
     res.json({ ok: true });
   }));
+  registerAccountRoutes(api, ctx, { record, wrap, lockMessage });
 
   api.get('/status', (_req, res) => {
     res.json(ctx.publicStatus.getAdmin());
@@ -530,7 +565,12 @@ function createApp(ctx) {
     res.json({ ok: true, ...(await ctx.logs.tail(req.query.root, req.query.name, req.query.lines)) });
   }));
   api.get('/audit', wrap(async (req, res) => {
-    res.json({ ok: true, entries: await ctx.audit.read(req.query.limit) });
+    const result = await ctx.audit.query({
+      limit: req.query.limit,
+      user: typeof req.query.user === 'string' ? req.query.user : '',
+      action: typeof req.query.action === 'string' ? req.query.action : '',
+    });
+    res.json({ ok: true, entries: result.entries, users: result.users });
   }));
 
   api.get('/tls', wrap(async (_req, res) => {
@@ -616,7 +656,7 @@ function createApp(ctx) {
       });
       return;
     }
-    if ((check.user.role || 'admin') !== 'admin') {
+    if (!['owner', 'operator'].includes(check.user.role)) {
       await record(req, 'update.apply', false, { code: 'FORBIDDEN' });
       throw new PanelError('只有管理員可以更新面板。', 'FORBIDDEN', 403);
     }

@@ -318,7 +318,8 @@ function createTlsManager({
   async function writeAudit(entry) {
     if (!audit || typeof audit.write !== 'function') return;
     try {
-      await audit.write(entry);
+      const actor = typeof entry?.user === 'string' && entry.user.trim() ? entry.user.trim() : 'system';
+      await audit.write({ ...entry, user: actor });
     } catch (err) {
       if (!quiet) console.error(`TLS 稽核寫入失敗：${redactSecret(err, [state.token])}`);
     }
@@ -613,6 +614,7 @@ function createTlsManager({
   }
 
   async function issue({ manual = false, user = 'system', ip = '127.0.0.1' } = {}) {
+    const actor = typeof user === 'string' && user.trim() ? user.trim() : (manual ? 'unknown' : 'system');
     if (issuing) {
       throw new PanelError('憑證申請正在進行中，請稍候再試。', 'TLS_BUSY', 409);
     }
@@ -700,7 +702,7 @@ function createTlsManager({
       state.acme.lastSuccessAt = meta.issuedAt;
       await saveStateToDisk().catch(() => {});
       await writeAudit({
-        user,
+        user: actor,
         ip,
         action: 'tls.issue',
         ok: true,
@@ -712,7 +714,7 @@ function createTlsManager({
       state.acme.lastError = safeMsg;
       await saveStateToDisk().catch(() => {});
       await writeAudit({
-        user,
+        user: actor,
         ip,
         action: 'tls.issue',
         ok: false,
