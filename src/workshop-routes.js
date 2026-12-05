@@ -3,9 +3,13 @@
 const { clientIp } = require('./http-util');
 
 function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requireWorkshopOwner }) {
-  api.get('/workshop', wrap(async (_req, res) => {
+  api.get('/workshop', wrap(async (req, res) => {
     const state = await ctx.workshop.getState();
-    res.json({ ok: true, ...state });
+    const isOwner = req.user && req.user.role === 'owner';
+    const steamcmd = isOwner
+      ? state.steamcmd
+      : { exists: Boolean(state.steamcmd && state.steamcmd.exists) };
+    res.json({ ok: true, ...state, steamcmd });
   }));
 
   api.get('/workshop/job', wrap(async (_req, res) => {
@@ -38,7 +42,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/download', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/download', wrap(async (req, res) => {
     const input = req.body?.input;
     try {
       requireConfirm(req.body);
@@ -55,7 +59,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/update', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/update', wrap(async (req, res) => {
     const file = req.body?.file;
     try {
       requireConfirm(req.body);
@@ -74,7 +78,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/update-all', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/update-all', wrap(async (req, res) => {
     try {
       requireConfirm(req.body);
       const started = await ctx.workshop.startUpdateAll({
@@ -88,7 +92,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/disable', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/disable', wrap(async (req, res) => {
     const file = req.body?.file;
     try {
       requireConfirm(req.body);
@@ -104,7 +108,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/enable', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/enable', wrap(async (req, res) => {
     const file = req.body?.file;
     try {
       requireConfirm(req.body);
@@ -137,7 +141,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/link', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/link', wrap(async (req, res) => {
     const file = req.body?.file;
     const input = req.body?.input;
     try {
@@ -157,7 +161,7 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
-  api.post('/workshop/unlink', requireWorkshopOwner, wrap(async (req, res) => {
+  api.post('/workshop/unlink', wrap(async (req, res) => {
     const file = req.body?.file;
     try {
       const result = await ctx.workshop.unlinkVpk(file);

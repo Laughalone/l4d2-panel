@@ -60,6 +60,9 @@
     workshopJobTimer: null,
     workshopLinkFile: null,
     workshopSteamcmdDirty: false,
+    launchCmdDirty: false,
+    launchRunning: false,
+    launchRestartTimer: null,
   };
   const ACTIONS = {
     'login.ok': '登入成功',
@@ -97,6 +100,8 @@
     'server.autostart': '開機自動啟動伺服器',
     'server.autostart.save': '儲存開機自動啟動設定',
     'server.kill': '強制結束伺服器',
+    'server.restart': '重啟伺服器',
+    'server.crash-restart': '異常停止後自動啟動',
     'player.kick': '踢出玩家',
     'player.ban': '封禁玩家',
     'update.check': '檢查更新',
@@ -532,6 +537,7 @@
     stopStatus();
     stopLogs();
     stopWorkshopJobPoll();
+    stopLaunchJobPoll();
     stopUpdatePoll();
     stopPublicStatus();
     closePluginDetail();
@@ -560,22 +566,40 @@
   }
 
   function canManageWorkshop() {
-    return Boolean(state.me && state.me.user && state.me.user.role === 'owner');
+    if (!state.me) return false;
+    if (typeof state.me.canManageWorkshop === 'boolean') return state.me.canManageWorkshop;
+    return Boolean(state.me.user && (state.me.user.role === 'owner' || state.me.user.role === 'operator'));
+  }
+
+  function canManageWorkshopSettings() {
+    if (!state.me) return false;
+    if (typeof state.me.canManageWorkshopSettings === 'boolean') return state.me.canManageWorkshopSettings;
+    return Boolean(state.me.user && state.me.user.role === 'owner');
+  }
+
+  function canDeleteWorkshop() {
+    if (!state.me) return false;
+    if (typeof state.me.canDeleteWorkshop === 'boolean') return state.me.canDeleteWorkshop;
+    return Boolean(state.me.user && state.me.user.role === 'owner');
   }
 
   function applyWorkshopPermissions() {
-    const owner = canManageWorkshop();
+    const canManage = canManageWorkshop();
+    const canSettings = canManageWorkshopSettings();
+    const steamcmdForm = $('workshopSteamcmdForm');
     const pathEl = $('workshopSteamcmdPath');
     const saveBtn = $('workshopSteamcmdSaveBtn');
-    const noteEl = $('workshopSteamcmdReadOnlyNote');
     const dlForm = $('workshopDownloadForm');
-    if (pathEl) pathEl.readOnly = !owner;
-    if (saveBtn) {
-      saveBtn.hidden = !owner;
-      saveBtn.disabled = !owner;
+    if (steamcmdForm) steamcmdForm.hidden = !canSettings;
+    if (pathEl) {
+      pathEl.readOnly = !canSettings;
+      if (!canSettings) pathEl.value = '';
     }
-    if (noteEl) noteEl.hidden = owner;
-    if (dlForm) dlForm.hidden = !owner;
+    if (saveBtn) {
+      saveBtn.hidden = !canSettings;
+      saveBtn.disabled = !canSettings;
+    }
+    if (dlForm) dlForm.hidden = !canManage;
   }
 
   function applyLaunchPermissions() {
@@ -601,6 +625,8 @@
       autoSave.hidden = !canManage;
       autoSave.disabled = !canManage;
     }
+    const crashEl = $('crashRestartEnabled');
+    if (crashEl) crashEl.disabled = !canManage;
   }
 
   function applyFilePermissions() {
@@ -1000,6 +1026,9 @@
     ),
     onData: (data) => {
       renderAdminStatus(data);
+      if (state.mode === 'admin' && state.view === 'dashboard') {
+        refreshLaunchState().catch(() => {});
+      }
     },
     onError: (err) => {
       if (err.status !== 401) banner(err.message);
@@ -4940,6 +4969,8 @@
     const prefs = auto || {};
     $('autoStartEnabled').checked = prefs.enabled !== false;
     $('autoStartDelay').value = prefs.delaySec ?? 20;
+    const crashEl = $('crashRestartEnabled');
+    if (crashEl) crashEl.checked = prefs.crashRestartEnabled !== false;
     const last = prefs.lastResult;
     $('autoStartResult').textContent = last
       ? `上次自動啟動：${formatTime(last.at)} ${last.message || ''}`
@@ -4954,6 +4985,7 @@
         body: {
           enabled: $('autoStartEnabled').checked,
           delaySec: Number($('autoStartDelay').value),
+          crashRestartEnabled: $('crashRestartEnabled') ? $('crashRestartEnabled').checked : true,
         },
       });
       fillAuto(data.autostart);
@@ -4965,16 +4997,81 @@
 
   function fillLaunch(commandLine) {
     $('launchCommandLine').value = commandLine || '';
+    state.launchCmdDirty = false;
   }
 
-  async function loadLaunch() {
-    try {
-      const data = await api('/api/server/launch');
+  function watchdogStatusLabel(watchdog) {
+    const status = watchdog && watchdog.status;
+    if (status === 'disabled') return '已關閉';
+    if (status === 'paused') return '已暫停';
+    if (status === 'watching') return '監控中';
+    if (status === 'waiting-autostart' || status === 'waiting') return '等待重啟';
+    if (status === 'suppressed') return '已抑制（由面板停止）';
+    return '待命';
+  }
+
+  function syncLaunchButton(running, jobRunning) {
+    const btn = $('launchStart');
+    if (!btn) return;
+    btn.textContent = running ? '重啟伺服器' : '啟動伺服器';
+    const busy = Boolean(jobRunning);
+    btn.disabled = busy;
+    const stopBtn = $('launchStop');
+    const killBtn = $('launchKill');
+    if (stopBtn) stopBtn.disabled = busy;
+    if (killBtn) killBtn.disabled = busy;
+    if ($('launchSave') && canManageLaunch()) $('launchSave').disabled = busy;
+  }
+
+  function renderLaunchProgress(job) {
+    const el = $('launchProgress');
+    if (!el) return;
+    if (job && (job.state === 'running' || job.step)) {
+      const label = job.step || '處理中';
+      el.hidden = false;
+      el.textContent = job.state === 'failed'
+        ? `重啟失敗：${job.error || label}`
+        : (job.state === 'done' ? label : `進度：${label}`);
+    } else {
+      el.hidden = true;
+      el.textContent = '';
+    }
+  }
+
+  function renderWatchdog(watchdog) {
+    const statusEl = $('watchdogStatus');
+    const banner = $('launchWatchdogBanner');
+    if (statusEl) {
+      if (!watchdog) {
+        statusEl.textContent = '異常停止監控：讀取中。';
+      } else {
+        const last = watchdog.lastCrashAt
+          ? `上次異常停止：${formatTime(watchdog.lastCrashAt)}。`
+          : '尚未偵測到異常停止。';
+        const extra = watchdog.lastCrashMessage ? ` ${watchdog.lastCrashMessage}` : '';
+        statusEl.textContent = `異常停止監控：${watchdogStatusLabel(watchdog)}。${last}${extra}`;
+      }
+    }
+    if (banner) {
+      const show = Boolean(watchdog && watchdog.paused);
+      banner.hidden = !show;
+      banner.textContent = show
+        ? (watchdog.lastCrashMessage || '因短時間內多次異常停止，已暫停自動重啟。')
+        : '';
+    }
+  }
+
+  function applyLaunchRuntime(data, { fillCommand = true } = {}) {
+    if (!data) return;
+    if (fillCommand && !state.launchCmdDirty && data.commandLine != null) {
       fillLaunch(data.commandLine);
-      $('launchExe').textContent = data.srcds ? `執行檔：${data.srcds}` : '';
-      const pill = $('launchState');
-      fillAuto(data.autostart);
-      applyLaunchPermissions();
+    }
+    if (data.srcds) $('launchExe').textContent = `執行檔：${data.srcds}`;
+    if (data.autostart) fillAuto(data.autostart);
+    applyLaunchPermissions();
+    state.launchRunning = Boolean(data.running);
+    const pill = $('launchState');
+    if (pill) {
       if (data.running) {
         pill.textContent = data.processSeen ? 'srcds 執行中' : '連接埠使用中';
         pill.className = 'pill ok';
@@ -4982,42 +5079,108 @@
         pill.textContent = '未偵測到 srcds';
         pill.className = 'pill';
       }
+    }
+    const job = data.restart || data.job || null;
+    const jobRunning = Boolean(job && job.state === 'running');
+    renderLaunchProgress(job);
+    if (data.watchdog) renderWatchdog(data.watchdog);
+    syncLaunchButton(state.launchRunning, jobRunning);
+    if (jobRunning) startLaunchJobPoll();
+    else stopLaunchJobPoll();
+  }
+
+  function stopLaunchJobPoll() {
+    if (state.launchRestartTimer) {
+      clearInterval(state.launchRestartTimer);
+      state.launchRestartTimer = null;
+    }
+  }
+
+  function startLaunchJobPoll() {
+    if (state.launchRestartTimer) return;
+    state.launchRestartTimer = setInterval(() => {
+      refreshLaunchState().catch(() => {});
+    }, 1000);
+  }
+
+  async function refreshLaunchState() {
+    const data = await api('/api/server/launch');
+    applyLaunchRuntime(data, { fillCommand: false });
+    return data;
+  }
+
+  async function loadLaunch() {
+    try {
+      const data = await api('/api/server/launch');
+      applyLaunchRuntime(data, { fillCommand: true });
     } catch (err) {
       if (err.status !== 401) $('launchState').textContent = err.message;
     }
   }
 
-  async function saveLaunch(start) {
-    const owner = canManageLaunch();
-    if (!start && !owner) return;
-    const payload = owner ? launchPayload() : {};
-    if (start) {
-      const ok = await confirmAction({
-        title: '啟動伺服器',
-        body: '這會用新的主控台視窗啟動 srcds.exe。面板關掉後伺服器仍會繼續跑。啟動後會再確認幾秒；若行程立刻結束，這裡會顯示失敗。',
-      });
-      if (!ok) return;
-    }
-    $('launchStart').disabled = true;
+  async function saveLaunch() {
+    if (!canManageLaunch()) return;
+    const payload = launchPayload();
     $('launchSave').disabled = true;
     try {
-      const data = await api(start ? '/api/server/start' : '/api/server/launch', {
+      const data = await api('/api/server/launch', {
         method: 'POST',
-        body: start ? (owner ? { ...payload, confirm: true } : { confirm: true }) : payload,
+        body: payload,
       });
       if (data.commandLine) fillLaunch(data.commandLine);
-      if (start) {
-        toast(data.portOpen ? '已啟動，連接埠已在聽。' : '已啟動 srcds，主控台視窗應已打開。RCON 可能還要幾秒。', 'ok');
-      } else {
-        toast('已儲存啟動參數。', 'ok');
-      }
+      toast('已儲存啟動參數。', 'ok');
       await loadLaunch();
     } catch (err) {
       toast(err.message, 'bad');
     } finally {
-      $('launchStart').disabled = false;
       $('launchSave').disabled = !canManageLaunch();
     }
+  }
+
+  async function restartServer() {
+    const running = Boolean(state.launchRunning);
+    const ok = await confirmAction({
+      title: running ? '重啟伺服器' : '啟動伺服器',
+      body: running
+        ? '這會先透過 RCON 正常停止伺服器。若在限定時間內沒有關閉，會改用強制結束（只結束這台伺服器的程序），再用已儲存的啟動參數啟動。'
+        : '這會用已儲存的啟動參數，開啟新的主控台視窗啟動 srcds.exe。面板關掉後伺服器仍會繼續跑。啟動後會再確認幾秒；若行程立刻結束，這裡會顯示失敗。',
+      danger: running,
+    });
+    if (!ok) return;
+    $('launchStart').disabled = true;
+    try {
+      const data = await api('/api/server/restart', {
+        method: 'POST',
+        body: { confirm: true },
+      });
+      applyLaunchRuntime({
+        running: state.launchRunning,
+        restart: data.job,
+      }, { fillCommand: false });
+      startLaunchJobPoll();
+      const finished = await waitForLaunchJob();
+      if (finished && finished.state === 'done') {
+        if (finished.skippedStart) toast('伺服器已在執行，已略過重複啟動。', 'ok');
+        else if (finished.startedOnly) toast(finished.step || '已啟動伺服器。', 'ok');
+        else toast(finished.forceUsed ? '已強制結束並重新啟動伺服器。' : '已重新啟動伺服器。', 'ok');
+      } else if (finished && finished.state === 'failed') {
+        toast(finished.error || '重啟失敗。', 'bad');
+      }
+      await loadLaunch();
+    } catch (err) {
+      toast(err.message, 'bad');
+      await loadLaunch();
+    }
+  }
+
+  async function waitForLaunchJob() {
+    for (let i = 0; i < 120; i += 1) {
+      const data = await refreshLaunchState();
+      const job = data && (data.restart || data.job);
+      if (!job || job.state !== 'running') return job;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    return null;
   }
 
   async function stopServer() {
@@ -5203,7 +5366,7 @@
     refreshStatus({ force: true });
     loadLaunch();
   });
-  $('launchSave').addEventListener('click', () => saveLaunch(false));
+  $('launchSave').addEventListener('click', () => saveLaunch());
   $('autoStartSave').addEventListener('click', saveAutoStart);
   $('launchKill').addEventListener('click', () => {
     $('killPassword').value = '';
@@ -5234,7 +5397,10 @@
     }
   });
   $('confirmCancel').addEventListener('click', () => $('confirmDialog').close('cancel'));
-  $('launchStart').addEventListener('click', () => saveLaunch(true));
+  $('launchStart').addEventListener('click', () => restartServer());
+  if ($('launchCommandLine')) {
+    $('launchCommandLine').addEventListener('input', () => { state.launchCmdDirty = true; });
+  }
   $('launchStop').addEventListener('click', stopServer);
   $('mapRefreshBtn').addEventListener('click', () => {
     loadMaps({ refresh: true }).catch((err) => toast(err.message, 'bad'));
@@ -5545,7 +5711,8 @@
     container.replaceChildren();
     const data = state.workshopData;
     const allItems = (data && Array.isArray(data.items)) ? data.items : [];
-    const owner = canManageWorkshop();
+    const canManage = canManageWorkshop();
+    const canDelete = canDeleteWorkshop();
     const serverRunning = Boolean(data && data.serverRunning);
     const jobRunning = isWorkshopJobRunning();
     const lockReason = jobRunning
@@ -5654,7 +5821,7 @@
 
       card.appendChild(meta);
 
-      if (owner) {
+      if (canManage) {
         const actions = document.createElement('div');
         actions.className = 'workshop-item-actions';
 
@@ -5695,14 +5862,16 @@
           actions.appendChild(linkBtn);
         }
 
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'danger';
-        delBtn.textContent = '刪除';
-        delBtn.disabled = serverRunning || jobRunning;
-        if (lockReason) delBtn.title = lockReason;
-        delBtn.addEventListener('click', () => deleteWorkshopItem(item));
-        actions.appendChild(delBtn);
+        if (canDelete) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'danger';
+          delBtn.textContent = '刪除';
+          delBtn.disabled = serverRunning || jobRunning;
+          if (lockReason) delBtn.title = lockReason;
+          delBtn.addEventListener('click', () => deleteWorkshopItem(item));
+          actions.appendChild(delBtn);
+        }
 
         card.appendChild(actions);
       }
@@ -5727,13 +5896,14 @@
       }
     }
 
-    const steamcmd = data.steamcmd || { path: '', exists: false };
+    const canSettings = canManageWorkshopSettings();
+    const steamcmd = data.steamcmd || { exists: false };
     const pathEl = $('workshopSteamcmdPath');
-    if (pathEl && !state.workshopSteamcmdDirty) {
+    if (canSettings && pathEl && !state.workshopSteamcmdDirty) {
       pathEl.value = steamcmd.path || '';
     }
     const scBadge = $('workshopSteamcmdBadge');
-    if (scBadge) {
+    if (canSettings && scBadge) {
       scBadge.textContent = steamcmd.exists ? '已找到' : '找不到檔案';
       scBadge.className = steamcmd.exists ? 'badge ok' : 'badge bad';
     }
@@ -5757,9 +5927,9 @@
 
     const updateAllBtn = $('workshopUpdateAllBtn');
     if (updateAllBtn) {
-      const owner = canManageWorkshop();
+      const canManage = canManageWorkshop();
       const availCount = (data.items || []).filter((it) => it.update && it.update.available).length;
-      updateAllBtn.hidden = !owner || availCount === 0;
+      updateAllBtn.hidden = !canManage || availCount === 0;
       updateAllBtn.textContent = availCount > 0 ? `全部更新（${availCount}）` : '全部更新';
       const blocked = Boolean(data.serverRunning) || isWorkshopJobRunning();
       updateAllBtn.disabled = blocked;
@@ -5802,7 +5972,7 @@
 
   async function saveWorkshopSteamcmd(event) {
     event.preventDefault();
-    if (!canManageWorkshop()) return;
+    if (!canManageWorkshopSettings()) return;
     const btn = $('workshopSteamcmdSaveBtn');
     if (btn) btn.disabled = true;
     try {
@@ -5814,7 +5984,7 @@
     } catch (err) {
       toast(err.message, 'bad');
     } finally {
-      if (btn) btn.disabled = !canManageWorkshop();
+      if (btn) btn.disabled = !canManageWorkshopSettings();
     }
   }
 
@@ -5913,7 +6083,7 @@
   }
 
   async function deleteWorkshopItem(item) {
-    if (!canManageWorkshop()) return;
+    if (!canDeleteWorkshop()) return;
     const ok = await confirmAction({
       title: '刪除 VPK 檔案',
       body: `確定要永久刪除「${item.file}」？此動作無法復原，並會一併移除對應的工作坊連結記錄。`,
@@ -5934,6 +6104,7 @@
   }
 
   function openWorkshopLinkDialog(item) {
+    if (!canManageWorkshop()) return;
     state.workshopLinkFile = item.file;
     $('workshopLinkFile').textContent = item.file;
     $('workshopLinkInput').value = item.publishedfileid || '';

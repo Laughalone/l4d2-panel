@@ -226,11 +226,26 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     const ownerAuth = await env.loginAdmin();
     const opAuth = await env.loginAs('op1', 'operatorpass1234');
 
-    // 1. Operator can GET /api/workshop and POST /api/workshop/check
+    // 0. /api/me exposes split workshop permission flags for owner vs operator
+    const ownerMe = await request(env.port, { path: '/api/me', headers: ownerAuth.getHeaders() });
+    assert.equal(ownerMe.status, 200);
+    assert.equal(ownerMe.json.canManageWorkshop, true);
+    assert.equal(ownerMe.json.canManageWorkshopSettings, true);
+    assert.equal(ownerMe.json.canDeleteWorkshop, true);
+
+    const opMe = await request(env.port, { path: '/api/me', headers: opAuth.getHeaders() });
+    assert.equal(opMe.status, 200);
+    assert.equal(opMe.json.canManageWorkshop, true);
+    assert.equal(opMe.json.canManageWorkshopSettings, false);
+    assert.equal(opMe.json.canDeleteWorkshop, false);
+
+    // 1. Operator can GET /api/workshop (without steamcmd full path) and POST /api/workshop/check
     const opList = await request(env.port, { path: '/api/workshop', headers: opAuth.getHeaders() });
     assert.equal(opList.status, 200);
     assert.equal(opList.json.serverRunning, false);
     assert.equal(opList.json.steamcmd.exists, true);
+    assert.equal('path' in opList.json.steamcmd, false);
+    assert.equal(opList.raw.includes(env.steamcmdBin), false);
     assert.equal(opList.json.items.length, 2);
     const infItem = opList.json.items.find((i) => i.file === '1001.vpk');
     const disItem = opList.json.items.find((i) => i.file === 'custom_map.vpk');
@@ -239,6 +254,12 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     assert.equal(infItem.inferred, true);
     assert.equal(disItem.enabled, false);
     assert.equal(disItem.publishedfileid, null);
+
+    // Owner still receives steamcmd.path
+    const ownerList = await request(env.port, { path: '/api/workshop', headers: ownerAuth.getHeaders() });
+    assert.equal(ownerList.status, 200);
+    assert.equal(ownerList.json.steamcmd.path, env.steamcmdBin);
+    assert.equal(ownerList.json.steamcmd.exists, true);
 
     const opCheck = await request(env.port, {
       method: 'POST',
@@ -250,17 +271,10 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     assert.equal(opCheck.json.count, 1);
     assert.equal(opCheck.json.updatesAvailable, 1);
 
-    // 2. Operator gets 403 FORBIDDEN on all mutating endpoints
+    // 2. Operator gets 403 FORBIDDEN only on settings and delete
     const opBlockedEndpoints = [
       ['/api/workshop/settings', { steamcmdPath: env.steamcmdBin }],
-      ['/api/workshop/download', { input: '1001', confirm: true }],
-      ['/api/workshop/update', { file: '1001.vpk', confirm: true }],
-      ['/api/workshop/update-all', { confirm: true }],
-      ['/api/workshop/disable', { file: '1001.vpk', confirm: true }],
-      ['/api/workshop/enable', { file: 'custom_map.vpk', confirm: true }],
       ['/api/workshop/delete', { file: '1001.vpk', confirm: true }],
-      ['/api/workshop/link', { file: 'custom_map.vpk', input: '2002' }],
-      ['/api/workshop/unlink', { file: 'custom_map.vpk' }],
     ];
     for (const [ep, body] of opBlockedEndpoints) {
       const res = await request(env.port, {
@@ -307,12 +321,12 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     assert.equal(okSettings.status, 200);
     assert.equal(okSettings.json.steamcmd.exists, true);
 
-    // 4. Link / unlink (works even while server running)
+    // 4. Link / unlink allowed for operator (works even while server running)
     env.setServerRunning(true);
     const badAppLink = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/link',
-      headers: ownerAuth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ file: 'custom_map.vpk', input: '9999' }),
     });
     assert.equal(badAppLink.status, 400);
@@ -321,7 +335,7 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     const linkOk = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/link',
-      headers: ownerAuth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ file: 'custom_map.vpk', input: 'https://steamcommunity.com/sharedfiles/filedetails/?id=2002' }),
     });
     assert.equal(linkOk.status, 200);
@@ -329,21 +343,33 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     // mtime (1500000000) < remote (1800000000), so stored timeUpdated = mtime
     assert.equal(linkOk.json.timeUpdated, 1500000000);
 
-    // 5. Disable / enable / delete blocked with 409 SERVER_RUNNING while server running
-    for (const [ep, file] of [
-      ['/api/workshop/disable', '1001.vpk'],
-      ['/api/workshop/enable', 'custom_map.vpk'],
-      ['/api/workshop/delete', '1001.vpk'],
+    // 5. Disable / enable / update / update-all / download(existing) blocked with 409 SERVER_RUNNING (not 403) for operator while server running
+    for (const [ep, body] of [
+      ['/api/workshop/disable', { file: '1001.vpk', confirm: true }],
+      ['/api/workshop/enable', { file: 'custom_map.vpk', confirm: true }],
+      ['/api/workshop/update', { file: '1001.vpk', confirm: true }],
+      ['/api/workshop/update-all', { confirm: true }],
+      ['/api/workshop/download', { input: '1001', confirm: true }],
     ]) {
       const res = await request(env.port, {
         method: 'POST',
         path: ep,
-        headers: ownerAuth.postHeaders(),
-        body: JSON.stringify({ file, confirm: true }),
+        headers: opAuth.postHeaders(),
+        body: JSON.stringify(body),
       });
-      assert.equal(res.status, 409, `Expected 409 SERVER_RUNNING on ${ep}`);
+      assert.equal(res.status, 409, `Expected 409 SERVER_RUNNING for operator on ${ep}`);
       assert.equal(res.json.code, 'SERVER_RUNNING');
     }
+
+    // Owner delete also blocked with 409 SERVER_RUNNING while server running
+    const ownerDelRunning = await request(env.port, {
+      method: 'POST',
+      path: '/api/workshop/delete',
+      headers: ownerAuth.postHeaders(),
+      body: JSON.stringify({ file: '1001.vpk', confirm: true }),
+    });
+    assert.equal(ownerDelRunning.status, 409);
+    assert.equal(ownerDelRunning.json.code, 'SERVER_RUNNING');
 
     // 6. Path traversal rejected
     env.setServerRunning(false);
@@ -351,18 +377,18 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
       const res = await request(env.port, {
         method: 'POST',
         path: '/api/workshop/disable',
-        headers: ownerAuth.postHeaders(),
+        headers: opAuth.postHeaders(),
         body: JSON.stringify({ file: badFile, confirm: true }),
       });
       assert.equal(res.status, 400, `Expected 400 for ${badFile}`);
     }
 
-    // 7. Enable & disable move files, preserve mapping, invalidate map cache
+    // 7. Operator can enable & disable (moves files, preserves mapping, invalidates map cache)
     const prevInv = env.getMapInvalidateCount();
     const enRes = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/enable',
-      headers: ownerAuth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ file: 'custom_map.vpk', confirm: true }),
     });
     assert.equal(enRes.status, 200);
@@ -372,7 +398,7 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     const disRes = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/disable',
-      headers: ownerAuth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ file: 'custom_map.vpk', confirm: true }),
     });
     assert.equal(disRes.status, 200);
@@ -386,7 +412,16 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     assert.equal(movedItem.inferred, false);
     assert.equal(movedItem.update.available, true);
 
-    // 8. Delete requires confirm, deletes file & mapping, invalidates map cache
+    // 8. Delete requires owner + confirm, deletes file & mapping, invalidates map cache
+    const opDelStopped = await request(env.port, {
+      method: 'POST',
+      path: '/api/workshop/delete',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({ file: 'custom_map.vpk', confirm: true }),
+    });
+    assert.equal(opDelStopped.status, 403);
+    assert.equal(opDelStopped.json.code, 'FORBIDDEN');
+
     const delNoConfirm = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/delete',
@@ -406,24 +441,26 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     assert.equal(env.getMapInvalidateCount(), prevInv + 3);
     assert.equal(env.ctx.workshop.mapping.get('custom_map.vpk'), null);
 
-    // Unlink works
+    // Operator can unlink
     const unlinkRes = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/unlink',
-      headers: ownerAuth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ file: '1001.vpk' }),
     });
     assert.equal(unlinkRes.status, 200);
 
-    // Verify audits recorded
+    // Verify audits recorded (including operator actions and denied owner-only actions)
     const audit = await env.ctx.audit.query({ limit: 100 });
     assert.ok(audit.entries.some((e) => e.action === 'workshop.check' && e.ok === true && e.user === 'op1'));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.denied' && e.ok === false && e.user === 'op1'));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.settings' && e.ok === true));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.link' && e.ok === true));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.enable' && e.ok === true));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.disable' && e.ok === true));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.delete' && e.ok === true));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.denied' && e.ok === false && e.user === 'op1' && e.detail.path === '/workshop/settings'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.denied' && e.ok === false && e.user === 'op1' && e.detail.path === '/workshop/delete'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.settings' && e.ok === true && e.user === 'admin'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.link' && e.ok === true && e.user === 'op1'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.enable' && e.ok === true && e.user === 'op1'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.disable' && e.ok === true && e.user === 'op1'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.unlink' && e.ok === true && e.user === 'op1'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.delete' && e.ok === true && e.user === 'admin'));
   } finally {
     await env.close();
   }
@@ -541,21 +578,24 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
   });
 
   try {
+    const createdOp = await env.ctx.users.createOperator({ username: 'op2', createdBy: 'admin' });
+    await env.ctx.users.changeOwnPassword('op2', createdOp.password, 'operatorpass5678');
     const auth = await env.loginAdmin();
+    const opAuth = await env.loginAs('op2', 'operatorpass5678');
 
-    // 1. New download while server is RUNNING -> allowed!
+    // 1. New download while server is RUNNING -> allowed (including for operator)!
     env.setServerRunning(true);
     const dl1 = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/download',
-      headers: auth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ input: 'https://steamcommunity.com/sharedfiles/filedetails/?id=3001', confirm: true }),
     });
     assert.equal(dl1.status, 200);
     assert.ok(dl1.json.jobId);
     assert.equal(dl1.json.kind, 'download');
 
-    const job1 = await waitForJobDone(env.port, auth.getHeaders());
+    const job1 = await waitForJobDone(env.port, opAuth.getHeaders());
     assert.equal(job1.state, 'done');
     assert.deepEqual(job1.result, { file: '3001.vpk', method: 'steamcmd' });
     const onDisk1 = await fs.readFile(path.join(env.addons, '3001.vpk'));
@@ -565,8 +605,9 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     assert.match(job1.step, /需重新啟動伺服器才會載入/);
     assert.doesNotMatch(job1.step, /換圖/);
     assert.equal(env.ctx.workshop.mapping.get('3001.vpk').pendingRestart, true);
-    const listRunning = await request(env.port, { method: 'GET', path: '/api/workshop', headers: auth.getHeaders() });
+    const listRunning = await request(env.port, { method: 'GET', path: '/api/workshop', headers: opAuth.getHeaders() });
     assert.equal(listRunning.status, 200);
+    assert.equal('path' in listRunning.json.steamcmd, false);
     assert.equal(listRunning.json.items.find((i) => i.file === '3001.vpk').pendingRestart, true);
 
     // 2. Updating existing 3001 while server is RUNNING -> 409 SERVER_RUNNING before starting job
@@ -574,7 +615,7 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     const updRunning = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/download',
-      headers: auth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ input: '3001', confirm: true }),
     });
     assert.equal(updRunning.status, 409);
@@ -583,13 +624,13 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     const updRunning2 = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/update',
-      headers: auth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ file: '3001.vpk', confirm: true }),
     });
     assert.equal(updRunning2.status, 409);
     assert.equal(updRunning2.json.code, 'SERVER_RUNNING');
 
-    // 3. Stop server -> pending-restart flag clears -> check updates -> update replaces file with V2
+    // 3. Stop server -> pending-restart flag clears -> check updates -> operator update-all replaces file with V2
     env.setServerRunning(false);
     const listStopped = await request(env.port, { method: 'GET', path: '/api/workshop', headers: auth.getHeaders() });
     assert.equal(listStopped.status, 200);
@@ -598,7 +639,7 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     const chk = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/check',
-      headers: auth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({}),
     });
     assert.equal(chk.status, 200);
@@ -608,11 +649,11 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     const updAll = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/update-all',
-      headers: auth.postHeaders(),
+      headers: opAuth.postHeaders(),
       body: JSON.stringify({ confirm: true }),
     });
     assert.equal(updAll.status, 200);
-    const job2 = await waitForJobDone(env.port, auth.getHeaders());
+    const job2 = await waitForJobDone(env.port, opAuth.getHeaders());
     assert.equal(job2.state, 'done');
     const onDisk2 = await fs.readFile(path.join(env.addons, '3001.vpk'));
     assert.deepEqual(onDisk2, vpkV2);
@@ -685,12 +726,12 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     if (holdJobResolve) holdJobResolve();
     await waitForJobDone(env.port, auth.getHeaders());
 
-    // Audit entries verified
+    // Audit entries verified (including operator download/update)
     const audit = await env.ctx.audit.query({ limit: 100 });
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.download' && e.ok === true && e.detail.method === 'steamcmd'));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.download' && e.ok === true && e.user === 'op2' && e.detail.method === 'steamcmd'));
     assert.ok(audit.entries.some((e) => e.action === 'workshop.download' && e.ok === true && e.detail.method === 'file_url'));
     assert.ok(audit.entries.some((e) => e.action === 'workshop.download' && e.ok === false && e.detail.code === 'BAD_VPK'));
-    assert.ok(audit.entries.some((e) => e.action === 'workshop.update' && e.ok === true));
+    assert.ok(audit.entries.some((e) => e.action === 'workshop.update' && e.ok === true && e.user === 'op2'));
     assert.ok(audit.entries.some((e) => e.action === 'workshop.update' && e.ok === false && e.detail.code === 'SERVER_RUNNING'));
   } finally {
     await env.close();

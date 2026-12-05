@@ -44,7 +44,14 @@ function normalizePrefs(input = {}) {
       throw prefsError('延遲必須是 0 到 180 秒的整數。');
     }
   }
-  return { enabled, delaySec };
+  let crashRestartEnabled = true;
+  if (source.crashRestartEnabled != null) {
+    if (typeof source.crashRestartEnabled === 'boolean') crashRestartEnabled = source.crashRestartEnabled;
+    else if (source.crashRestartEnabled === 'true' || source.crashRestartEnabled === 1 || source.crashRestartEnabled === '1') crashRestartEnabled = true;
+    else if (source.crashRestartEnabled === 'false' || source.crashRestartEnabled === 0 || source.crashRestartEnabled === '0') crashRestartEnabled = false;
+    else throw prefsError('異常停止自動重啟開關不合法。');
+  }
+  return { enabled, delaySec, crashRestartEnabled };
 }
 
 function createAutoStart({

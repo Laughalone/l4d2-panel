@@ -6,7 +6,7 @@ Left 4 Dead 2 專用伺服器（SourceMod）的自架網頁管理面板。它跑
 
 登入後若總覽的「開機自動啟動伺服器」是開的（預設開），面板會用已存參數自動啟動 srcds。每個 Windows 開機時段只做一次：先等預設 20 秒讓網路起來，並記住這次開機時間。同一個開機期間只是重開面板（例如蓋過程式檔）不會再啟動。若 srcds 已在跑，會略過並寫進稽核（使用者為 `system`）。開關與延遲存在 `data\autostart.json`。
 
-「停止伺服器」是 RCON `quit`。若行程當掉、沒有反應，可用「強制結束伺服器」：必須再輸入面板密碼（錯誤會算進登入鎖定）。它只會 `taskkill /PID /T /F` 路徑與設定檔裡 `srcds.exe` 相同的行程，並盡量只結束佔用啟動連接埠的那一個，不會用檔名一次砍掉所有 srcds。`srcds.exe` 的路徑來自設定檔，網頁不能改。主控台仍然拒絕直接輸入 `quit`。面板不會控制 seDirector。
+「停止伺服器」是 RCON `quit`。若行程當掉、沒有反應，可用「強制結束伺服器」：必須再輸入面板密碼（錯誤會算進登入鎖定）。它只會 `taskkill /PID /T /F` 路徑與設定檔裡 `srcds.exe` 相同的行程，並盡量只結束佔用啟動連接埠的那一個，不會用檔名一次砍掉所有 srcds。`srcds.exe` 的路徑來自設定檔，網頁不能改。主控台仍然拒絕直接輸入 `quit`。面板只管理這台伺服器的 srcds 行程。
 
 ## 需求
 
@@ -154,7 +154,7 @@ nssm set L4D2Panel AppDirectory "D:\l4d2-panel"
 nssm start L4D2Panel
 ```
 
-服務帳號必須讀得到遊戲目錄，也要有你的 Git 認證（若要推送）。家用這台機器以「登入時啟動」比較符合 seDirector 的互動工作階段。
+服務帳號必須讀得到遊戲目錄，也要有你的 Git 認證（若要推送）。家用這台機器以「登入時啟動」較符合桌面登入後再跑面板的使用方式。
 
 ## 防火牆
 
@@ -177,10 +177,10 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - **公開首頁**：`/` 無需登入即可檢視伺服器主機名稱、目前地圖、線上人數、上線／離線狀態與玩家清單（僅顯示人類玩家的名稱、延遲與連線時間，不顯示 Bot，不暴露 Steam ID、IP 或 RCON 資訊）。狀態由伺服器端背景輪詢並快取，所有訪客與管理總覽共用同一份快取；輪詢間隔可於 `config.json` 的 `status.pollSeconds` 設定（預設 15 秒，允許 3–120 秒），前端（公開頁與管理總覽）皆跟隨伺服器排程更新。公開頁面的「重新整理」只會重讀快取，不會增加 RCON 查詢；管理總覽的「重新整理」可強制立即執行一次 RCON `status` 查詢並重設排程（全域每 2 秒最多一次）。右上角提供「管理員登入」入口，其餘所有管理功能皆需登入後才可使用。
 - **總覽**：RCON `status`（伺服器名稱、地圖、玩家）、人類玩家踢出／封禁（優先使用 SourceMod `sm_kick` / `sm_ban`，若無 `basecommands.smx` / `basebans.smx` 則回退 `kickid` / `banid` + `writeid`，支援選填原因與封禁時間並寫入稽核，Bot 不顯示操作按鈕）、更換地圖、啟動／停止專用伺服器、快捷命令（「插件清單」`sm plugins list`、「SourceMod 版本」`sm version`、「Metamod 版本」`meta version`、「Metamod 插件清單」`meta list`、「擴充模組清單」`sm exts list`，滑鼠懸停按鈕可檢視原始指令），以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。右上角提供「離開後台」按鈕返回公開首頁。
 - **更換地圖**：地圖清單優先透過 RCON `maps *` 向伺服器查詢（包含 VPK 內的官方與自訂地圖），快取於記憶體 10 分鐘；點選「重新整理地圖清單」可強制重查（最短間隔 5 秒，避免頻繁查詢）。清單依序分組為官方戰役 C1–C14（繁體中文戰役與章節名稱取自 Left 4 Dead 2 官方繁體中文語系檔，收錄於 `src\official-maps.zh-TW.json`，並同時顯示小字地圖代碼與提示）、「官方其他（開發／測試）」（預設摺疊）與「其他 / 自訂」；搜尋框可同時比對中文名稱、戰役名稱與地圖代碼，換圖確認視窗會一併顯示名稱與代碼。換圖時優先透過 RCON 送出 `sm_changelevel`（Lux 的 l4d2_changelevel 插件，可避免原生 `changelevel`／`sm_map` 的資源洩漏）；面板會以 `sm plugins list`（必要時再用 `sm cmds l4d2_changelevel`）探測 `l4d2_changelevel` 與 `l4d2_fix_changelevel` 是否載入並快取結果，失敗或定期再檢查。若未安裝 `l4d2_changelevel`，會改送原生 `changelevel`，並在更換地圖區塊顯示警告與安裝建議（含下載連結）。`l4d2_fix_changelevel`（需 left4dhooks）不是前者的必要依賴，但建議一併安裝，尤其在走原生換圖時；未安裝會顯示較溫和的說明與 GitHub 連結。兩個插件都載入時會顯示就緒狀態。若插件回覆找不到地圖，會把錯誤顯示給使用者。稽核紀錄會記下實際使用的指令。若 RCON 無法連線或回傳空清單：有舊快取時會標示警告並顯示上次快取；無快取時自動回退為掃描 `left4dead2\maps\` 內的 `.bsp` 並補齊全部 57 張官方地圖，同時標示「檔案掃描（離線備援）」。
-- **啟動參數（僅擁有者可修改）**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或開機自動啟動時才會套用。**只有擁有者（`owner`）可修改啟動參數與開機自動啟動設定**；操作員（`operator`）僅能唯讀檢視（`rcon_password`、`sv_password`、`password` 等密碼參數會自動遮蔽為 `***`），嘗試儲存或於啟動時夾帶不同啟動參數會回傳 `403 FORBIDDEN` 並記錄於稽核 `launch.denied`。操作員仍可使用「啟動伺服器」（直接以已儲存的設定啟動，不覆寫參數）、「停止伺服器」與「強制結束伺服器」。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
-- **開機自動啟動（僅擁有者可修改）**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用（操作員介面為唯讀且不顯示儲存按鈕）。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。
+- **啟動參數（僅擁有者可修改）**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或「重啟伺服器」，或開機自動啟動時才會套用。**只有擁有者（`owner`）可修改啟動參數與開機自動啟動設定**；操作員（`operator`）僅能唯讀檢視（`rcon_password`、`sv_password`、`password` 等密碼參數會自動遮蔽為 `***`），嘗試儲存或於啟動時夾帶不同啟動參數會回傳 `403 FORBIDDEN` 並記錄於稽核 `launch.denied`。操作員仍可使用「啟動伺服器／重啟伺服器」（一律以已儲存的設定啟動，不覆寫參數）、「停止伺服器」與「強制結束伺服器」。伺服器未在執行時按鈕顯示「啟動伺服器」；執行中則顯示「重啟伺服器」，會先正常停止（RCON `quit`），若逾時沒停掉就強制結束這台伺服器的 `srcds` 行程再啟動。啟動前若偵測到行程已在跑，不會再開第二個實例。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
+- **開機自動啟動（僅擁有者可修改）**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用（操作員介面為唯讀且不顯示儲存按鈕）。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。另外可開啟「異常停止時自動重啟」（預設開啟，僅擁有者可改）：若伺服器在面板以外被關閉或自己掛掉，面板會在數秒後用已儲存參數自動啟動；從面板停止、強制結束或重啟則不會觸發。10 分鐘內最多自動重啟 3 次，超過會暫停並顯示警告。此監控只在面板程式執行中有效。
 - **插件**：以 `plugins\` 與 `plugins\disabled\` 中（支援最多 3 層子資料夾，自動略過 `disabled`、`compiler_logs` 與符號連結）的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，列表同時顯示從 `Plugin myinfo` 解析出的「作者」與「版本」、以及與設定檔比對後的「設定檔未同步」／「比對不確定」狀態徽章（依檔案、include 與設定檔的修改時間與大小快取，並支援搜尋框與「只顯示設定檔未同步」篩選），未對應插件的 `.sp` 收納於下方折疊區。每個已啟用插件提供「重載」（RCON `sm plugins reload`）與「停用」（先 `unload` 再移入 `disabled`），已停用插件提供「啟用」（先移回 `plugins` 再 `load`），並顯示指令與 RCON 輸出。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「基本資訊」、「原始碼」、「設定檔」、「其他設定檔」與「翻譯檔」之間切換：檢視 `myinfo` 與檔案狀態、線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub、解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）與「與原始碼同步」參數（新增缺少的 cvar、移除已廢棄項目或直接由源碼建立設定檔）、連結並檢視／編輯插件位於 `data\`、`configs\` 與 `cfg\` 目錄內的其他設定檔，以及依語言檢視與編輯插件的 SourceMod 翻譯檔。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
-- **工作坊地圖／VPK**：管理 `left4dead2\addons\` 與 `left4dead2\addons\disabled\` 內的自訂地圖與 VPK。支援輸入 Steam 工作坊網址或 ID 下載新地圖、批次檢查工作坊更新、單項或全部更新、啟用／停用、手動連結／取消連結工作坊與刪除；所有操作均寫入稽核並於變更後自動使地圖清單快取失效。
+- **工作坊地圖／VPK**：管理 `left4dead2\addons\` 與 `left4dead2\addons\disabled\` 內的自訂地圖與 VPK。擁有者與操作員皆可輸入 Steam 工作坊網址或 ID 下載新地圖、批次檢查工作坊更新、單項或全部更新、啟用／停用與手動連結／取消連結工作坊；**刪除 VPK 與檢視／修改 steamcmd 路徑設定僅限擁有者**。所有操作均寫入稽核並於變更後自動使地圖清單快取失效。
 - **檔案**：可瀏覽整個 `left4dead2` 遊戲目錄樹（既有設定檔只列出舊版 `editorRoots` 也可直接瀏覽整個遊戲目錄），自動封鎖 `.git` 與符號連結／目錄連接點跳脫。文字類檔案（`.cfg`、`.txt`、`.ini`、`.vdf`、`.kv`、`.nut`、`.sp`、`.inc`、`.json`、`.xml`、`.yml`、`.md`、`.log`、`.cfg.bak` 等，以及無副檔名的純文字檔）在大小上限（預設 1.5 MB）內可直接開啟；非 UTF-8 編碼採唯讀檢視；二進位、不支援類型或過大的檔案僅顯示基本資訊（大小、修改時間），不會直接開啟或報錯。**僅擁有者（`owner`）可修改檔案與推送到遠端**，操作員（`operator`）僅能唯讀瀏覽（嘗試儲存、預覽差異或推送會回傳 `403 FORBIDDEN` 並記錄於稽核 `file.denied`）。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案；**推送是獨立按鈕**，不會在儲存時一起執行。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
 - **HTTPS 憑證**：**僅擁有者（`owner`）可使用**，操作員不會看到此分頁且無法存取 `/api/tls*` API（嘗試存取會回傳 `403 FORBIDDEN` 並記錄於稽核 `tls.denied`）。透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
@@ -228,17 +228,17 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 ## 工作坊地圖／VPK
 
-- **steamcmd 路徑設定**：預設為 `D:\l4d2_new_server\steamcmd.exe`（儲存在 `data\workshop.json`），僅擁有者可修改；儲存時會驗證絕對路徑、檔名（Windows 限 `steamcmd.exe`）與檔案存在性。下載與更新優先呼叫已設定的 `steamcmd`（`+login anonymous +workshop_download_item 550 <id> validate +quit`），失敗時若項目提供允許網域內的 Steam `file_url` 會自動改用備援下載，並驗證 VPK 標頭魔數（`0x55aa1234`）。
+- **steamcmd 路徑設定（僅擁有者）**：預設為 `D:\l4d2_new_server\steamcmd.exe`（儲存在 `data\workshop.json`），**僅擁有者（`owner`）可查看與修改**（操作員介面會隱藏整個 steamcmd 設定區塊，API 亦不會回傳完整路徑）；儲存時會驗證絕對路徑、檔名（Windows 限 `steamcmd.exe`）與檔案存在性。下載與更新優先呼叫已設定的 `steamcmd`（`+login anonymous +workshop_download_item 550 <id> validate +quit`），失敗時若項目提供允許網域內的 Steam `file_url` 會自動改用備援下載，並驗證 VPK 標頭魔數（`0x55aa1234`）。若地圖分成多個 part，伺服器通常只要下載 part 1 就能正常運作，只有玩家端才需要下載全部 part。
 - **伺服器執行中保護規則**：因 `srcds.exe` 會鎖定載入中的 VPK 檔案，伺服器執行期間**僅允許下載尚未安裝的新 VPK**（下載完成後需重新啟動伺服器才會載入，換圖不會載入新 VPK；伺服器執行中下載的項目會標示「待重啟載入」，看到伺服器停止後自動清除）；**更新既有 VPK、啟用、停用與刪除都必須先停止伺服器**（否則伺服器端回傳 `409 SERVER_RUNNING`）。若仍遇到 Windows 檔案鎖定（`EBUSY`／`EPERM`／`EACCES`），會回傳 `409 FILE_LOCKED`。
 - **工作坊對應與更新檢查**：面板安裝或手動連結的項目記錄在 `data\workshop-maps.json`（以檔名為鍵，在 `addons\` 與 `addons\disabled\` 間移動時保留記錄）；純數字檔名（如 `634688101.vpk`）即為工作坊 ID，會直接連結到 `https://steamcommunity.com/sharedfiles/filedetails/?id=634688101`，面板下載的檔案也一律命名為 `<ID>.vpk`；這類未經面板安裝的檔案以檔案修改時間與工作坊更新時間比對。更新檢查透過 Steam Web API 批次查詢，僅接受 Left 4 Dead 2（AppID 550）單一項目（不支援合集）；手動連結時若本機修改時間不早於工作坊更新時間則視為最新，否則保留本機修改時間以提示更新。
-- **權限與稽核**：操作員可檢視清單與執行「檢查更新」（唯讀）；下載、更新、啟用、停用、刪除、連結／取消連結與修改 steamcmd 設定皆僅限**擁有者（`owner`）**，所有成功與失敗操作均記錄至稽核（`workshop.*`）。
+- **權限與稽核**：擁有者與操作員皆可檢視清單、檢查更新、下載、更新（單項／全部更新）、啟用／停用與連結／取消連結工作坊地圖；**刪除 VPK 與查看／修改 steamcmd 路徑設定僅限擁有者（`owner`）**（操作員嘗試呼叫刪除或設定 API 會回傳 `403 FORBIDDEN` 並寫入稽核 `workshop.denied`）。所有成功與失敗操作均記錄至稽核（`workshop.*`）。
 
 ## 帳號管理
 
 面板帳號分為兩種角色：
 
-- **擁有者（`owner`）**：具備所有管理功能，且唯一可使用「帳號管理」、「HTTPS 憑證」、修改「啟動參數／開機自動啟動」，以及在「檔案」分頁修改／推送檔案。既有的舊版帳號（沒有 `role` 欄位或原本為 `admin`）在面板載入 `data\users.json` 時會自動升級為 `owner`。
-- **操作員（`operator`）**：可使用面板各項日常伺服器管理功能（含使用已儲存參數啟動／停止伺服器、換圖、RCON、插件與日誌），可唯讀檢視啟動參數（密碼類參數會遮蔽為 `***`）並在「檔案」分頁唯讀瀏覽整個 `left4dead2` 目錄，但無法修改啟動參數、開機自動啟動或修改／推送檔案，也不會看到「帳號管理」與「HTTPS 憑證」分頁（嘗試存取相關 API 會回傳 `403 FORBIDDEN` 並記錄於稽核 `account.denied`、`tls.denied`、`file.denied`、`launch.denied`）。
+- **擁有者（`owner`）**：具備所有管理功能，且唯一可使用「帳號管理」、「HTTPS 憑證」、修改「啟動參數／開機自動啟動」、在「檔案」分頁修改／推送檔案，以及刪除工作坊 VPK 與檢視／修改 steamcmd 路徑設定。既有的舊版帳號（沒有 `role` 欄位或原本為 `admin`）在面板載入 `data\users.json` 時會自動升級為 `owner`。
+- **操作員（`operator`）**：可使用面板各項日常伺服器管理功能（含使用已儲存參數啟動／停止伺服器、換圖、RCON、插件、日誌，以及工作坊地圖的下載、更新、啟用／停用與連結／取消連結），可唯讀檢視啟動參數（密碼類參數會遮蔽為 `***`）並在「檔案」分頁唯讀瀏覽整個 `left4dead2` 目錄，但無法修改啟動參數、開機自動啟動、修改／推送檔案、刪除工作坊 VPK 或檢視／修改 steamcmd 路徑設定，也不會看到「帳號管理」與「HTTPS 憑證」分頁（嘗試存取相關 API 會回傳 `403 FORBIDDEN` 並記錄於稽核 `account.denied`、`tls.denied`、`file.denied`、`launch.denied`、`workshop.denied`）。
 
 主要流程與安全機制：
 

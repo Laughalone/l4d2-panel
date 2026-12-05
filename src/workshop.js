@@ -1377,7 +1377,7 @@ function createWorkshopService({
           appendJobLog(job, `steamcmd 失敗：${steamcmdFailReason}`);
         }
       } else {
-        steamcmdFailReason = `找不到 steamcmd（${steamcmdInfo.path}）。`;
+        steamcmdFailReason = '找不到已設定的 steamcmd 執行檔。';
         appendJobLog(job, steamcmdFailReason);
       }
 
@@ -1911,6 +1911,7 @@ function createWorkshopService({
     unlinkVpk,
     saveSettings,
     waitForCurrentJob,
+    clearPendingRestartFlags,
     settings,
     mapping,
   };

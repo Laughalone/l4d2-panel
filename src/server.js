@@ -24,6 +24,7 @@ const { createKiller } = require('./kill');
 const { createUpdateService } = require('./update/service');
 const { createTlsManager } = require('./tls');
 const { createWorkshopService } = require('./workshop');
+const { createServerRuntime } = require('./server-runtime');
 const { createPublicStatusService, createPublicRateLimiter } = require('./public-status');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
@@ -161,6 +162,29 @@ async function buildContext(config, extras = {}) {
     platform: extras.workshopPlatform,
   });
   if (!extras.workshop) await workshop.load();
+  const runtime = extras.runtime || createServerRuntime({
+    launch,
+    killer,
+    rcon,
+    autoStart,
+    workshop,
+    audit,
+    paths,
+    execFileImpl: extras.execFileImpl,
+    listProcesses: extras.listProcesses,
+    listPortPids: extras.listPortPids,
+    wait: extras.runtimeWait,
+    now: extras.runtimeNow,
+    stopTimeoutMs: extras.runtimeStopTimeoutMs,
+    forceWaitMs: extras.runtimeForceWaitMs,
+    crashDelayMs: extras.runtimeCrashDelayMs,
+    pollIntervalMs: extras.runtimePollIntervalMs,
+    maxCrashRestarts: extras.runtimeMaxCrashRestarts,
+    crashWindowMs: extras.runtimeCrashWindowMs,
+    setIntervalImpl: extras.runtimeSetInterval,
+    clearIntervalImpl: extras.runtimeClearInterval,
+    quiet: config.quiet,
+  });
   const app = createApp({
     config,
     paths,
@@ -188,8 +212,9 @@ async function buildContext(config, extras = {}) {
     updates,
     tls,
     workshop,
+    runtime,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, workshop, publicStatus, pluginFiles, mapCatalog, changelevel, version };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, workshop, publicStatus, pluginFiles, mapCatalog, changelevel, version, runtime, killer };
 }
 
 async function listen(ctx) {

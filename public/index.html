@@ -125,10 +125,10 @@
               <pre id="statusRaw" class="terminal"></pre>
             </details>
           </div>
-          <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。若 srcds 已在執行，啟動會被拒絕。停止會送出 RCON quit。</p>
+          <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。伺服器執行中時，「重啟伺服器」會先正常停止，停不下來再強制結束後啟動。停止會送出 RCON quit。</p>
           <form id="launchForm" class="card">
             <div class="section-head">
-              <h3>啟動伺服器</h3>
+              <h3>伺服器</h3>
               <span id="launchState" class="pill">檢查中</span>
             </div>
             <p id="launchExe" class="muted small"></p>
@@ -136,7 +136,7 @@
             <div class="launch-cmd-field">
               <label for="launchCommandLine">啟動參數</label>
               <textarea id="launchCommandLine" class="launch-cmdline" rows="2" autocomplete="off" spellcheck="false"></textarea>
-              <p class="muted small">這是傳給 srcds.exe 的完整啟動參數。按「儲存啟動參數」只會記住這一行，不會立刻開伺服器；下次按「啟動伺服器」，或開機自動啟動時，才會套用。</p>
+              <p class="muted small">這是傳給 srcds.exe 的完整啟動參數。按「儲存啟動參數」只會記住這一行，不會立刻開伺服器；下次按「啟動伺服器」或「重啟伺服器」，或開機自動啟動時，才會套用。</p>
             </div>
             <div class="row">
               <button id="launchSave" class="ghost" type="button">儲存啟動參數</button>
@@ -144,6 +144,8 @@
               <button id="launchStop" class="danger" type="button">停止伺服器</button>
               <button id="launchKill" class="danger" type="button">強制結束伺服器</button>
             </div>
+            <p id="launchProgress" class="muted small" hidden></p>
+            <p id="launchWatchdogBanner" class="banner warn small" hidden></p>
             <div class="launch-autostart">
               <div class="launch-grid">
                 <label class="check wide"><input id="autoStartEnabled" type="checkbox" checked>開機自動啟動伺服器</label>
@@ -154,6 +156,9 @@
               </div>
               <p class="muted small">電腦開機並登入桌面後，只會自動啟動一次伺服器。之後若只是重開面板（例如更新），不會再啟動。延遲秒數用來等待網路就緒，可設 0 到 180。</p>
               <p id="autoStartResult" class="muted small">上次自動啟動：讀取中。</p>
+              <label class="check wide"><input id="crashRestartEnabled" type="checkbox" checked>異常停止時自動重啟</label>
+              <p class="muted small">伺服器在面板以外被關閉（例如直接關掉主控台視窗）或自己掛掉時，會在數秒後用已儲存的啟動參數自動啟動。若 10 分鐘內連續異常停止太多次，會暫停自動重啟並顯示警告。從面板停止、強制結束或重啟時不會觸發。此功能只在面板程式執行中有效。</p>
+              <p id="watchdogStatus" class="muted small">異常停止監控：讀取中。</p>
               <button id="autoStartSave" class="ghost" type="button">儲存開機自動啟動設定</button>
             </div>
           </form>
@@ -477,7 +482,7 @@
           </div>
           <p id="workshopServerBanner" class="banner" hidden></p>
 
-          <form id="workshopSteamcmdForm" class="card workshop-card">
+          <form id="workshopSteamcmdForm" class="card workshop-card" hidden>
             <div class="section-head">
               <h3>steamcmd 設定</h3>
               <span id="workshopSteamcmdBadge" class="badge muted">讀取中</span>
@@ -487,7 +492,6 @@
               <input id="workshopSteamcmdPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="D:\l4d2_new_server\steamcmd.exe">
               <button id="workshopSteamcmdSaveBtn" class="ghost" type="submit">儲存</button>
             </div>
-            <p id="workshopSteamcmdReadOnlyNote" class="muted small" hidden>只有擁有者可以修改 steamcmd 路徑。</p>
             <p class="muted small">下載與更新工作坊地圖時優先呼叫此 steamcmd；若失敗且項目提供 Steam 檔案網址，會自動改用備援下載。</p>
           </form>
 
@@ -498,6 +502,7 @@
               <button id="workshopDownloadBtn" class="primary" type="submit">下載</button>
             </div>
             <p class="muted small">新地圖可在伺服器執行中下載，但需重新啟動伺服器才會載入（換圖不會載入新的 VPK）；更新、啟用、停用、刪除需要先停止伺服器。</p>
+            <p class="muted small">地圖若分成多個 part，伺服器通常只要下載 part 1 就能正常運作，只有玩家端才需要下載全部 part。</p>
           </form>
 
           <div id="workshopJobCard" class="card workshop-card" hidden>

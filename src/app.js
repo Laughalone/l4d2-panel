@@ -133,7 +133,7 @@ function createApp(ctx) {
   const requireTlsOwner = makeRequireOwner('tls.denied', '只有擁有者可以管理 HTTPS 憑證。');
   const requireFileOwner = makeRequireOwner('file.denied', '只有擁有者可以修改檔案。');
   const requireLaunchOwner = makeRequireOwner('launch.denied', '只有擁有者可以修改伺服器啟動參數。');
-  const requireWorkshopOwner = makeRequireOwner('workshop.denied', '只有擁有者可以管理工作坊地圖。');
+  const requireWorkshopOwner = makeRequireOwner('workshop.denied', '只有擁有者可以刪除 VPK 或修改 steamcmd 設定。');
 
   function editableGameRel(gameRel) {
     const parts = normalizeRelative(gameRel);
@@ -269,13 +269,16 @@ function createApp(ctx) {
   const api = express.Router();
   api.use(requireAuth);
   api.get('/me', (req, res) => {
+    const isOwner = req.user.role === 'owner';
     res.json({
       ok: true,
       user: req.user,
-      canManageAccounts: req.user.role === 'owner',
-      canManageTls: req.user.role === 'owner',
-      canManageLaunch: req.user.role === 'owner',
-      canManageWorkshop: req.user.role === 'owner',
+      canManageAccounts: isOwner,
+      canManageTls: isOwner,
+      canManageLaunch: isOwner,
+      canManageWorkshop: isOwner || req.user.role === 'operator',
+      canManageWorkshopSettings: isOwner,
+      canDeleteWorkshop: isOwner,
       csrfToken: req.session.csrf,
       version: ctx.version,
       rcon: { host: ctx.config.server.rcon.host, port: ctx.config.server.rcon.port },
@@ -373,6 +376,9 @@ function createApp(ctx) {
     const config = await ctx.launch.load();
     const state = await ctx.launch.inspect(config);
     const view = req.user.role === 'owner' ? config : redactLaunchRecord(config);
+    const runtimeState = ctx.runtime && typeof ctx.runtime.getPublicState === 'function'
+      ? await ctx.runtime.getPublicState()
+      : { watchdog: null, restart: null };
     res.json({
       ok: true,
       commandLine: view.commandLine,
@@ -381,11 +387,21 @@ function createApp(ctx) {
       srcds: ctx.paths.srcds,
       autostart: await ctx.autoStart.load(),
       ...state,
+      watchdog: runtimeState.watchdog,
+      restart: runtimeState.restart,
     });
+  }));
+  api.get('/server/restart', wrap(async (_req, res) => {
+    const job = ctx.runtime ? ctx.runtime.getJobSnapshot() : null;
+    res.json({ ok: true, job });
   }));
   api.post('/server/autostart', requireLaunchOwner, wrap(async (req, res) => {
     const saved = await ctx.autoStart.savePrefs(req.body || {});
-    await record(req, 'server.autostart.save', true, { enabled: saved.enabled, delaySec: saved.delaySec });
+    await record(req, 'server.autostart.save', true, {
+      enabled: saved.enabled,
+      delaySec: saved.delaySec,
+      crashRestartEnabled: saved.crashRestartEnabled,
+    });
     res.json({ ok: true, autostart: saved });
   }));
   api.post('/server/launch', requireLaunchOwner, wrap(async (req, res) => {
@@ -415,9 +431,19 @@ function createApp(ctx) {
     }
     requireConfirm(req.body);
     try {
-      const started = isOwner
-        ? await ctx.launch.start({ commandLine: req.body?.commandLine })
-        : await ctx.launch.start({ useSaved: true });
+      if (ctx.runtime && typeof ctx.runtime.assertIdleForControl === 'function') {
+        ctx.runtime.assertIdleForControl('start');
+      }
+      let started;
+      if (ctx.runtime && typeof ctx.runtime.startWithInput === 'function') {
+        started = isOwner
+          ? await ctx.runtime.startWithInput({ commandLine: req.body?.commandLine })
+          : await ctx.runtime.startSaved();
+      } else {
+        started = isOwner
+          ? await ctx.launch.start({ commandLine: req.body?.commandLine })
+          : await ctx.launch.start({ useSaved: true });
+      }
       const view = isOwner ? started : redactLaunchRecord(started);
       await record(req, 'server.start', true, { args: redactLaunchArgs(started.args), port: started.port, pid: started.pid, portOpen: started.portOpen });
       res.json({
@@ -454,6 +480,12 @@ function createApp(ctx) {
       return;
     }
     try {
+      if (ctx.runtime && typeof ctx.runtime.assertIdleForControl === 'function') {
+        ctx.runtime.assertIdleForControl('kill');
+      }
+      if (ctx.runtime && typeof ctx.runtime.markExpectedDown === 'function') {
+        ctx.runtime.markExpectedDown();
+      }
       const killed = await ctx.killer.killMatching();
       await record(req, 'server.kill', true, { pids: killed.pids, port: killed.port, matchedBy: killed.matchedBy });
       res.json({ ok: true, pids: killed.pids, port: killed.port });
@@ -462,9 +494,44 @@ function createApp(ctx) {
       throw err;
     }
   }));
+  api.post('/server/restart', wrap(async (req, res) => {
+    requireConfirm(req.body);
+    if (!ctx.runtime || typeof ctx.runtime.runRestart !== 'function') {
+      throw new PanelError('重啟功能尚未啟用。', 'RESTART', 500);
+    }
+    try {
+      const job = await ctx.runtime.runRestart({
+        user: req.user.username,
+        ip: clientIp(req),
+        record: async ({ user, ip, action, ok, detail }) => {
+          try {
+            await ctx.audit.write({
+              user: user || req.user.username,
+              ip: ip || clientIp(req),
+              action,
+              ok,
+              detail: detail || {},
+            });
+          } catch (err) {
+            if (!ctx.config.quiet) console.error(`稽核寫入失敗：${err.message}`);
+          }
+        },
+      });
+      res.json({ ok: true, job });
+    } catch (err) {
+      await record(req, 'server.restart', false, { error: err.code || 'RESTART' });
+      throw err;
+    }
+  }));
   api.post('/server/stop', wrap(async (req, res) => {
     requireConfirm(req.body);
     try {
+      if (ctx.runtime && typeof ctx.runtime.assertIdleForControl === 'function') {
+        ctx.runtime.assertIdleForControl('stop');
+      }
+      if (ctx.runtime && typeof ctx.runtime.markExpectedDown === 'function') {
+        ctx.runtime.markExpectedDown();
+      }
       const output = await ctx.rcon.exec('quit', { allowStop: true });
       await record(req, 'server.stop', true, {});
       res.json({ ok: true, output });

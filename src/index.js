@@ -55,9 +55,24 @@ async function main() {
     console.warn('警告：尚未設定密碼。請執行 npm run set-password -- admin');
   }
   console.log('可從總覽啟動 srcds（獨立視窗，面板關閉後仍繼續跑）。主控台仍拒絕 quit，請用停止按鈕。');
-  ctx.autoStart.runOnce().catch((err) => {
+  if (ctx.runtime && typeof ctx.runtime.holdAutoStart === 'function') {
+    ctx.runtime.holdAutoStart();
+  }
+  const autoStartDone = ctx.autoStart.runOnce().catch((err) => {
     console.error(`自動啟動失敗：${err.message || err}`);
   });
+  Promise.resolve(autoStartDone).finally(() => {
+    if (ctx.runtime && typeof ctx.runtime.releaseAutoStartHold === 'function') {
+      ctx.runtime.releaseAutoStartHold();
+    }
+  });
+  if (ctx.runtime && typeof ctx.runtime.startWatchdog === 'function') {
+    try {
+      ctx.runtime.startWatchdog();
+    } catch (err) {
+      console.error(`伺服器監控啟動失敗：${err.message || err}`);
+    }
+  }
   if (ctx.logs) {
     try {
       ctx.logs.startRetention();

@@ -131,4 +131,6 @@ module.exports = {
   selectKillPids,
   taskkillArgs,
   createKiller,
+  defaultListProcesses,
+  defaultPortPids,
 };
