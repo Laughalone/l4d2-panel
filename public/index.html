@@ -261,6 +261,7 @@
               <button type="button" role="tab" data-plugin-tab="source" class="ghost" aria-selected="false">原始碼</button>
               <button type="button" role="tab" data-plugin-tab="cfg" class="ghost" aria-selected="false">設定檔</button>
               <button type="button" role="tab" data-plugin-tab="files" class="ghost" aria-selected="false">其他設定檔</button>
+              <button type="button" role="tab" data-plugin-tab="translations" class="ghost" aria-selected="false">翻譯檔</button>
             </div>
 
             <div id="pluginInfoPane" class="plugin-pane"></div>
@@ -381,6 +382,82 @@
                   <div class="row plugin-cfg-bar">
                     <button id="pluginFilesSaveBtn" class="primary" type="button">儲存</button>
                     <span class="muted small">儲存前會先自動備份。</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="pluginTranslationsPane" class="plugin-pane" hidden>
+              <p id="pluginTransLoading" class="muted" hidden>正在載入翻譯檔…</p>
+              <p id="pluginTransError" class="banner" hidden></p>
+              <div id="pluginTransEmpty" class="trans-empty" hidden>
+                <p><strong>此插件沒有使用翻譯檔</strong></p>
+                <p id="pluginTransEmptyMsg" class="muted small"></p>
+              </div>
+              <div id="pluginTransBody" hidden>
+                <p id="pluginTransCoreOnlyNote" class="banner warn" hidden>此插件僅載入 SourceMod 內建翻譯檔（唯讀）。</p>
+                <div id="pluginTransFileBar" class="trans-file-bar">
+                  <div class="row wrap trans-file-row">
+                    <label id="pluginTransFileLabel" for="pluginTransFileSelect" class="muted small">翻譯檔</label>
+                    <select id="pluginTransFileSelect" class="compact-select" hidden></select>
+                    <span id="pluginTransFileSingle" class="trans-file-name cell-ellipsis" hidden></span>
+                    <span id="pluginTransFileBadges" class="row wrap trans-badges"></span>
+                  </div>
+                  <p id="pluginTransDetectNote" class="muted small" hidden></p>
+                </div>
+                <p id="pluginTransMissingBanner" class="banner warn" hidden></p>
+                <p id="pluginTransFileLoading" class="muted" hidden>正在讀取翻譯內容…</p>
+                <div id="pluginTransEditor" hidden>
+                  <p id="pluginTransReadOnlyBanner" class="banner warn" hidden></p>
+                  <div id="pluginTransWarnings" class="stack trans-notices" hidden></div>
+                  <div id="pluginTransNotes" class="stack trans-notices" hidden></div>
+                  <div id="pluginTransReloadBar" class="banner warn trans-reload-bar" hidden>
+                    <p class="trans-reload-text">儲存後需重新載入翻譯或重新載入插件才會生效；玩家需重新進入伺服器才會看到新語言（視插件而定）。</p>
+                    <div class="row wrap">
+                      <button id="pluginTransReloadBtn" class="primary small-btn" type="button">重新載入翻譯</button>
+                      <span id="pluginTransReloadStatus" class="muted small" hidden></span>
+                    </div>
+                    <p id="pluginTransReloadErr" class="banner" hidden></p>
+                    <pre id="pluginTransReloadOut" class="terminal" hidden></pre>
+                  </div>
+                  <div class="trans-toolbar">
+                    <div class="row wrap trans-lang-row">
+                      <label for="pluginTransLangSelect" class="muted small">語言</label>
+                      <select id="pluginTransLangSelect" class="compact-select trans-lang-select"></select>
+                      <div id="pluginTransAddLangWrap" class="row trans-add-lang" hidden>
+                        <select id="pluginTransAddLangSelect" class="compact-select" aria-label="新增語言"></select>
+                        <button id="pluginTransAddLangBtn" class="ghost small-btn" type="button">加入</button>
+                      </div>
+                    </div>
+                    <div class="row wrap trans-filter-row">
+                      <input id="pluginTransSearch" type="search" placeholder="搜尋短語鍵、英文或翻譯…" autocomplete="off" spellcheck="false">
+                      <label class="check"><input id="pluginTransUntranslatedOnly" type="checkbox">只顯示尚未翻譯</label>
+                    </div>
+                  </div>
+                  <p class="muted small trans-hint">換行請輸入 \n，顏色代碼與 {1} 等格式佔位符請原樣保留。</p>
+                  <p id="pluginTransTruncatedNote" class="banner warn" hidden></p>
+                  <div id="pluginTransActionBar" class="row wrap trans-action-bar">
+                    <button id="pluginTransSaveBtn" class="primary" type="button" disabled>儲存翻譯</button>
+                    <button id="pluginTransDiscardBtn" class="ghost" type="button" disabled>放棄變更</button>
+                    <span id="pluginTransDirtyCount" class="badge warn" hidden></span>
+                  </div>
+                  <div id="pluginTransTableWrap" class="table-wrap">
+                    <table class="trans-table">
+                      <thead>
+                        <tr>
+                          <th>短語鍵</th>
+                          <th>格式</th>
+                          <th>參考（英文）</th>
+                          <th>翻譯</th>
+                        </tr>
+                      </thead>
+                      <tbody id="pluginTransRows"></tbody>
+                    </table>
+                  </div>
+                  <p id="pluginTransFilterEmpty" class="muted" hidden>沒有符合條件的短語。</p>
+                  <div id="pluginTransMoreWrap" class="row trans-more-wrap" hidden>
+                    <span id="pluginTransMoreInfo" class="muted small"></span>
+                    <button id="pluginTransMoreBtn" class="ghost small-btn" type="button">顯示更多</button>
                   </div>
                 </div>
               </div>

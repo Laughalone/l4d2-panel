@@ -34,6 +34,15 @@
     pluginCfg: null,
     pluginFiles: null,
     pluginFileOpen: null,
+    pluginTransList: null,
+    pluginTransFile: null,
+    pluginTransSelectedFile: null,
+    pluginTransLang: '',
+    pluginTransAddedLangs: [],
+    pluginTransDrafts: {},
+    pluginTransLimit: 300,
+    pluginTransNeedsReload: false,
+    pluginTransSaving: false,
     pickerRoot: '',
     pickerRootLabel: 'left4dead2',
     pickerDir: '',
@@ -69,6 +78,8 @@
     'plugin.files.unlink': '取消連結插件檔案',
     'plugin.files.save': '儲存插件相關檔案',
     'plugin.files.denied': '拒絕插件檔案修改存取',
+    'plugin.translations.save': '儲存插件翻譯檔',
+    'plugin.translations.reload': '重新載入翻譯檔',
     'file.save': '儲存檔案',
     'file.denied': '拒絕檔案修改存取',
     'git.commit': 'Git 提交',
@@ -1249,6 +1260,7 @@
     $('pluginSourcePane').hidden = state.pluginTab !== 'source';
     $('pluginCfgPane').hidden = state.pluginTab !== 'cfg';
     if ($('pluginFilesPane')) $('pluginFilesPane').hidden = state.pluginTab !== 'files';
+    if ($('pluginTranslationsPane')) $('pluginTranslationsPane').hidden = state.pluginTab !== 'translations';
   }
 
   function updateSourceGutter() {
@@ -1312,6 +1324,7 @@
     state.pluginCfg = null;
     state.pluginFiles = null;
     state.pluginFileOpen = null;
+    resetPluginTranslationsState();
     if ($('pluginFilePickerDialog') && $('pluginFilePickerDialog').open) $('pluginFilePickerDialog').close();
     if ($('pluginDetailCard')) $('pluginDetailCard').hidden = true;
     if ($('pluginDetailBackdrop')) $('pluginDetailBackdrop').hidden = true;
@@ -1342,6 +1355,7 @@
     $('pluginCfgSyncNote').textContent = '';
     $('pluginCfgSyncCard').hidden = true;
     closePluginFileEditor();
+    resetPluginTranslationsState();
     renderPluginDetailHeader(item);
     state.pluginTab = 'info';
     renderPluginTabs();
@@ -1369,6 +1383,10 @@
     } else if (tab === 'files') {
       if (!state.pluginFiles || state.pluginFiles.plugin !== item.binaryName) {
         await loadPluginFiles(item);
+      }
+    } else if (tab === 'translations') {
+      if (!state.pluginTransList || state.pluginTransList.plugin !== item.binaryName) {
+        await loadPluginTranslations(item);
       }
     }
   }
@@ -1760,8 +1778,39 @@
     return false;
   }
 
+  function normalizeCfgText(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function autosizeTextarea(el) {
+    if (!el || !el.isConnected) return;
+    const minRows = 2;
+    el.style.height = 'auto';
+    const h = el.scrollHeight;
+    if (h > 0) {
+      el.style.height = `${h + 2}px`;
+    } else {
+      el.style.height = '';
+      el.rows = Math.max(minRows, el.value.split('\n').length);
+    }
+  }
+
+  function watchTextareaWidth(el) {
+    if (typeof ResizeObserver !== 'function') return;
+    let lastWidth = -1;
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      if (w > 0 && w !== lastWidth) {
+        lastWidth = w;
+        autosizeTextarea(el);
+      }
+    });
+    ro.observe(el);
+  }
+
   function buildCfgTableRow(entry, { disabled = false, onChange = null } = {}) {
     const tr = document.createElement('tr');
+    tr.className = 'cfg-row';
     tr.dataset.cfgIndex = String(entry.index);
     tr.dataset.cfgName = entry.name;
     tr.dataset.cfgEditable = entry.editable === false ? 'false' : 'true';
@@ -1778,6 +1827,7 @@
     input.value = entry.value;
     input.dataset.origValue = entry.value;
     input.disabled = rowDisabled;
+    input.setAttribute('aria-label', `${entry.name} 的值`);
     if (entry.editable === false) input.title = '這一行不是一般的 cvar 設定，僅供檢視。';
     valTd.appendChild(input);
 
@@ -1786,11 +1836,12 @@
     const origHelp = entry.help || '';
     const helpInput = document.createElement('textarea');
     helpInput.className = 'cfg-help-input';
-    helpInput.rows = Math.min(6, Math.max(2, origHelp.split('\n').length));
+    helpInput.rows = Math.max(2, origHelp.split('\n').length);
     helpInput.value = origHelp;
     helpInput.dataset.origHelp = origHelp;
     helpInput.placeholder = '（尚無說明，可在此新增）';
     helpInput.disabled = rowDisabled;
+    helpInput.setAttribute('aria-label', `${entry.name} 的說明`);
     if (entry.editable === false) helpInput.title = '這一行不是一般的 cvar 設定，僅供檢視。';
     helpTd.appendChild(helpInput);
 
@@ -1802,13 +1853,43 @@
       helpTd.appendChild(metaEl);
     }
 
-    if (entry.sourceDescription) {
-      const srcEl = document.createElement('div');
-      srcEl.className = 'cfg-help-source';
-      srcEl.textContent = `源碼說明：${entry.sourceDescription.replace(/\r?\n/g, ' ')}`;
-      srcEl.title = entry.sourceDescription;
-      helpTd.appendChild(srcEl);
+    let srcWrap = null;
+    let srcText = null;
+    let srcToggle = null;
+    const sourceDescription = typeof entry.sourceDescription === 'string' ? entry.sourceDescription : '';
+    if (sourceDescription) {
+      srcWrap = document.createElement('div');
+      srcWrap.className = 'cfg-help-source';
+      const label = document.createElement('span');
+      label.className = 'cfg-help-source-label';
+      label.textContent = '源碼說明：';
+      srcText = document.createElement('span');
+      srcText.className = 'cfg-help-source-text collapsed';
+      srcText.textContent = sourceDescription;
+      srcToggle = document.createElement('button');
+      srcToggle.type = 'button';
+      srcToggle.className = 'cfg-toggle';
+      srcToggle.textContent = '展開';
+      srcToggle.setAttribute('aria-expanded', 'false');
+      srcToggle.hidden = sourceDescription.length <= 80 && !sourceDescription.includes('\n');
+      srcToggle.addEventListener('click', () => {
+        const collapsed = srcText.classList.toggle('collapsed');
+        srcToggle.textContent = collapsed ? '展開' : '收合';
+        srcToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      });
+      srcWrap.append(label, srcText, srcToggle);
+      helpTd.appendChild(srcWrap);
     }
+
+    const refreshSourceHint = () => {
+      if (!srcWrap) return;
+      srcWrap.hidden = normalizeCfgText(sourceDescription) === normalizeCfgText(helpInput.value);
+    };
+
+    tr.refreshCfgLayout = () => {
+      refreshSourceHint();
+      autosizeTextarea(helpInput);
+    };
 
     const syncChanged = () => {
       const dirty = input.value !== input.dataset.origValue || helpInput.value !== helpInput.dataset.origHelp;
@@ -1816,7 +1897,14 @@
       if (onChange) onChange();
     };
     input.addEventListener('input', syncChanged);
-    helpInput.addEventListener('input', syncChanged);
+    helpInput.addEventListener('input', () => {
+      autosizeTextarea(helpInput);
+      refreshSourceHint();
+      syncChanged();
+    });
+
+    refreshSourceHint();
+    watchTextareaWidth(helpInput);
 
     tr.append(nameTd, valTd, helpTd);
     return tr;
@@ -1859,6 +1947,7 @@
           helpInput.value = ent.help || '';
           helpInput.dataset.origHelp = ent.help || '';
         }
+        if (typeof tr.refreshCfgLayout === 'function') tr.refreshCfgLayout();
       } else {
         if (input) input.dataset.origValue = input.value;
         if (helpInput) helpInput.dataset.origHelp = helpInput.value;
@@ -2867,6 +2956,717 @@
     clearPickerPreview();
     if (dialog && !dialog.open) dialog.showModal();
     await loadPickerList();
+  }
+
+  const TRANSLATION_PAGE_SIZE = 300;
+
+  function transDraftKey(lang, key) {
+    return `${lang}\0${key}`;
+  }
+
+  function extractBracedPlaceholders(text) {
+    const matches = String(text || '').match(/\{\d+(?::[^}]+)?\}/g) || [];
+    const nums = new Set();
+    for (const m of matches) {
+      const numMatch = m.match(/^\{(\d+)/);
+      if (numMatch) nums.add(`{${numMatch[1]}}`);
+    }
+    return [...nums].sort();
+  }
+
+  function extractPrintfPlaceholders(text) {
+    const out = [];
+    const s = String(text || '');
+    const re = /%(?:%|[-+#0 ]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diuoxXfFeEgGcspNtT])/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      if (m[0] === '%%') continue;
+      out.push(m[0]);
+    }
+    return out;
+  }
+
+  function hasPlaceholderMismatch(refText, transText) {
+    if (!refText || !transText) return false;
+    const refBraced = extractBracedPlaceholders(refText);
+    const transBraced = extractBracedPlaceholders(transText);
+    if (refBraced.length !== transBraced.length) return true;
+    for (let i = 0; i < refBraced.length; i += 1) {
+      if (refBraced[i] !== transBraced[i]) return true;
+    }
+    const refPrintf = extractPrintfPlaceholders(refText);
+    const transPrintf = extractPrintfPlaceholders(transText);
+    if (refPrintf.length !== transPrintf.length) return true;
+    for (let i = 0; i < refPrintf.length; i += 1) {
+      if (refPrintf[i] !== transPrintf[i]) return true;
+    }
+    return false;
+  }
+
+  function autoResizeTransTextarea(el) {
+    const val = String(el.value || '');
+    const explicitLines = val.split(/\\n|\r?\n/).length;
+    const approxWrap = Math.ceil(val.length / 36);
+    const rows = Math.max(1, Math.min(3, Math.max(explicitLines, approxWrap)));
+    el.rows = rows;
+  }
+
+  function resetPluginTranslationsState() {
+    state.pluginTransList = null;
+    state.pluginTransFile = null;
+    state.pluginTransSelectedFile = null;
+    state.pluginTransLang = '';
+    state.pluginTransAddedLangs = [];
+    state.pluginTransDrafts = {};
+    state.pluginTransLimit = TRANSLATION_PAGE_SIZE;
+    state.pluginTransNeedsReload = false;
+    state.pluginTransSaving = false;
+
+    if ($('pluginTransLoading')) $('pluginTransLoading').hidden = true;
+    if ($('pluginTransError')) {
+      $('pluginTransError').hidden = true;
+      $('pluginTransError').textContent = '';
+    }
+    if ($('pluginTransEmpty')) $('pluginTransEmpty').hidden = true;
+    if ($('pluginTransEmptyMsg')) $('pluginTransEmptyMsg').textContent = '';
+    if ($('pluginTransBody')) $('pluginTransBody').hidden = true;
+    if ($('pluginTransCoreOnlyNote')) $('pluginTransCoreOnlyNote').hidden = true;
+    if ($('pluginTransMissingBanner')) {
+      $('pluginTransMissingBanner').hidden = true;
+      $('pluginTransMissingBanner').textContent = '';
+    }
+    if ($('pluginTransFileLoading')) $('pluginTransFileLoading').hidden = true;
+    if ($('pluginTransEditor')) $('pluginTransEditor').hidden = true;
+    if ($('pluginTransReadOnlyBanner')) {
+      $('pluginTransReadOnlyBanner').hidden = true;
+      $('pluginTransReadOnlyBanner').textContent = '';
+    }
+    if ($('pluginTransWarnings')) {
+      $('pluginTransWarnings').hidden = true;
+      $('pluginTransWarnings').replaceChildren();
+    }
+    if ($('pluginTransNotes')) {
+      $('pluginTransNotes').hidden = true;
+      $('pluginTransNotes').replaceChildren();
+    }
+    if ($('pluginTransReloadBar')) $('pluginTransReloadBar').hidden = true;
+    if ($('pluginTransReloadStatus')) {
+      $('pluginTransReloadStatus').hidden = true;
+      $('pluginTransReloadStatus').textContent = '';
+    }
+    if ($('pluginTransReloadErr')) {
+      $('pluginTransReloadErr').hidden = true;
+      $('pluginTransReloadErr').textContent = '';
+    }
+    if ($('pluginTransReloadOut')) {
+      $('pluginTransReloadOut').hidden = true;
+      $('pluginTransReloadOut').textContent = '';
+    }
+    if ($('pluginTransSearch')) $('pluginTransSearch').value = '';
+    if ($('pluginTransUntranslatedOnly')) $('pluginTransUntranslatedOnly').checked = false;
+    if ($('pluginTransRows')) $('pluginTransRows').replaceChildren();
+    if ($('pluginTransMoreWrap')) $('pluginTransMoreWrap').hidden = true;
+    if ($('pluginTransFilterEmpty')) $('pluginTransFilterEmpty').hidden = true;
+    if ($('pluginTransDirtyCount')) $('pluginTransDirtyCount').hidden = true;
+    if ($('pluginTransSaveBtn')) $('pluginTransSaveBtn').disabled = true;
+    if ($('pluginTransDiscardBtn')) $('pluginTransDiscardBtn').disabled = true;
+  }
+
+  function getOriginalTransText(fileData, lang, key) {
+    if (!fileData || !lang || !key) return '';
+    const map = fileData._phraseMap;
+    const phrase = map ? map.get(key) : (fileData.phrases || []).find((p) => p.key === key);
+    if (!phrase || !phrase.translations || !phrase.translations[lang]) return '';
+    return phrase.translations[lang].text || '';
+  }
+
+  function getEffectiveTransText(fileData, lang, key) {
+    const dKey = transDraftKey(lang, key);
+    if (Object.prototype.hasOwnProperty.call(state.pluginTransDrafts, dKey)) {
+      return state.pluginTransDrafts[dKey];
+    }
+    return getOriginalTransText(fileData, lang, key);
+  }
+
+  function getDirtyTransChanges() {
+    const fileData = state.pluginTransFile;
+    if (!fileData) return [];
+    const changes = [];
+    for (const [dKey, text] of Object.entries(state.pluginTransDrafts)) {
+      const sep = dKey.indexOf('\0');
+      if (sep <= 0) continue;
+      const lang = dKey.slice(0, sep);
+      const key = dKey.slice(sep + 1);
+      const orig = getOriginalTransText(fileData, lang, key);
+      if (text !== orig) {
+        changes.push({ key, lang, text });
+      }
+    }
+    return changes;
+  }
+
+  function updateTransActionBar() {
+    const fileData = state.pluginTransFile;
+    const dirty = getDirtyTransChanges().length;
+    const canEdit = Boolean(fileData && !fileData.readOnly && canEditFiles());
+
+    const badge = $('pluginTransDirtyCount');
+    if (badge) {
+      badge.hidden = dirty === 0;
+      badge.textContent = `${dirty} 項未儲存`;
+    }
+    const saveBtn = $('pluginTransSaveBtn');
+    if (saveBtn) {
+      saveBtn.hidden = !canEditFiles();
+      saveBtn.disabled = !canEdit || dirty === 0 || state.pluginTransSaving;
+    }
+    const discardBtn = $('pluginTransDiscardBtn');
+    if (discardBtn) {
+      discardBtn.hidden = !canEdit;
+      discardBtn.disabled = dirty === 0 || state.pluginTransSaving;
+    }
+  }
+
+  function renderTransFileBar(listData) {
+    const files = Array.isArray(listData.files) ? listData.files : [];
+    const select = $('pluginTransFileSelect');
+    const single = $('pluginTransFileSingle');
+    const badges = $('pluginTransFileBadges');
+    const detectNote = $('pluginTransDetectNote');
+    const coreOnlyNote = $('pluginTransCoreOnlyNote');
+
+    const allCore = files.length > 0 && files.every((f) => f.core);
+    coreOnlyNote.hidden = !allCore;
+
+    if (files.length > 1) {
+      select.hidden = false;
+      single.hidden = true;
+      select.replaceChildren();
+      for (const f of files) {
+        const opt = document.createElement('option');
+        opt.value = f.name;
+        const tags = [];
+        if (f.core) tags.push('SourceMod 內建');
+        if (!f.exists) tags.push('找不到檔案');
+        else if (f.invalidUtf8) tags.push('非 UTF-8');
+        opt.textContent = tags.length > 0 ? `${f.name}（${tags.join('、')}）` : f.name;
+        select.appendChild(opt);
+      }
+      select.value = state.pluginTransSelectedFile || files[0].name;
+    } else if (files.length === 1) {
+      select.hidden = true;
+      single.hidden = false;
+      single.textContent = files[0].name;
+      single.title = files[0].rel || files[0].name;
+    }
+
+    const activeSummary = files.find((f) => f.name === state.pluginTransSelectedFile) || files[0] || null;
+    badges.replaceChildren();
+    if (activeSummary) {
+      const addBadge = (text, cls) => {
+        const b = document.createElement('span');
+        b.className = `badge ${cls}`;
+        b.textContent = text;
+        badges.appendChild(b);
+      };
+      if (activeSummary.core) addBadge('SourceMod 內建（唯讀）', 'warn');
+      if (!activeSummary.exists) addBadge('找不到檔案', 'bad');
+      else if (activeSummary.invalidUtf8) addBadge('非 UTF-8（唯讀）', 'warn');
+      else if (activeSummary.binary) addBadge('二進位（唯讀）', 'warn');
+      else if (activeSummary.parseError) addBadge('格式錯誤（唯讀）', 'bad');
+    }
+
+    const notes = [];
+    if (listData.detected === 'name') {
+      notes.push('此插件無原始碼，以下翻譯檔為依插件名稱在 translations 目錄比對而得。');
+    }
+    if (listData.unresolvedCount > 0) {
+      notes.push(`原始碼中另有 ${listData.unresolvedCount} 處 LoadTranslations 無法靜態解析，已略過。`);
+    }
+    if (notes.length > 0) {
+      detectNote.hidden = false;
+      detectNote.textContent = notes.join(' ');
+    } else {
+      detectNote.hidden = true;
+      detectNote.textContent = '';
+    }
+  }
+
+  function renderTransLanguageControls(fileData) {
+    const langSelect = $('pluginTransLangSelect');
+    const addWrap = $('pluginTransAddLangWrap');
+    const addSelect = $('pluginTransAddLangSelect');
+
+    const allLangs = Array.isArray(fileData.languages) ? fileData.languages : [];
+    const total = fileData.phraseCount || 0;
+    const addedSet = new Set(state.pluginTransAddedLangs);
+
+    const activeLangs = allLangs.filter((l) => l.code !== 'en' && (l.translatedCount > 0 || addedSet.has(l.code)));
+    const availableToAdd = allLangs.filter((l) => l.code !== 'en' && l.translatedCount === 0 && !addedSet.has(l.code));
+
+    langSelect.replaceChildren();
+    if (activeLangs.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '尚未有其他語言（請在右側新增語言）';
+      langSelect.appendChild(opt);
+      state.pluginTransLang = '';
+    } else {
+      for (const l of activeLangs) {
+        const opt = document.createElement('option');
+        opt.value = l.code;
+        opt.textContent = `${l.label} — 已翻譯 ${l.translatedCount}/${total}`;
+        langSelect.appendChild(opt);
+      }
+      if (!activeLangs.some((l) => l.code === state.pluginTransLang)) {
+        const zho = activeLangs.find((l) => l.code === 'zho');
+        state.pluginTransLang = zho ? zho.code : activeLangs[0].code;
+      }
+      langSelect.value = state.pluginTransLang;
+    }
+
+    const canAdd = Boolean(!fileData.readOnly && canEditFiles() && availableToAdd.length > 0);
+    addWrap.hidden = !canAdd;
+    addSelect.replaceChildren();
+    if (canAdd) {
+      for (const l of availableToAdd) {
+        const opt = document.createElement('option');
+        opt.value = l.code;
+        opt.textContent = l.label;
+        addSelect.appendChild(opt);
+      }
+    }
+  }
+
+  function renderTransReloadBar() {
+    const bar = $('pluginTransReloadBar');
+    const btn = $('pluginTransReloadBtn');
+    if (!bar) return;
+    bar.hidden = !state.pluginTransNeedsReload;
+    if (btn) btn.hidden = !canEditFiles();
+  }
+
+  function renderTransTable() {
+    const fileData = state.pluginTransFile;
+    const tbody = $('pluginTransRows');
+    const tableWrap = $('pluginTransTableWrap');
+    const filterEmpty = $('pluginTransFilterEmpty');
+    const moreWrap = $('pluginTransMoreWrap');
+    const moreInfo = $('pluginTransMoreInfo');
+    tbody.replaceChildren();
+
+    if (!fileData) {
+      tableWrap.hidden = true;
+      filterEmpty.hidden = true;
+      moreWrap.hidden = true;
+      return;
+    }
+
+    const phrases = Array.isArray(fileData.phrases) ? fileData.phrases : [];
+    const lang = state.pluginTransLang;
+    const q = ($('pluginTransSearch')?.value || '').trim().toLowerCase();
+    const untranslatedOnly = Boolean($('pluginTransUntranslatedOnly')?.checked);
+    const editable = Boolean(!fileData.readOnly && canEditFiles() && lang);
+
+    const filtered = [];
+    for (const phrase of phrases) {
+      const effective = lang ? getEffectiveTransText(fileData, lang, phrase.key) : '';
+      if (untranslatedOnly && lang && effective.trim() !== '') continue;
+      if (q) {
+        const hayKey = String(phrase.key || '').toLowerCase();
+        const hayRef = String(phrase.en != null ? phrase.en : (phrase.base || '')).toLowerCase();
+        const hayTrans = String(effective || '').toLowerCase();
+        if (!hayKey.includes(q) && !hayRef.includes(q) && !hayTrans.includes(q)) continue;
+      }
+      filtered.push(phrase);
+    }
+
+    if (filtered.length === 0) {
+      tableWrap.hidden = true;
+      filterEmpty.hidden = false;
+      moreWrap.hidden = true;
+      updateTransActionBar();
+      return;
+    }
+
+    tableWrap.hidden = false;
+    filterEmpty.hidden = true;
+
+    const visibleCount = Math.min(filtered.length, state.pluginTransLimit);
+    const frag = document.createDocumentFragment();
+
+    for (let i = 0; i < visibleCount; i += 1) {
+      const phrase = filtered[i];
+      const origText = lang ? getOriginalTransText(fileData, lang, phrase.key) : '';
+      const currentText = lang ? getEffectiveTransText(fileData, lang, phrase.key) : '';
+      const refText = phrase.en != null ? phrase.en : (phrase.base || '');
+      const isDirty = Boolean(lang && currentText !== origText);
+
+      const tr = document.createElement('tr');
+      if (isDirty) tr.className = 'translation-dirty';
+
+      const tdKey = document.createElement('td');
+      tdKey.className = 'trans-key';
+      const keySpan = document.createElement('span');
+      keySpan.className = 'trans-key-text';
+      keySpan.textContent = phrase.key;
+      keySpan.title = phrase.key;
+      tdKey.appendChild(keySpan);
+
+      const tdFmt = document.createElement('td');
+      tdFmt.className = 'trans-fmt';
+      if (phrase.format) {
+        const chip = document.createElement('code');
+        chip.className = 'trans-fmt-chip';
+        chip.textContent = phrase.format;
+        chip.title = `格式定義：${phrase.format}`;
+        tdFmt.appendChild(chip);
+      } else {
+        const dash = document.createElement('span');
+        dash.className = 'muted small';
+        dash.textContent = '—';
+        tdFmt.appendChild(dash);
+      }
+
+      const tdRef = document.createElement('td');
+      tdRef.className = 'trans-ref';
+      tdRef.textContent = refText;
+
+      const tdEdit = document.createElement('td');
+      tdEdit.className = 'trans-edit';
+
+      if (!lang) {
+        const hint = document.createElement('span');
+        hint.className = 'muted small';
+        hint.textContent = fileData.readOnly
+          ? '此檔案尚未包含其他語言翻譯。'
+          : '請先於上方「新增語言」加入目標語言（例如繁體中文 zho）。';
+        tdEdit.appendChild(hint);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.className = 'translation-input';
+        textarea.value = currentText;
+        textarea.readOnly = !editable;
+        textarea.spellcheck = false;
+        textarea.placeholder = editable ? '輸入翻譯（留空可清除）' : '';
+        textarea.dataset.phraseKey = phrase.key;
+        autoResizeTransTextarea(textarea);
+
+        const warnEl = document.createElement('div');
+        warnEl.className = 'trans-placeholder-warn';
+        const mismatch = hasPlaceholderMismatch(refText, currentText);
+        warnEl.hidden = !mismatch;
+        warnEl.textContent = '⚠ 佔位符與英文不一致';
+
+        textarea.addEventListener('input', () => {
+          const val = textarea.value;
+          const dKey = transDraftKey(lang, phrase.key);
+          if (val === origText) {
+            delete state.pluginTransDrafts[dKey];
+            tr.classList.remove('translation-dirty');
+          } else {
+            state.pluginTransDrafts[dKey] = val;
+            tr.classList.add('translation-dirty');
+          }
+          autoResizeTransTextarea(textarea);
+          warnEl.hidden = !hasPlaceholderMismatch(refText, val);
+          updateTransActionBar();
+        });
+
+        tdEdit.append(textarea, warnEl);
+
+        const transMeta = phrase.translations && phrase.translations[lang];
+        if (transMeta && transMeta.origin === 'both') {
+          const metaEl = document.createElement('div');
+          metaEl.className = 'trans-storage-meta';
+          metaEl.textContent = '主檔與語系資料夾皆有定義（目前以語系資料夾為準）';
+          tdEdit.appendChild(metaEl);
+        }
+      }
+
+      tr.append(tdKey, tdFmt, tdRef, tdEdit);
+      frag.appendChild(tr);
+    }
+
+    tbody.appendChild(frag);
+
+    if (filtered.length > visibleCount) {
+      moreWrap.hidden = false;
+      moreInfo.textContent = `目前顯示 ${visibleCount} / ${filtered.length} 筆短語`;
+    } else {
+      moreWrap.hidden = true;
+    }
+
+    updateTransActionBar();
+  }
+
+  function renderPluginTranslationFile(fileData) {
+    const editor = $('pluginTransEditor');
+    const roBanner = $('pluginTransReadOnlyBanner');
+    const warnWrap = $('pluginTransWarnings');
+    const noteWrap = $('pluginTransNotes');
+    const truncNote = $('pluginTransTruncatedNote');
+
+    fileData._phraseMap = new Map((fileData.phrases || []).map((p) => [p.key, p]));
+    state.pluginTransFile = fileData;
+    editor.hidden = false;
+
+    if (fileData.readOnlyReason) {
+      roBanner.hidden = false;
+      roBanner.textContent = fileData.readOnlyReason;
+    } else {
+      roBanner.hidden = true;
+      roBanner.textContent = '';
+    }
+
+    warnWrap.replaceChildren();
+    const warnings = Array.isArray(fileData.warnings) ? fileData.warnings : [];
+    warnWrap.hidden = warnings.length === 0;
+    for (const w of warnings) {
+      const p = document.createElement('p');
+      p.className = 'banner warn';
+      p.textContent = w;
+      warnWrap.appendChild(p);
+    }
+
+    noteWrap.replaceChildren();
+    const notes = Array.isArray(fileData.notes) ? fileData.notes : [];
+    noteWrap.hidden = notes.length === 0;
+    for (const n of notes) {
+      const p = document.createElement('p');
+      p.className = 'muted small';
+      p.textContent = n;
+      noteWrap.appendChild(p);
+    }
+
+    if (fileData.truncated) {
+      truncNote.hidden = false;
+      truncNote.textContent = `此翻譯檔共有 ${fileData.phraseCount} 筆短語，介面僅顯示前 ${(fileData.phrases || []).length} 筆。`;
+    } else {
+      truncNote.hidden = true;
+      truncNote.textContent = '';
+    }
+
+    renderTransReloadBar();
+    renderTransLanguageControls(fileData);
+    renderTransTable();
+  }
+
+  async function loadPluginTranslationFile(pluginName, fileName) {
+    const listData = state.pluginTransList;
+    if (!listData || listData.plugin !== pluginName) return;
+
+    state.pluginTransSelectedFile = fileName;
+    state.pluginTransFile = null;
+    state.pluginTransDrafts = {};
+    state.pluginTransAddedLangs = [];
+    state.pluginTransLimit = TRANSLATION_PAGE_SIZE;
+
+    renderTransFileBar(listData);
+
+    const missingBanner = $('pluginTransMissingBanner');
+    const fileLoading = $('pluginTransFileLoading');
+    const editor = $('pluginTransEditor');
+    const errEl = $('pluginTransError');
+    errEl.hidden = true;
+    errEl.textContent = '';
+    missingBanner.hidden = true;
+    missingBanner.textContent = '';
+    editor.hidden = true;
+
+    const summary = (listData.files || []).find((f) => f.name === fileName);
+    if (summary && !summary.exists) {
+      fileLoading.hidden = true;
+      missingBanner.hidden = false;
+      missingBanner.textContent = summary.symlink
+        ? `翻譯檔 ${summary.name} 為符號連結，面板基於安全限制拒絕讀取。`
+        : `找不到檔案：${summary.rel}（不支援由面板建立主翻譯檔）。`;
+      return;
+    }
+
+    fileLoading.hidden = false;
+    try {
+      const data = await api(
+        `/api/plugins/translations/file?plugin=${encodeURIComponent(pluginName)}&file=${encodeURIComponent(fileName)}`,
+      );
+      if (state.selectedPlugin !== pluginName || state.pluginTransSelectedFile !== fileName) return;
+      fileLoading.hidden = true;
+      renderPluginTranslationFile(data);
+    } catch (err) {
+      if (state.selectedPlugin !== pluginName || state.pluginTransSelectedFile !== fileName) return;
+      fileLoading.hidden = true;
+      errEl.hidden = false;
+      errEl.textContent = err.message;
+    }
+  }
+
+  async function loadPluginTranslations(item) {
+    const pluginName = item.binaryName;
+    resetPluginTranslationsState();
+    $('pluginTransLoading').hidden = false;
+    try {
+      const data = await api(`/api/plugins/translations?plugin=${encodeURIComponent(pluginName)}`);
+      if (state.selectedPlugin !== pluginName) return;
+      $('pluginTransLoading').hidden = true;
+      state.pluginTransList = data;
+
+      if (data.reason === 'NO_TRANSLATIONS' || !Array.isArray(data.files) || data.files.length === 0) {
+        $('pluginTransEmpty').hidden = false;
+        $('pluginTransEmptyMsg').textContent = data.message || '此插件沒有使用翻譯檔。';
+        $('pluginTransBody').hidden = true;
+        return;
+      }
+
+      $('pluginTransEmpty').hidden = true;
+      $('pluginTransBody').hidden = false;
+
+      const preferred = data.files.find((f) => f.exists && !f.core)
+        || data.files.find((f) => f.exists)
+        || data.files[0];
+      await loadPluginTranslationFile(pluginName, preferred.name);
+    } catch (err) {
+      if (state.selectedPlugin !== pluginName) return;
+      $('pluginTransLoading').hidden = true;
+      $('pluginTransError').hidden = false;
+      $('pluginTransError').textContent = err.message;
+    }
+  }
+
+  function addPluginTranslationLanguage() {
+    const fileData = state.pluginTransFile;
+    const addSelect = $('pluginTransAddLangSelect');
+    if (!fileData || fileData.readOnly || !canEditFiles() || !addSelect) return;
+    const code = addSelect.value;
+    if (!code) return;
+    if (!state.pluginTransAddedLangs.includes(code)) {
+      state.pluginTransAddedLangs.push(code);
+    }
+    state.pluginTransLang = code;
+    state.pluginTransLimit = TRANSLATION_PAGE_SIZE;
+    renderTransLanguageControls(fileData);
+    renderTransTable();
+  }
+
+  async function discardPluginTranslationChanges() {
+    const dirty = getDirtyTransChanges().length;
+    if (dirty === 0) return;
+    const ok = await confirmAction({
+      title: '放棄翻譯變更',
+      body: `確定要放棄這 ${dirty} 項尚未儲存的翻譯修改？`,
+      danger: true,
+      okLabel: '放棄變更',
+    });
+    if (!ok) return;
+    state.pluginTransDrafts = {};
+    renderTransTable();
+    toast('已放棄未儲存的翻譯變更。', 'ok');
+  }
+
+  async function savePluginTranslations() {
+    const item = findSelectedPluginItem();
+    const fileData = state.pluginTransFile;
+    if (!item || !fileData || fileData.readOnly || !canEditFiles() || state.pluginTransSaving) return;
+
+    const changes = getDirtyTransChanges();
+    if (changes.length === 0) {
+      toast('沒有任何變更。', 'ok');
+      return;
+    }
+
+    state.pluginTransSaving = true;
+    updateTransActionBar();
+    const pluginName = item.binaryName;
+    const fileName = fileData.name;
+    try {
+      const saved = await api('/api/plugins/translations/save', {
+        method: 'POST',
+        body: {
+          plugin: pluginName,
+          file: fileName,
+          version: fileData.version,
+          changes,
+          confirm: true,
+        },
+      });
+      if (state.selectedPlugin !== pluginName || state.pluginTransSelectedFile !== fileName) return;
+      state.pluginTransDrafts = {};
+      if (!saved.unchanged) {
+        state.pluginTransNeedsReload = true;
+        if ($('pluginTransReloadErr')) {
+          $('pluginTransReloadErr').hidden = true;
+          $('pluginTransReloadErr').textContent = '';
+        }
+        if ($('pluginTransReloadStatus')) {
+          $('pluginTransReloadStatus').hidden = true;
+          $('pluginTransReloadStatus').textContent = '';
+        }
+        const uniqueRels = [...new Set((saved.written || []).map((w) => w.rel))];
+        const relText = uniqueRels.length > 0 ? uniqueRels.join('、') : fileName;
+        toast(`已儲存 ${saved.changedCount} 項翻譯，寫入 ${relText}。`, 'ok');
+
+        // Keep cached summary counts in sync
+        if (state.pluginTransList && Array.isArray(state.pluginTransList.files)) {
+          const summary = state.pluginTransList.files.find((f) => f.name === fileName);
+          if (summary) {
+            summary.phraseCount = saved.phraseCount;
+            summary.languages = (saved.languages || []).filter((l) => l.translatedCount > 0).map((l) => l.code);
+          }
+        }
+      } else {
+        toast('沒有任何變更。', 'ok');
+      }
+
+      // Preserve currently selected language if still empty/added
+      if (state.pluginTransLang && !state.pluginTransAddedLangs.includes(state.pluginTransLang)) {
+        const langObj = (saved.languages || []).find((l) => l.code === state.pluginTransLang);
+        if (!langObj || langObj.translatedCount === 0) {
+          state.pluginTransAddedLangs.push(state.pluginTransLang);
+        }
+      }
+
+      renderPluginTranslationFile(saved);
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      state.pluginTransSaving = false;
+      updateTransActionBar();
+    }
+  }
+
+  async function reloadPluginTranslations() {
+    if (!canEditFiles()) return;
+    const btn = $('pluginTransReloadBtn');
+    const outEl = $('pluginTransReloadOut');
+    const errEl = $('pluginTransReloadErr');
+    const statusEl = $('pluginTransReloadStatus');
+    if (btn) btn.disabled = true;
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    try {
+      const res = await api('/api/plugins/translations/reload', {
+        method: 'POST',
+        body: { confirm: true },
+      });
+      if (outEl) {
+        outEl.hidden = false;
+        outEl.textContent = `$ ${res.command}\n${(res.output || '').trim() || '（伺服器未回傳輸出）'}`;
+      }
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = '已送出重新載入指令。';
+      }
+      toast('已送出 sm_reload_translations 重新載入翻譯。', 'ok');
+    } catch (err) {
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = err.message;
+      }
+      toast(err.message, 'bad');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   function renderOrphanSources() {
@@ -4539,6 +5339,56 @@
   });
   $('pluginFilePickerDialog').addEventListener('keydown', (event) => {
     if (event.key === 'Escape') event.stopPropagation();
+  });
+  $('pluginTransFileSelect').addEventListener('change', async () => {
+    const nextFile = $('pluginTransFileSelect').value;
+    const prevFile = state.pluginTransSelectedFile;
+    if (!nextFile || nextFile === prevFile) return;
+    const dirty = getDirtyTransChanges().length;
+    if (dirty > 0) {
+      const ok = await confirmAction({
+        title: '切換翻譯檔',
+        body: `目前有 ${dirty} 項尚未儲存的翻譯修改，切換翻譯檔將會遺失這些修改，確定要繼續？`,
+        danger: true,
+        okLabel: '放棄並切換',
+      });
+      if (!ok) {
+        $('pluginTransFileSelect').value = prevFile;
+        return;
+      }
+    }
+    const item = findSelectedPluginItem();
+    if (item) await loadPluginTranslationFile(item.binaryName, nextFile);
+  });
+  $('pluginTransLangSelect').addEventListener('change', () => {
+    state.pluginTransLang = $('pluginTransLangSelect').value;
+    state.pluginTransLimit = TRANSLATION_PAGE_SIZE;
+    renderTransTable();
+  });
+  $('pluginTransAddLangBtn').addEventListener('click', addPluginTranslationLanguage);
+  $('pluginTransSearch').addEventListener('input', () => {
+    state.pluginTransLimit = TRANSLATION_PAGE_SIZE;
+    renderTransTable();
+  });
+  $('pluginTransUntranslatedOnly').addEventListener('change', () => {
+    state.pluginTransLimit = TRANSLATION_PAGE_SIZE;
+    renderTransTable();
+  });
+  $('pluginTransSaveBtn').addEventListener('click', savePluginTranslations);
+  $('pluginTransDiscardBtn').addEventListener('click', discardPluginTranslationChanges);
+  $('pluginTransReloadBtn').addEventListener('click', reloadPluginTranslations);
+  $('pluginTransMoreBtn').addEventListener('click', () => {
+    state.pluginTransLimit += TRANSLATION_PAGE_SIZE;
+    renderTransTable();
+  });
+  $('pluginTransRows').addEventListener('keydown', (event) => {
+    if (!event.target || !event.target.classList || !event.target.classList.contains('translation-input')) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (!event.target.readOnly && canEditFiles() && getDirtyTransChanges().length > 0) {
+        savePluginTranslations();
+      }
+    }
   });
   $('gitStatusBtn').addEventListener('click', loadGit);
   $('gitPullBtn').addEventListener('click', gitPull);

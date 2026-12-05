@@ -11,6 +11,14 @@ const { isGitAuthError } = require('./gitops');
 const { isTextLikeName, looksLikeBinary, isValidUtf8 } = require('./files');
 const { isCvarCfgContent, findPluginFileSuggestions, listPluginExtraBrowse, previewPluginExtraFile } = require('./plugin-files');
 const {
+  isCoreTranslationFile,
+  assertTranslationFileParam,
+  loadLanguagesConfig,
+  detectPluginTranslations,
+  inspectTranslationFile,
+  saveTranslationChanges,
+} = require('./plugin-translations');
+const {
   findAutoExecConfig,
   parseCfg,
   applyCfgChanges,
@@ -1474,6 +1482,262 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       ...(changedNames ? { changed: changedNames } : {}),
       ...(nextEntries ? { entries: nextEntries } : {}),
     });
+  }));
+
+  function translationsDirOf() {
+    return path.join(ctx.paths.gameDir, 'addons', 'sourcemod', 'translations');
+  }
+
+  async function detectTranslationsForPlugin(plugin) {
+    const resolved = await resolvePluginSource(plugin, null);
+    let sourceText = null;
+    if (resolved) {
+      const sourceData = await readSource(resolved);
+      sourceText = sourceData.text;
+    }
+    return detectPluginTranslations({
+      translationsDir: translationsDirOf(),
+      pluginRel: plugin,
+      hasSource: Boolean(resolved),
+      sourceText,
+    });
+  }
+
+  function serializeTranslationFilePayload(plugin, info, canEdit) {
+    return {
+      ok: true,
+      plugin,
+      name: info.name,
+      core: info.core,
+      rel: info.rel,
+      readOnly: info.readOnly,
+      fileReadOnly: info.fileReadOnly,
+      readOnlyReason: info.readOnlyReason,
+      canEdit,
+      invalidUtf8: info.invalidUtf8,
+      binary: info.binary,
+      tooLarge: info.tooLarge,
+      parseError: info.parseError,
+      version: info.version,
+      phraseCount: info.phraseCount,
+      truncated: info.truncated,
+      storageDefault: info.storageDefault,
+      phrases: info.phrases,
+      languages: info.languages,
+      warnings: info.warnings,
+      notes: info.notes,
+    };
+  }
+
+  api.get('/plugins/translations', wrap(async (req, res) => {
+    const plugin = assertPluginRel(req.query.plugin);
+    const canEdit = req.user.role === 'owner';
+    const translationsDir = translationsDirOf();
+    const { languages: cfgLanguages } = await loadLanguagesConfig(ctx.paths.sourcemodConfigs);
+    const detectedInfo = await detectTranslationsForPlugin(plugin);
+
+    const files = [];
+    for (const fileName of detectedInfo.fileNames) {
+      let info;
+      try {
+        info = await inspectTranslationFile({
+          translationsDir,
+          fileName,
+          cfgLanguages,
+          maxBytes: ctx.config.limits.maxEditBytes,
+          canEdit,
+        });
+      } catch (err) {
+        if (err instanceof PanelError && err.code === 'PATH_ESCAPE') {
+          files.push({
+            name: fileName,
+            core: isCoreTranslationFile(fileName),
+            exists: false,
+            missing: true,
+            symlink: true,
+            rel: `addons/sourcemod/translations/${fileName}`,
+            size: null,
+            mtime: null,
+            invalidUtf8: false,
+            binary: false,
+            tooLarge: false,
+            parseError: null,
+            phraseCount: 0,
+            languages: [],
+          });
+          continue;
+        }
+        throw err;
+      }
+
+      if (!info.exists) {
+        files.push({
+          name: info.name,
+          core: info.core,
+          exists: false,
+          missing: true,
+          rel: info.rel,
+          size: null,
+          mtime: null,
+          invalidUtf8: false,
+          binary: false,
+          tooLarge: false,
+          parseError: null,
+          phraseCount: 0,
+          languages: [],
+        });
+      } else {
+        files.push({
+          name: info.name,
+          core: info.core,
+          exists: true,
+          missing: false,
+          rel: info.rel,
+          size: info.size,
+          mtime: info.mtime,
+          invalidUtf8: info.invalidUtf8,
+          binary: info.binary,
+          tooLarge: info.tooLarge,
+          parseError: info.parseError,
+          phraseCount: info.phraseCount,
+          languages: info.languagesWithData,
+        });
+      }
+    }
+
+    res.json({
+      ok: true,
+      plugin,
+      detected: detectedInfo.detected,
+      reason: detectedInfo.reason,
+      message: detectedInfo.message,
+      files,
+      languages: cfgLanguages,
+      unresolvedCount: detectedInfo.unresolvedCount,
+      canEdit,
+    });
+  }));
+
+  api.get('/plugins/translations/file', wrap(async (req, res) => {
+    const plugin = assertPluginRel(req.query.plugin);
+    const fileParam = assertTranslationFileParam(req.query.file);
+    const canEdit = req.user.role === 'owner';
+    const detectedInfo = await detectTranslationsForPlugin(plugin);
+    const matchedFile = detectedInfo.fileNames.find(
+      (name) => name.toLowerCase() === fileParam.toLowerCase(),
+    );
+    if (!matchedFile) {
+      throw new PanelError('此翻譯檔不屬於這個插件。', 'NOT_LINKED', 404);
+    }
+
+    const { languages: cfgLanguages } = await loadLanguagesConfig(ctx.paths.sourcemodConfigs);
+    const info = await inspectTranslationFile({
+      translationsDir: translationsDirOf(),
+      fileName: matchedFile,
+      cfgLanguages,
+      maxBytes: ctx.config.limits.maxEditBytes,
+      canEdit,
+    });
+    if (!info.exists) {
+      throw new PanelError('找不到這個翻譯檔。', 'NOT_FOUND', 404);
+    }
+
+    res.json(serializeTranslationFilePayload(plugin, info, canEdit));
+  }));
+
+  api.post('/plugins/translations/save', ownerGuard, wrap(async (req, res) => {
+    const body = req.body || {};
+    const rawPlugin = typeof body.plugin === 'string' ? body.plugin.slice(0, 160) : '';
+    const rawFile = typeof body.file === 'string' ? body.file.slice(0, 160) : '';
+    try {
+      requireConfirm(body);
+      const plugin = assertPluginRel(body.plugin);
+      const fileParam = assertTranslationFileParam(body.file);
+      const detectedInfo = await detectTranslationsForPlugin(plugin);
+      const matchedFile = detectedInfo.fileNames.find(
+        (name) => name.toLowerCase() === fileParam.toLowerCase(),
+      );
+      if (!matchedFile) {
+        throw new PanelError('此翻譯檔不屬於這個插件。', 'NOT_LINKED', 404);
+      }
+
+      const translationsDir = translationsDirOf();
+      const { languages: cfgLanguages } = await loadLanguagesConfig(ctx.paths.sourcemodConfigs);
+      const saved = await saveTranslationChanges({
+        translationsDir,
+        fileName: matchedFile,
+        expectedVersion: body.version,
+        changes: body.changes,
+        cfgLanguages,
+        maxBytes: ctx.config.limits.maxEditBytes,
+        user: req.user.username,
+        backups: ctx.backups,
+      });
+
+      const refreshed = await inspectTranslationFile({
+        translationsDir,
+        fileName: matchedFile,
+        cfgLanguages,
+        maxBytes: ctx.config.limits.maxEditBytes,
+        canEdit: true,
+      });
+
+      await record(req, 'plugin.translations.save', true, {
+        plugin,
+        file: saved.actualName,
+        unchanged: saved.unchanged,
+        changedCount: saved.changedCount,
+        langs: saved.langs,
+        written: saved.written,
+        backup: saved.backups.map((b) => b.id),
+      });
+
+      res.json({
+        ...serializeTranslationFilePayload(plugin, refreshed, true),
+        unchanged: saved.unchanged,
+        changedCount: saved.changedCount,
+        written: saved.written,
+        backups: saved.backups,
+      });
+    } catch (err) {
+      await record(req, 'plugin.translations.save', false, {
+        plugin: rawPlugin,
+        file: rawFile,
+        code: err.code || 'TRANSLATION_SAVE',
+      });
+      throw err;
+    }
+  }));
+
+  api.post('/plugins/translations/reload', ownerGuard, wrap(async (req, res) => {
+    const command = 'sm_reload_translations';
+    try {
+      requireConfirm(req.body);
+      const rconRes = await tryRcon(command);
+      if (!rconRes.ok) {
+        await record(req, 'plugin.translations.reload', false, {
+          command,
+          output: '',
+          code: rconRes.code || 'RCON',
+          error: rconRes.error || 'RCON',
+        });
+        throw new PanelError('RCON 無法連線，無法重新載入翻譯（伺服器可能未啟動）。', 'RCON', 502);
+      }
+      const output = rconRes.output || '';
+      await record(req, 'plugin.translations.reload', true, {
+        command,
+        output: output.trim().slice(0, 300),
+      });
+      res.json({ ok: true, command, output });
+    } catch (err) {
+      if (err.code !== 'RCON') {
+        await record(req, 'plugin.translations.reload', false, {
+          command,
+          code: err.code || 'RELOAD',
+        });
+      }
+      throw err;
+    }
   }));
 }
 
