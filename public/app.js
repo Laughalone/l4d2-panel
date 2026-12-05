@@ -31,6 +31,7 @@
     pluginCfg: null,
     file: null,
     root: '',
+    rootLabel: 'left4dead2',
     dir: '',
     update: null,
     updateTimer: null,
@@ -54,21 +55,25 @@
     'plugin.cfg.save': '儲存插件設定檔',
     'plugin.cfg.apply': '套用插件設定檔',
     'file.save': '儲存檔案',
+    'file.denied': '拒絕檔案修改存取',
     'git.commit': 'Git 提交',
     'git.pull': 'Git 拉取',
     'git.push': 'Git 推送',
     'server.start': '啟動伺服器',
     'server.stop': '停止伺服器',
     'server.save': '儲存啟動參數',
-    'server.autostart': '開機自動啟動',
-    'server.autostart.save': '儲存自動啟動',
+    'server.autostart': '開機自動啟動伺服器',
+    'server.autostart.save': '儲存開機自動啟動設定',
     'server.kill': '強制結束伺服器',
+    'player.kick': '踢出玩家',
+    'player.ban': '封禁玩家',
     'update.check': '檢查更新',
     'update.apply': '更新面板',
     'update.rollback': '回復面板更新',
     'logs.purge': '自動清除日誌',
     'tls.settings': '儲存 HTTPS 設定',
     'tls.issue': '申請 HTTPS 憑證',
+    'tls.denied': '拒絕 HTTPS 憑證存取',
     'duckdns.update': '更新 DuckDNS IP',
     'account.create': '建立帳號',
     'account.delete': '刪除帳號',
@@ -486,6 +491,7 @@
     stopLogs();
     stopUpdatePoll();
     stopPublicStatus();
+    closePluginDetail();
     closeLoginModal();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
     if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
@@ -500,6 +506,32 @@
     openChangePasswordModal({ forced: true });
   }
 
+  function canEditFiles() {
+    return Boolean(state.me && state.me.user && state.me.user.role === 'owner');
+  }
+
+  function applyFilePermissions() {
+    const owner = canEditFiles();
+    const pushBtn = $('pushBtn');
+    const diffBtn = $('diffBtn');
+    const note = $('fileReadOnlyNote');
+    const editor = $('editor');
+    if (pushBtn) {
+      pushBtn.hidden = !owner;
+      pushBtn.disabled = !owner;
+    }
+    if (note) note.hidden = owner;
+    if (diffBtn) {
+      diffBtn.hidden = !owner;
+      const canSave = owner && Boolean(state.file && state.file.readable !== false && !state.file.invalidUtf8);
+      diffBtn.disabled = !canSave;
+    }
+    if (editor) {
+      const readOnly = !owner || Boolean(state.file && state.file.invalidUtf8);
+      editor.readOnly = readOnly;
+    }
+  }
+
   function clearSessionState() {
     state.user = null;
     state.csrf = '';
@@ -509,13 +541,32 @@
     state.accounts = [];
     state.auditUser = '';
     state.mapsLoaded = false;
+    state.file = null;
+    state.root = '';
+    state.rootLabel = 'left4dead2';
+    state.dir = '';
     if ($('navAccounts')) $('navAccounts').hidden = true;
+    if ($('navTls')) $('navTls').hidden = true;
+    if ($('editorTitle')) {
+      $('editorTitle').textContent = '尚未開啟檔案';
+      $('editorTitle').title = '';
+    }
+    if ($('editor')) {
+      $('editor').value = '';
+      $('editor').disabled = true;
+      $('editor').hidden = false;
+    }
+    if ($('fileInfoBox')) $('fileInfoBox').hidden = true;
+    if ($('fileEncodingNote')) $('fileEncodingNote').hidden = true;
+    if ($('fileTruncatedNote')) $('fileTruncatedNote').hidden = true;
+    applyFilePermissions();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
     if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
     if ($('pluginPushDialog') && $('pluginPushDialog').open) $('pluginPushDialog').close();
     if ($('pluginPushPassword')) $('pluginPushPassword').value = '';
     closeGeneratedPasswordModal();
     closeChangePasswordModal();
+    closePluginDetail();
   }
 
   function showPublic() {
@@ -523,6 +574,7 @@
     stopStatus();
     stopLogs();
     stopUpdatePoll();
+    closePluginDetail();
     closeChangePasswordModal();
     closeGeneratedPasswordModal();
     $('appView').hidden = true;
@@ -543,9 +595,10 @@
     state.me = me;
     state.mustChangePassword = Boolean(me.user.mustChangePassword);
     $('who').textContent = `${state.user}（${roleLabel(me.user.role)}）`;
-    $('hostLine').textContent = `RCON ${me.rcon.host}:${me.rcon.port}`;
     $('versionPill').textContent = `版本 ${me.version || '—'}`;
     if ($('navAccounts')) $('navAccounts').hidden = !me.canManageAccounts;
+    if ($('navTls')) $('navTls').hidden = !me.canManageTls;
+    applyFilePermissions();
     updatePublicAdminButton();
   }
 
@@ -595,18 +648,46 @@
     if (state.mode !== 'public') showPublic();
   }
 
-  function confirmAction({ title, body, danger }) {
+  function confirmAction({
+    title,
+    body,
+    danger,
+    okLabel,
+    withReason = false,
+    withDuration = false,
+  }) {
     $('confirmTitle').textContent = title;
     $('confirmBody').textContent = body;
+    $('confirmOk').textContent = okLabel || '確定';
     $('confirmOk').className = danger ? 'danger' : 'primary';
+    const hasExtra = Boolean(withReason || withDuration);
+    $('confirmExtra').hidden = !hasExtra;
+    $('confirmDurationWrap').hidden = !withDuration;
+    $('confirmReasonWrap').hidden = !withReason;
+    $('confirmReason').value = '';
+    $('confirmDuration').value = '1440';
     const dialog = $('confirmDialog');
     return new Promise((resolve) => {
       const onClose = () => {
         dialog.removeEventListener('close', onClose);
-        resolve(dialog.returnValue === 'ok');
+        const accepted = dialog.returnValue === 'ok';
+        if (!hasExtra) {
+          resolve(accepted);
+          return;
+        }
+        if (!accepted) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          ok: true,
+          reason: $('confirmReason').value,
+          minutes: Number($('confirmDuration').value),
+        });
       };
       dialog.addEventListener('close', onClose);
       dialog.showModal();
+      if (withReason) $('confirmReason').focus();
     });
   }
 
@@ -642,6 +723,10 @@
       view = 'dashboard';
       history.replaceState(null, '', '/#/dashboard');
     }
+    if (view === 'tls' && !(state.me && state.me.canManageTls)) {
+      view = 'dashboard';
+      history.replaceState(null, '', '/#/dashboard');
+    }
     state.view = view;
     document.querySelectorAll('[data-view]').forEach((el) => {
       el.hidden = el.dataset.view !== view;
@@ -652,12 +737,16 @@
     banner('');
     if (view !== 'dashboard') stopStatus();
     if (view !== 'logs') stopLogs();
+    if (view !== 'plugins' && state.selectedPlugin) closePluginDetail();
     if (view === 'dashboard') {
       startStatus();
       loadLaunch();
     }
     if (view === 'plugins') loadPlugins();
-    if (view === 'files') loadFileRoots();
+    if (view === 'files') {
+      applyFilePermissions();
+      loadFileRoots();
+    }
     if (view === 'logs') loadLogList();
     if (view === 'tls') loadTls();
     if (view === 'accounts') loadAccounts();
@@ -714,7 +803,79 @@
         td.textContent = value || '';
         tr.appendChild(td);
       }
+      const actionTd = document.createElement('td');
+      const isBot = String(player.uniqueid || '').trim().toUpperCase() === 'BOT';
+      const hasUserid = Number.isInteger(player.userid) && player.userid > 0;
+      if (!isBot && hasUserid) {
+        const wrap = document.createElement('div');
+        wrap.className = 'player-actions';
+        const kickBtn = document.createElement('button');
+        kickBtn.type = 'button';
+        kickBtn.className = 'ghost';
+        kickBtn.textContent = '踢出';
+        kickBtn.addEventListener('click', () => handlePlayerModeration('kick', player));
+        const banBtn = document.createElement('button');
+        banBtn.type = 'button';
+        banBtn.className = 'danger';
+        banBtn.textContent = '封禁';
+        banBtn.addEventListener('click', () => handlePlayerModeration('ban', player));
+        wrap.append(kickBtn, banBtn);
+        actionTd.appendChild(wrap);
+      }
+      tr.appendChild(actionTd);
       body.appendChild(tr);
+    }
+  }
+
+  function banDurationLabel(minutes) {
+    if (minutes === 0) return '永久';
+    if (minutes === 30) return '30 分鐘';
+    if (minutes === 60) return '1 小時';
+    if (minutes === 1440) return '1 天';
+    if (minutes === 10080) return '7 天';
+    return `${minutes} 分鐘`;
+  }
+
+  async function handlePlayerModeration(mode, player) {
+    const isBan = mode === 'ban';
+    const identity = player.uniqueid ? `${player.name}（${player.uniqueid}）` : player.name;
+    const choice = await confirmAction({
+      title: isBan ? '封禁玩家' : '踢出玩家',
+      body: isBan
+        ? `確定要封禁玩家 ${identity}？`
+        : `確定要踢出玩家 ${identity}？`,
+      danger: true,
+      okLabel: isBan ? '確認封禁' : '確認踢出',
+      withReason: true,
+      withDuration: isBan,
+    });
+    if (!choice) return;
+    const rawReason = choice.reason || '';
+    if (/["\;\x00-\x1f\x7f]/.test(rawReason)) {
+      toast('原因不可包含引號、分號、換行或控制字元。', 'bad');
+      return;
+    }
+    const reason = rawReason.trim();
+    if (reason.length > 80) {
+      toast('原因最多 80 個字元。', 'bad');
+      return;
+    }
+    try {
+      const endpoint = isBan ? '/api/players/ban' : '/api/players/kick';
+      const payload = isBan
+        ? { userid: player.userid, minutes: choice.minutes, reason, confirm: true }
+        : { userid: player.userid, reason, confirm: true };
+      const data = await api(endpoint, { method: 'POST', body: payload });
+      if (data.status) renderAdminStatus(data.status);
+      else refreshStatus({ force: true });
+      toast(
+        isBan
+          ? `已封禁 ${player.name}（${banDurationLabel(choice.minutes)}）。`
+          : `已踢出 ${player.name}。`,
+        'ok',
+      );
+    } catch (err) {
+      toast(err.message, 'bad');
     }
   }
 
@@ -795,6 +956,7 @@
 
   function renderPluginDetailHeader(item) {
     $('pluginDetailTitle').textContent = item.binaryName;
+    $('pluginDetailTitle').title = item.binaryName;
     const badgesEl = $('pluginDetailBadges');
     badgesEl.replaceChildren();
     for (const [label, kind] of pluginBadges(item)) {
@@ -868,12 +1030,15 @@
   }
 
   function closePluginDetail() {
+    const wasOpen = Boolean(state.selectedPlugin) || ($('pluginDetailCard') && !$('pluginDetailCard').hidden);
     state.selectedPlugin = null;
     state.pluginSource = null;
     state.pluginCompiled = null;
     state.pluginCfg = null;
-    $('pluginDetailCard').hidden = true;
-    renderPlugins();
+    if ($('pluginDetailCard')) $('pluginDetailCard').hidden = true;
+    if ($('pluginDetailBackdrop')) $('pluginDetailBackdrop').hidden = true;
+    document.body.classList.remove('drawer-open');
+    if (wasOpen) renderPlugins();
   }
 
   async function selectPlugin(item) {
@@ -882,7 +1047,10 @@
     state.pluginCompiled = null;
     state.pluginCfg = null;
     $('backupName').value = item.binaryName;
+    $('pluginDetailBackdrop').hidden = false;
     $('pluginDetailCard').hidden = false;
+    $('pluginDetailCard').scrollTop = 0;
+    document.body.classList.add('drawer-open');
     $('pluginDeployBtn').disabled = true;
     renderCompileOutput('');
     $('pluginCfgOut').hidden = true;
@@ -936,9 +1104,11 @@
       const data = await api(`/api/plugins/source?plugin=${encodeURIComponent(pluginName)}`);
       if (state.selectedPlugin !== pluginName) return;
       state.pluginSource = data;
-      $('pluginSourceMeta').textContent = data.invalidUtf8
+      const metaText = data.invalidUtf8
         ? `scripting/${data.sourceRel} · 修改時間 ${formatTime(data.mtime)} · 非 UTF-8 編碼，僅能檢視與編譯，無法在面板儲存`
         : `scripting/${data.sourceRel} · 修改時間 ${formatTime(data.mtime)}`;
+      $('pluginSourceMeta').textContent = metaText;
+      $('pluginSourceMeta').title = `scripting/${data.sourceRel}`;
       $('pluginSourceEditor').value = data.text;
       $('pluginSourceEditor').disabled = false;
       $('pluginSourceEditor').readOnly = Boolean(data.invalidUtf8);
@@ -1300,9 +1470,11 @@
       const row = document.createElement('div');
       row.className = 'orphan-row';
       const relEl = document.createElement('span');
+      relEl.className = 'orphan-path';
       relEl.textContent = src.sourceRel;
+      relEl.title = src.sourceRel;
       const timeEl = document.createElement('span');
-      timeEl.className = 'muted small';
+      timeEl.className = 'muted small orphan-time';
       timeEl.textContent = formatTime(src.sourceMtime);
       row.append(relEl, timeEl);
       list.appendChild(row);
@@ -1323,10 +1495,22 @@
       tr.addEventListener('click', () => selectPlugin(item));
 
       const binary = document.createElement('td');
-      binary.textContent = `${item.binaryName}\n${formatTime(item.binaryMtime)}`;
+      const binaryNameEl = document.createElement('div');
+      binaryNameEl.className = 'cell-ellipsis';
+      binaryNameEl.textContent = item.binaryName;
+      binaryNameEl.title = item.binaryName;
+      const binaryTimeEl = document.createElement('div');
+      binaryTimeEl.className = 'muted small';
+      binaryTimeEl.textContent = formatTime(item.binaryMtime);
+      binary.append(binaryNameEl, binaryTimeEl);
 
       const source = document.createElement('td');
-      source.textContent = item.hasSource && item.sourceRel ? item.sourceRel : '—';
+      const sourceEl = document.createElement('div');
+      sourceEl.className = 'cell-ellipsis';
+      const sourceText = item.hasSource && item.sourceRel ? item.sourceRel : '—';
+      sourceEl.textContent = sourceText;
+      if (item.hasSource && item.sourceRel) sourceEl.title = item.sourceRel;
+      source.appendChild(sourceEl);
 
       const status = document.createElement('td');
       for (const [label, kind] of pluginBadges(item)) {
@@ -1441,23 +1625,78 @@
     }
   }
 
+  function renderBreadcrumb(dirRel) {
+    const crumb = $('crumb');
+    crumb.replaceChildren();
+    const rootLabel = state.rootLabel || state.root || 'left4dead2';
+    const full = dirRel ? `${rootLabel}/${dirRel}` : rootLabel;
+    crumb.title = full;
+
+    const addPart = (label, targetDir, isCurrent) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = isCurrent ? 'crumb-btn current' : 'crumb-btn';
+      btn.textContent = label;
+      btn.title = targetDir ? `${rootLabel}/${targetDir}` : rootLabel;
+      if (isCurrent) {
+        btn.setAttribute('aria-current', 'location');
+      } else {
+        btn.addEventListener('click', () => {
+          state.dir = targetDir;
+          loadFileList().catch((err) => banner(err.message));
+        });
+      }
+      crumb.appendChild(btn);
+    };
+
+    const parts = dirRel ? dirRel.split('/').filter(Boolean) : [];
+    addPart(rootLabel, '', parts.length === 0);
+    let acc = '';
+    for (let i = 0; i < parts.length; i += 1) {
+      const sep = document.createElement('span');
+      sep.className = 'crumb-sep';
+      sep.textContent = '/';
+      sep.setAttribute('aria-hidden', 'true');
+      crumb.appendChild(sep);
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      addPart(parts[i], acc, i === parts.length - 1);
+    }
+  }
+
+  function updateActiveFileRow() {
+    const activePath = state.file ? state.file.path : '';
+    document.querySelectorAll('#fileList .file-btn[data-file-path]').forEach((btn) => {
+      btn.classList.toggle('active', Boolean(activePath) && btn.dataset.filePath === activePath);
+    });
+  }
+
   async function loadFileRoots() {
     try {
       const data = await api('/api/files/roots');
+      const roots = Array.isArray(data.roots) ? data.roots : [];
       const tabs = $('rootTabs');
       tabs.replaceChildren();
-      if (!state.root && data.roots[0]) state.root = data.roots[0].id;
-      for (const root of data.roots) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = root.id === state.root ? 'primary' : 'ghost';
-        button.textContent = root.label;
-        button.addEventListener('click', () => {
-          state.root = root.id;
-          state.dir = '';
-          loadFileRoots();
-        });
-        tabs.appendChild(button);
+      if (!state.root || !roots.some((r) => r.id === state.root)) {
+        state.root = roots[0] ? roots[0].id : 'game';
+        state.dir = '';
+      }
+      const current = roots.find((r) => r.id === state.root);
+      state.rootLabel = current ? current.label : state.root;
+      tabs.hidden = roots.length <= 1;
+      if (roots.length > 1) {
+        for (const root of roots) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = root.id === state.root ? 'primary' : 'ghost';
+          button.textContent = root.label;
+          button.addEventListener('click', () => {
+            state.root = root.id;
+            state.rootLabel = root.label;
+            state.dir = '';
+            loadFileRoots();
+          });
+          tabs.appendChild(button);
+        }
       }
       await loadFileList();
     } catch (err) {
@@ -1467,39 +1706,96 @@
 
   async function loadFileList() {
     const data = await api(`/api/files/list?root=${encodeURIComponent(state.root)}&path=${encodeURIComponent(state.dir)}`);
-    $('crumb').textContent = data.path ? `${state.root} / ${data.path}` : state.root;
+    renderBreadcrumb(data.path || '');
+    const truncEl = $('fileTruncatedNote');
+    if (data.truncated) {
+      truncEl.hidden = false;
+      truncEl.textContent = data.truncatedNote || '此目錄項目過多，僅顯示部分項目。';
+    } else {
+      truncEl.hidden = true;
+      truncEl.textContent = '';
+    }
     const list = $('fileList');
     list.replaceChildren();
     if (state.dir) {
       const up = document.createElement('button');
       up.type = 'button';
       up.className = 'file-btn';
-      up.textContent = '回到上一層';
+      const label = document.createElement('span');
+      label.className = 'file-btn-name';
+      label.textContent = '← 回到上一層';
+      up.appendChild(label);
       up.addEventListener('click', () => {
         state.dir = state.dir.split('/').slice(0, -1).join('/');
         loadFileList().catch((err) => banner(err.message));
       });
       list.appendChild(up);
     }
-    for (const dir of data.dirs) {
+    for (const dir of data.dirs || []) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'file-btn';
-      button.textContent = `${dir.name}/`;
+      button.className = 'file-btn file-dir';
+      button.title = dir.name;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'file-btn-name';
+      nameEl.textContent = `${dir.name}/`;
+      button.appendChild(nameEl);
       button.addEventListener('click', () => {
         state.dir = dir.path;
         loadFileList().catch((err) => banner(err.message));
       });
       list.appendChild(button);
     }
-    for (const file of data.files) {
+    for (const file of data.files || []) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'file-btn';
-      button.textContent = file.name;
+      button.dataset.filePath = file.path;
+      button.title = file.name;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'file-btn-name';
+      nameEl.textContent = file.name;
+      const metaEl = document.createElement('span');
+      metaEl.className = 'file-btn-meta';
+      metaEl.textContent = formatBytes(file.size);
+      button.append(nameEl, metaEl);
       button.addEventListener('click', () => openFile(file.path));
       list.appendChild(button);
     }
+    if ((data.dirs || []).length === 0 && (data.files || []).length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'muted small';
+      empty.textContent = '此目錄沒有可顯示的項目。';
+      list.appendChild(empty);
+    }
+    updateActiveFileRow();
+  }
+
+  function renderFileInfoBox(data) {
+    const box = $('fileInfoBox');
+    box.replaceChildren();
+    const msg = document.createElement('p');
+    msg.className = 'banner warn';
+    msg.textContent = data.reason === 'TOO_LARGE'
+      ? '檔案過大，無法在面板開啟。'
+      : '這是二進位或不支援的檔案，僅供檢視資訊，無法在面板開啟。';
+    const dl = document.createElement('dl');
+    dl.className = 'file-info-grid';
+    const rows = [
+      ['路徑', data.gameRel || data.path || '—'],
+      ['大小', formatBytes(data.size)],
+      ['修改時間', formatTime(data.mtime)],
+    ];
+    for (const [label, value] of rows) {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = value;
+      dd.title = value;
+      dl.append(dt, dd);
+    }
+    box.append(msg, dl);
+    box.hidden = false;
   }
 
   async function openFile(rel) {
@@ -1507,9 +1803,30 @@
       const data = await api(`/api/files/read?root=${encodeURIComponent(state.root)}&path=${encodeURIComponent(rel)}`);
       state.file = data;
       $('editorTitle').textContent = data.path;
-      $('editor').value = data.text;
-      $('editor').disabled = false;
-      $('diffBtn').disabled = false;
+      $('editorTitle').title = data.path;
+      if (data.readable === false) {
+        $('editor').hidden = true;
+        $('editor').disabled = true;
+        $('editor').value = '';
+        $('fileEncodingNote').hidden = true;
+        $('fileEncodingNote').textContent = '';
+        renderFileInfoBox(data);
+      } else {
+        $('fileInfoBox').hidden = true;
+        $('fileInfoBox').replaceChildren();
+        $('editor').hidden = false;
+        $('editor').value = data.text;
+        $('editor').disabled = false;
+        if (data.invalidUtf8) {
+          $('fileEncodingNote').hidden = false;
+          $('fileEncodingNote').textContent = '此檔案不是有效的 UTF-8 編碼，僅供檢視，無法在面板儲存。';
+        } else {
+          $('fileEncodingNote').hidden = true;
+          $('fileEncodingNote').textContent = '';
+        }
+      }
+      applyFilePermissions();
+      updateActiveFileRow();
       banner('');
     } catch (err) {
       toast(err.message, 'bad');
@@ -1585,7 +1902,7 @@
   }
 
   async function saveCurrent() {
-    if (!state.file) return;
+    if (!canEditFiles() || !state.file || state.file.readable === false || state.file.invalidUtf8) return;
     const payload = {
       root: state.file.root,
       path: state.file.path,
@@ -1620,6 +1937,7 @@
   }
 
   async function pushGit() {
+    if (!canEditFiles()) return;
     const ok = await confirmAction({
       title: '推送到遠端',
       body: '這會執行 git push origin HEAD，且不會詢問認證。請確認這台機器已經有 Git 認證。',
@@ -1661,9 +1979,11 @@
         && state.logSelected.root === file.root
         && state.logSelected.name === file.name;
       button.className = active ? 'file-btn log-item active' : 'file-btn log-item';
+      button.title = file.name;
       const nameEl = document.createElement('span');
       nameEl.className = 'log-item-name';
       nameEl.textContent = file.name;
+      nameEl.title = file.name;
       const metaEl = document.createElement('span');
       metaEl.className = 'log-item-meta';
       const timeEl = document.createElement('span');
@@ -1680,6 +2000,7 @@
   function clearLogViewer() {
     state.logSelected = null;
     $('logTitle').textContent = '尚未選擇日誌';
+    $('logTitle').title = '';
     $('logMeta').textContent = '';
     $('logOut').textContent = '';
   }
@@ -1687,6 +2008,7 @@
   async function selectLog(file) {
     state.logSelected = { root: file.root, name: file.name, size: file.size, mtime: file.mtime };
     $('logTitle').textContent = file.name;
+    $('logTitle').title = file.name;
     $('logMeta').textContent = `${formatTime(file.mtime)} · ${formatBytes(file.size)}`;
     renderLogList();
     await tailLog();
@@ -1760,6 +2082,7 @@
       const data = await api(`/api/logs/tail?root=${encodeURIComponent(root)}&name=${encodeURIComponent(name)}&lines=200`);
       if (!state.logSelected || state.logSelected.root !== root || state.logSelected.name !== name) return;
       $('logTitle').textContent = data.name || name;
+      $('logTitle').title = data.name || name;
       $('logMeta').textContent = `${formatTime(data.mtime)} · ${formatBytes(data.size)}`;
       const el = $('logOut');
       const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
@@ -1845,6 +2168,7 @@
   }
 
   async function loadTls() {
+    if (!(state.me && state.me.canManageTls)) return;
     try {
       const data = await api('/api/tls');
       renderTls(data);
@@ -2084,12 +2408,26 @@
 
   function formatAuditDetail(entry) {
     const detail = entry.detail || {};
-    if (typeof entry.action === 'string' && entry.action.startsWith('account.')) {
+    if (
+      typeof entry.action === 'string'
+      && (entry.action.startsWith('account.') || entry.action === 'tls.denied' || entry.action === 'file.denied')
+    ) {
       const parts = [];
       if (detail.target) parts.push(`目標：${detail.target}`);
       if (detail.role) parts.push(`角色：${roleLabel(detail.role)}`);
       if (detail.code) parts.push(`代碼：${detail.code}`);
       if (detail.method && detail.path) parts.push(`${detail.method} ${detail.path}`);
+      if (parts.length > 0) return parts.join('，');
+      return '—';
+    }
+    if (entry.action === 'player.kick' || entry.action === 'player.ban') {
+      const parts = [];
+      if (detail.target) parts.push(`目標：${detail.target}`);
+      if (detail.userid != null) parts.push(`UID：${detail.userid}`);
+      if (detail.uniqueid) parts.push(`Steam：${detail.uniqueid}`);
+      if (entry.action === 'player.ban' && detail.minutes != null) parts.push(`時間：${banDurationLabel(detail.minutes)}`);
+      if (detail.reason) parts.push(`原因：${detail.reason}`);
+      if (detail.code) parts.push(`代碼：${detail.code}`);
       if (parts.length > 0) return parts.join('，');
       return '—';
     }
@@ -2214,38 +2552,8 @@
 
   function launchPayload() {
     return {
-      console: $('launchConsole').checked,
-      game: $('launchGame').value.trim(),
-      maxplayers: Number($('launchMax').value),
-      map: $('launchMap').value.trim(),
-      port: Number($('launchPort').value),
-      exec: $('launchExec').value,
-      log: $('launchLog').checked,
-      svLan: Number($('launchLan').value),
-      tickrate: Number($('launchTick').value),
-      stringtables: $('launchTables').checked,
-      extra: $('launchExtra').value,
+      commandLine: $('launchCommandLine').value,
     };
-  }
-
-  function pushLaunchToken(parts, token, prev) {
-    parts.push(prev === '-game' || prev === '+map' ? `"${token}"` : String(token));
-  }
-
-  function renderLaunchPreview() {
-    const payload = launchPayload();
-    const parts = ['srcds.exe'];
-    if (payload.console) parts.push('-console');
-    parts.push('-game');
-    pushLaunchToken(parts, payload.game, '-game');
-    parts.push('-maxplayers', String(payload.maxplayers), '+map');
-    pushLaunchToken(parts, payload.map, '+map');
-    parts.push('-port', String(payload.port));
-    for (const file of String(payload.exec || '').split(/[,;\s]+/).filter(Boolean)) parts.push('+exec', file);
-    parts.push('+log', payload.log ? 'on' : 'off', '+sv_lan', String(payload.svLan), '-tickrate', String(payload.tickrate));
-    if (payload.stringtables) parts.push('-stringtables');
-    if (payload.extra.trim()) parts.push(payload.extra.trim());
-    $('launchPreview').textContent = parts.join(' ');
   }
 
   function fillAuto(auto) {
@@ -2268,32 +2576,20 @@
         },
       });
       fillAuto(data.autostart);
-      toast('已儲存自動啟動設定。', 'ok');
+      toast('已儲存開機自動啟動設定。', 'ok');
     } catch (err) {
       toast(err.message, 'bad');
     }
   }
 
-  function fillLaunch(settings) {
-    $('launchConsole').checked = settings.console !== false;
-    $('launchTables').checked = settings.stringtables !== false;
-    $('launchLog').checked = settings.log !== false;
-    $('launchGame').value = settings.game || 'left4dead2';
-    $('launchMap').value = settings.map || 'c2m1_highway';
-    $('launchMax').value = settings.maxplayers ?? 31;
-    $('launchPort').value = settings.port ?? 27015;
-    $('launchTick').value = settings.tickrate ?? 64;
-    $('launchLan').value = String(settings.svLan ?? 0);
-    $('launchExec').value = Array.isArray(settings.exec) ? settings.exec.join(', ') : (settings.exec || 'server.cfg, ban.cfg');
-    $('launchExtra').value = settings.extra || '';
-    renderLaunchPreview();
+  function fillLaunch(commandLine) {
+    $('launchCommandLine').value = commandLine || '';
   }
 
   async function loadLaunch() {
     try {
       const data = await api('/api/server/launch');
-      fillLaunch(data.settings);
-      if (data.commandLine) $('launchPreview').textContent = data.commandLine;
+      fillLaunch(data.commandLine);
       $('launchExe').textContent = data.srcds ? `執行檔：${data.srcds}` : '';
       const pill = $('launchState');
       fillAuto(data.autostart);
@@ -2325,7 +2621,7 @@
         method: 'POST',
         body: start ? { ...payload, confirm: true } : payload,
       });
-      if (data.commandLine) $('launchPreview').textContent = data.commandLine;
+      if (data.commandLine) fillLaunch(data.commandLine);
       if (start) {
         toast(data.portOpen ? '已啟動，連接埠已在聽。' : '已啟動 srcds，主控台視窗應已打開。RCON 可能還要幾秒。', 'ok');
       } else {
@@ -2553,12 +2849,9 @@
       $('killConfirm').disabled = false;
     }
   });
+  $('confirmCancel').addEventListener('click', () => $('confirmDialog').close('cancel'));
   $('launchStart').addEventListener('click', () => saveLaunch(true));
   $('launchStop').addEventListener('click', stopServer);
-  for (const id of ['launchConsole', 'launchTables', 'launchGame', 'launchMap', 'launchMax', 'launchPort', 'launchTick', 'launchLan', 'launchExec', 'launchLog', 'launchExtra']) {
-    $(id).addEventListener('input', renderLaunchPreview);
-    $(id).addEventListener('change', renderLaunchPreview);
-  }
   $('mapForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const map = $('mapSelect').value;
@@ -2618,6 +2911,14 @@
   $('refreshPlugins').addEventListener('click', () => { loadPlugins(); loadGit(); });
   $('pluginFilter').addEventListener('input', renderPlugins);
   $('pluginDetailClose').addEventListener('click', closePluginDetail);
+  $('pluginDetailBackdrop').addEventListener('click', closePluginDetail);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const card = $('pluginDetailCard');
+    if (!card || card.hidden) return;
+    if (document.querySelector('dialog[open]')) return;
+    closePluginDetail();
+  });
   document.querySelectorAll('#pluginDetailTabs [data-plugin-tab]').forEach((button) => {
     button.addEventListener('click', () => switchPluginTab(button.dataset.pluginTab));
   });
@@ -2664,6 +2965,9 @@
   $('diffBtn').addEventListener('click', saveCurrent);
   $('pushBtn').addEventListener('click', pushGit);
   $('editor').addEventListener('keydown', (event) => {
+    if (event.target.readOnly || !canEditFiles() || !state.file || state.file.readable === false || state.file.invalidUtf8) {
+      return;
+    }
     if (event.key === 'Tab') {
       event.preventDefault();
       const el = event.target;

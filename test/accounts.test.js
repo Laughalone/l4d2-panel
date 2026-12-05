@@ -591,7 +591,9 @@ test('full account lifecycle, permissions, must-change gate, password change, se
       method: 'POST',
       path: '/api/server/launch',
       headers: owner.headers(),
-      body: JSON.stringify({ maxplayers: 16 }),
+      body: JSON.stringify({
+        commandLine: 'srcds.exe -console -game "left4dead2" -maxplayers 16 +map "c2m1_highway" -port 27015',
+      }),
     });
     assert.equal(saveLaunchRes.status, 200);
 

@@ -36,7 +36,7 @@ function defaults() {
       serverLogs: 'logs',
       consoleLog: 'console.log',
     },
-    editorRoots: ['cfg', 'sourcemod-configs', 'scripting'],
+    editorRoots: ['game'],
     stagingDir: 'data/staging',
     dataDir: 'data',
     session: { ttlHours: 12, cookieName: 'l4d2_session' },
@@ -196,17 +196,20 @@ function finalize(config, panelRoot, meta) {
     allow: {},
   };
   const allowMap = {
+    game: resolved.gameDir,
     cfg: resolved.cfg,
     'sourcemod-configs': resolved.sourcemodConfigs,
     scripting: resolved.scripting,
   };
   const roots = Array.isArray(config.editorRoots) ? config.editorRoots : [];
+  if (roots.length === 0) {
+    throw new PanelError('editorRoots 至少要有一個目錄。', 'CONFIG', 500);
+  }
+  // Always expose the whole gameDir as 'game', even for existing configs listing only legacy roots.
+  resolved.allow.game = resolved.gameDir;
   for (const id of roots) {
     if (!allowMap[id]) throw new PanelError(`未知的 editorRoots 項目：${id}`, 'CONFIG', 500);
     resolved.allow[id] = allowMap[id];
-  }
-  if (Object.keys(resolved.allow).length === 0) {
-    throw new PanelError('editorRoots 至少要有一個目錄。', 'CONFIG', 500);
   }
   config.update = normalizeUpdate(config.update);
   config.resolved = resolved;

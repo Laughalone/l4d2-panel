@@ -78,6 +78,7 @@ function buildAdminOnlinePayload(parsed, updatedAt) {
     bots: typeof parsed?.bots === 'number' && Number.isFinite(parsed.bots) ? parsed.bots : null,
     maxPlayers: typeof parsed?.maxPlayers === 'number' && Number.isFinite(parsed.maxPlayers) ? parsed.maxPlayers : null,
     players: playersList.map((player) => ({
+      userid: Number.isInteger(player.userid) ? player.userid : null,
       name: player.name,
       uniqueid: player.uniqueid,
       connected: player.connected,

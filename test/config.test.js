@@ -16,7 +16,8 @@ test('fills defaults and can ignore environment overrides', async () => {
     assert.equal(config.port, 0);
     assert.equal(config.host, '0.0.0.0');
     assert.equal(config.server.rcon.autoReadFromServerCfg, true);
-    assert.ok(config.resolved.allow.cfg);
+    assert.equal(config.resolved.allow.game, config.resolved.gameDir);
+    assert.deepEqual(config.editorRoots, ['game']);
     assert.equal(config.resolved.srcds, path.join(config.resolved.serverRoot, 'srcds.exe'));
     const fromEnv = loadConfig({ panelRoot: dir, quiet: true });
     assert.equal(fromEnv.port, 9999);
@@ -32,6 +33,16 @@ test('rejects an unknown editor root', async () => {
   const configPath = path.join(dir, 'config.json');
   await fs.writeFile(configPath, JSON.stringify({ editorRoots: ['nope'] }));
   assert.throws(() => loadConfig({ panelRoot: dir, skipEnv: true, configPath }), /editorRoots/);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('legacy editorRoots config still exposes the full gameDir as game root', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-cfg-legacy-'));
+  const configPath = path.join(dir, 'config.json');
+  await fs.writeFile(configPath, JSON.stringify({ editorRoots: ['cfg', 'sourcemod-configs', 'scripting'] }));
+  const config = loadConfig({ panelRoot: dir, skipEnv: true, quiet: true, configPath });
+  assert.equal(config.resolved.allow.game, config.resolved.gameDir);
+  assert.equal(config.resolved.allow.cfg, config.resolved.cfg);
   await fs.rm(dir, { recursive: true, force: true });
 });
 

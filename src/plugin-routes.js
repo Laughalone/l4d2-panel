@@ -77,6 +77,10 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
   async function readSource(resolved) {
     if (ctx.paths.allow && ctx.paths.allow.scripting) {
       const data = await ctx.files.read('scripting', resolved.sourceRel);
+      if (data.readable === false) {
+        if (data.reason === 'TOO_LARGE') throw new PanelError('檔案太大，無法在面板編輯。', 'TOO_LARGE', 400);
+        throw new PanelError('檔案含有二進位內容，已拒絕開啟。', 'BINARY', 400);
+      }
       const rawBuf = await fs.readFile(resolved.abs);
       return {
         sourceRel: resolved.sourceRel,
@@ -87,7 +91,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
         size: data.size,
         gameRel: data.gameRel,
         hash: sha256Hex(rawBuf),
-        invalidUtf8: rawBuf.toString('utf8').includes('\uFFFD'),
+        invalidUtf8: Boolean(data.invalidUtf8) || rawBuf.toString('utf8').includes('\uFFFD'),
       };
     }
     const st = await fs.stat(resolved.abs);

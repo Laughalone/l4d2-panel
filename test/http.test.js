@@ -167,7 +167,7 @@ test('https login, cookies, csrf, lockout, and headers', async () => {
         cookie: cookieHeader(jar),
         'x-csrf-token': csrf,
       },
-      body: JSON.stringify({ root: 'cfg', path: '../secret.txt', text: 'pwn', newline: 'lf', baseMtime: null }),
+      body: JSON.stringify({ root: 'game', path: '../secret.txt', text: 'pwn', newline: 'lf', baseMtime: null }),
     });
     assert.equal(escaped.status, 400);
     assert.equal(escaped.json.code, 'PATH_ESCAPE');
@@ -725,6 +725,271 @@ test('admin status reads shared cache, exposes schedule timing, and POST /api/st
     assert.equal(resA.json.map, 'c2m3_coaster');
     assert.equal(resB.json.map, 'c2m3_coaster');
     assert.equal(resA.json.nextUpdateAt, 1_700_000_016_000);
+  } finally {
+    await env.close();
+  }
+});
+
+test('POST /api/players/kick and /ban enforce auth/csrf/confirm, prefer SourceMod, fallback to vanilla, audit without player IP, and launch API uses commandLine', async () => {
+  const executed = [];
+  let statusPlayers = [
+    '#  2 1 "玩家 一號" STEAM_1:0:12345 01:23 45 0 active 30000 1.2.3.4:27005',
+    '#  5 "Second" [U:1:54321] 10:05 32 1 active 5.6.7.8:27005',
+    '#  9 "Coach" BOT active',
+  ];
+  let nowMs = 1_700_000_000_000;
+  const mockRcon = {
+    async exec(cmd) {
+      executed.push(cmd);
+      if (cmd === 'status') {
+        return [
+          'hostname: 測試伺服器',
+          'map     : c2m1_highway',
+          `players : ${statusPlayers.filter((l) => !l.includes('BOT')).length} humans, 1 bots (8 max)`,
+          '# userid name uniqueid connected ping loss state rate adr',
+          ...statusPlayers,
+          '#end',
+        ].join('\r\n');
+      }
+      if (cmd.startsWith('sm_kick #2') || cmd.startsWith('kickid 2')) {
+        statusPlayers = statusPlayers.filter((l) => !l.startsWith('#  2 '));
+        return '[SM] Kicked 玩家 一號';
+      }
+      if (cmd.startsWith('sm_ban #5') || cmd.startsWith('banid ')) {
+        statusPlayers = statusPlayers.filter((l) => !l.startsWith('#  5 '));
+        return '[SM] Banned Second';
+      }
+      return 'OK';
+    },
+  };
+
+  const env = await setupPublicTestServer({
+    rcon: mockRcon,
+    publicStatusNow: () => nowMs,
+    publicStatusMinForcedMs: 0,
+  });
+
+  try {
+    // Enable SourceMod basecommands.smx and basebans.smx on disk.
+    const pluginsDir = env.ctx.paths.plugins;
+    await fs.writeFile(path.join(pluginsDir, 'basecommands.smx'), 'smx');
+    await fs.writeFile(path.join(pluginsDir, 'basebans.smx'), 'smx');
+    await env.ctx.publicStatus.poll();
+
+    // Public status must still exclude userid, uniqueid, adr.
+    const pub = await request(env.port, { path: '/api/public/status' });
+    assert.equal(pub.status, 200);
+    assert.equal(pub.raw.includes('userid'), false);
+    assert.equal(pub.raw.includes('STEAM_1:0:12345'), false);
+    assert.equal(pub.raw.includes('1.2.3.4'), false);
+
+    // 1. Unauthenticated => 401.
+    assert.equal((await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userid: 2, confirm: true }),
+    })).status, 401);
+    assert.equal((await request(env.port, {
+      method: 'POST',
+      path: '/api/players/ban',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userid: 5, minutes: 1440, confirm: true }),
+    })).status, 401);
+
+    // Login as admin (owner).
+    const jar = {};
+    const setup = await request(env.port, { path: '/api/setup-status' });
+    cookieJar(setup, jar);
+    const login = await request(env.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const csrf = login.json.csrfToken;
+
+    // 2. Missing CSRF => 403.
+    const noCsrf = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar) },
+      body: JSON.stringify({ userid: 2, confirm: true }),
+    });
+    assert.equal(noCsrf.status, 403);
+    assert.equal(noCsrf.json.code, 'CSRF');
+
+    // 3. Missing confirm => 400.
+    const noConfirm = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 2 }),
+    });
+    assert.equal(noConfirm.status, 400);
+    assert.equal(noConfirm.json.code, 'CONFIRM');
+
+    // 4. Bot and missing player and invalid reason rejected.
+    const kickBot = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 9, reason: 'bot', confirm: true }),
+    });
+    assert.equal(kickBot.status, 400);
+    assert.equal(kickBot.json.code, 'PLAYER_BOT');
+
+    const kickMissing = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 99, confirm: true }),
+    });
+    assert.equal(kickMissing.status, 404);
+    assert.equal(kickMissing.json.code, 'PLAYER_NOT_FOUND');
+
+    const kickBadReason = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 2, reason: 'bad; quit', confirm: true }),
+    });
+    assert.equal(kickBadReason.status, 400);
+    assert.equal(kickBadReason.json.code, 'PLAYER_REASON');
+
+    // 5. Successful SourceMod kick: executes sm_kick #2 "掛機", forces refresh, returns updated status, audits without IP.
+    executed.length = 0;
+    nowMs += 5000;
+    const kicked = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 2, reason: '掛機', confirm: true }),
+    });
+    assert.equal(kicked.status, 200);
+    assert.equal(kicked.json.ok, true);
+    assert.equal(kicked.json.method, 'sourcemod');
+    assert.equal(kicked.json.target, '玩家 一號');
+    assert.equal(kicked.json.userid, 2);
+    assert.deepEqual(executed, ['sm_kick #2 "掛機"', 'status']);
+    assert.equal(kicked.json.status.players.some((p) => p.userid === 2), false);
+
+    // 6. Successful SourceMod ban with operator account too.
+    await env.ctx.users.createOperator({ username: 'mod1', createdBy: 'admin' });
+    await env.ctx.users.setPassword('mod1', 'operatorpassword123');
+    const modJar = {};
+    const modSetup = await request(env.port, { path: '/api/setup-status' });
+    cookieJar(modSetup, modJar);
+    const modLogin = await request(env.port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(modJar),
+        'x-csrf-token': modJar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'mod1', password: 'operatorpassword123' }),
+    });
+    assert.equal(modLogin.status, 200);
+    cookieJar(modLogin, modJar);
+    const modCsrf = modLogin.json.csrfToken;
+
+    executed.length = 0;
+    nowMs += 5000;
+    const banned = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/ban',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(modJar), 'x-csrf-token': modCsrf },
+      body: JSON.stringify({ userid: 5, minutes: 1440, reason: '惡意傷害', confirm: true }),
+    });
+    assert.equal(banned.status, 200);
+    assert.equal(banned.json.method, 'sourcemod');
+    assert.equal(banned.json.minutes, 1440);
+    assert.deepEqual(executed, ['sm_ban #5 1440 "惡意傷害"', 'status']);
+
+    // 7. Vanilla fallback when .smx are removed from plugins/ (even if moved to disabled/).
+    await fs.rename(path.join(pluginsDir, 'basecommands.smx'), path.join(pluginsDir, 'disabled', 'basecommands.smx'));
+    await fs.rename(path.join(pluginsDir, 'basebans.smx'), path.join(pluginsDir, 'disabled', 'basebans.smx'));
+    statusPlayers = [
+      '#  2 1 "玩家 一號" STEAM_1:0:12345 01:23 45 0 active 30000 1.2.3.4:27005',
+      '#  5 "Second" [U:1:54321] 10:05 32 1 active 5.6.7.8:27005',
+    ];
+    await env.ctx.publicStatus.poll();
+
+    executed.length = 0;
+    nowMs += 5000;
+    const vanillaKick = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/kick',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 2, reason: '', confirm: true }),
+    });
+    assert.equal(vanillaKick.status, 200);
+    assert.equal(vanillaKick.json.method, 'vanilla');
+    assert.deepEqual(executed, ['kickid 2', 'status']);
+
+    executed.length = 0;
+    nowMs += 5000;
+    const vanillaBan = await request(env.port, {
+      method: 'POST',
+      path: '/api/players/ban',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ userid: 5, minutes: 0, reason: '', confirm: true }),
+    });
+    assert.equal(vanillaBan.status, 200);
+    assert.equal(vanillaBan.json.method, 'vanilla');
+    assert.deepEqual(executed, ['banid 0 5', 'writeid', 'status']);
+
+    // 8. Verify audit log entries and that player IPs were never written.
+    const auditRes = await request(env.port, {
+      path: '/api/audit?limit=50',
+      headers: { cookie: cookieHeader(jar) },
+    });
+    assert.equal(auditRes.status, 200);
+    assert.equal(auditRes.raw.includes('1.2.3.4'), false, 'audit must never log player IP');
+    assert.equal(auditRes.raw.includes('5.6.7.8'), false, 'audit must never log player IP');
+    const kickOk = auditRes.json.entries.find((e) => e.action === 'player.kick' && e.ok && e.detail.reason === '掛機');
+    assert.ok(kickOk);
+    assert.equal(kickOk.user, 'admin');
+    assert.equal(kickOk.detail.target, '玩家 一號');
+    assert.equal(kickOk.detail.userid, 2);
+    assert.equal(kickOk.detail.uniqueid, 'STEAM_1:0:12345');
+
+    const banOk = auditRes.json.entries.find((e) => e.action === 'player.ban' && e.ok && e.user === 'mod1');
+    assert.ok(banOk);
+    assert.equal(banOk.detail.target, 'Second');
+    assert.equal(banOk.detail.minutes, 1440);
+    assert.equal(banOk.detail.uniqueid, '[U:1:54321]');
+
+    const failBot = auditRes.json.entries.find((e) => e.action === 'player.kick' && !e.ok && e.detail.code === 'PLAYER_BOT');
+    assert.ok(failBot);
+
+    // 9. Launch HTTP GET/POST with single commandLine.
+    const launchGet = await request(env.port, {
+      path: '/api/server/launch',
+      headers: { cookie: cookieHeader(jar) },
+    });
+    assert.equal(launchGet.status, 200);
+    assert.match(launchGet.json.commandLine, /^srcds\.exe -console /);
+    assert.equal(launchGet.json.port, 27015);
+    assert.ok(Array.isArray(launchGet.json.args));
+
+    const customLine = '-console -game left4dead2 +map c1m1_hotel -port 27019 +exec server.cfg';
+    const launchSave = await request(env.port, {
+      method: 'POST',
+      path: '/api/server/launch',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': csrf },
+      body: JSON.stringify({ commandLine: customLine }),
+    });
+    assert.equal(launchSave.status, 200);
+    assert.equal(launchSave.json.port, 27019);
+    assert.equal(launchSave.json.commandLine, 'srcds.exe -console -game "left4dead2" +map "c1m1_hotel" -port 27019 +exec server.cfg');
   } finally {
     await env.close();
   }

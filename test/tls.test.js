@@ -654,6 +654,76 @@ test('API enforces auth, CSRF, and password re-auth for token changes and cert i
     // Check audit never leaked the secret token
     const auditEntries = await ctx.audit.read(50);
     assert.ok(!JSON.stringify(auditEntries).includes('secret-duck-token'));
+
+    // Verify owner /api/me has canManageTls=true
+    const ownerMe = await request(port, { path: '/api/me', headers: { cookie: cookieHeader(jar) } });
+    assert.equal(ownerMe.status, 200);
+    assert.equal(ownerMe.json.canManageTls, true);
+
+    // Create an operator, finish forced password change, and verify ALL /api/tls* routes return 403 + tls.denied audit
+    const createdOp = await ctx.users.createOperator({ username: 'tlsop', createdBy: 'admin' });
+    await ctx.users.setPassword('tlsop', 'operator-tls-pass-123');
+    const opJar = {};
+    const opSetup = await request(port, { path: '/api/setup-status' });
+    cookieJar(opSetup, opJar);
+    const opLogin = await request(port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(opJar),
+        'x-csrf-token': opJar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'tlsop', password: 'operator-tls-pass-123' }),
+    });
+    assert.equal(opLogin.status, 200);
+    cookieJar(opLogin, opJar);
+    const opCsrf = opLogin.json.csrfToken;
+    const opHeaders = () => ({
+      'content-type': 'application/json',
+      cookie: cookieHeader(opJar),
+      'x-csrf-token': opCsrf,
+    });
+
+    const opMe = await request(port, { path: '/api/me', headers: { cookie: cookieHeader(opJar) } });
+    assert.equal(opMe.status, 200);
+    assert.equal(opMe.json.canManageTls, false);
+    assert.equal(opMe.json.canManageAccounts, false);
+
+    const opTlsGet = await request(port, { path: '/api/tls', headers: { cookie: cookieHeader(opJar) } });
+    assert.equal(opTlsGet.status, 403);
+    assert.equal(opTlsGet.json.code, 'FORBIDDEN');
+    assert.equal(opTlsGet.json.error, '只有擁有者可以管理 HTTPS 憑證。');
+
+    const opTlsSettings = await request(port, {
+      method: 'POST',
+      path: '/api/tls/settings',
+      headers: opHeaders(),
+      body: JSON.stringify({ subdomain: 'hijack', staging: true }),
+    });
+    assert.equal(opTlsSettings.status, 403);
+    assert.equal(opTlsSettings.json.code, 'FORBIDDEN');
+    assert.equal(opTlsSettings.json.error, '只有擁有者可以管理 HTTPS 憑證。');
+
+    const opTlsIssue = await request(port, {
+      method: 'POST',
+      path: '/api/tls/issue',
+      headers: opHeaders(),
+      body: JSON.stringify({ password: 'operator-tls-pass-123' }),
+    });
+    assert.equal(opTlsIssue.status, 403);
+    assert.equal(opTlsIssue.json.code, 'FORBIDDEN');
+    assert.equal(opTlsIssue.json.error, '只有擁有者可以管理 HTTPS 憑證。');
+
+    // Audit records tls.denied for all 3 operator requests
+    const allAudit = await ctx.audit.read(100);
+    const tlsDenied = allAudit.filter((e) => e.action === 'tls.denied' && e.user === 'tlsop' && e.ok === false);
+    assert.equal(tlsDenied.length, 3);
+    assert.deepEqual(
+      tlsDenied.map((e) => `${e.detail.method} ${e.detail.path}`).sort(),
+      ['GET /tls', 'POST /tls/issue', 'POST /tls/settings'],
+    );
+    assert.ok(createdOp.username === 'tlsop');
   } finally {
     ctx.tls.stop();
     await new Promise((resolve) => server.close(resolve));

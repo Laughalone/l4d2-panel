@@ -60,7 +60,6 @@
         <img src="/favicon.svg" alt="" width="36" height="36">
         <div>
           <strong>L4D2 指揮面板</strong>
-          <div class="muted small" id="hostLine">RCON</div>
         </div>
       </div>
       <div class="top-meta">
@@ -69,7 +68,7 @@
         <span id="connPill" class="pill">連線中</span>
         <span id="who" class="muted"></span>
         <button id="changePasswordBtn" class="ghost" type="button">變更密碼</button>
-        <button id="publicHomeBtn" class="ghost" type="button">公開首頁</button>
+        <button id="publicHomeBtn" class="ghost" type="button">離開後台</button>
         <button id="logoutBtn" class="ghost" type="button">登出</button>
       </div>
     </header>
@@ -79,7 +78,7 @@
         <button type="button" data-nav="plugins">插件</button>
         <button type="button" data-nav="files">檔案</button>
         <button type="button" data-nav="logs">日誌</button>
-        <button type="button" data-nav="tls">HTTPS 憑證</button>
+        <button id="navTls" type="button" data-nav="tls" hidden>HTTPS 憑證</button>
         <button id="navAccounts" type="button" data-nav="accounts" hidden>帳號管理</button>
         <button type="button" data-nav="audit">稽核</button>
       </nav>
@@ -105,7 +104,7 @@
             </div>
           </div>
           <div class="cards">
-            <article class="card stat"><span>主機名稱</span><strong id="hostname">—</strong></article>
+            <article class="card stat"><span>伺服器名稱</span><strong id="hostname">—</strong></article>
             <article class="card stat"><span>地圖</span><strong id="mapName">—</strong></article>
             <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
             <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
@@ -114,7 +113,7 @@
             <h3>玩家</h3>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th></tr></thead>
+                <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th><th>操作</th></tr></thead>
                 <tbody id="playerRows"></tbody>
               </table>
             </div>
@@ -131,64 +130,29 @@
               <span id="launchState" class="pill">檢查中</span>
             </div>
             <p id="launchExe" class="muted small"></p>
-            <div class="launch-grid">
-              <label class="check"><input id="launchConsole" type="checkbox" checked>顯示主控台 (-console)</label>
-              <label class="check"><input id="launchTables" type="checkbox" checked>字串表 (-stringtables)</label>
-              <div>
-                <label for="launchGame">遊戲</label>
-                <input id="launchGame" value="left4dead2" autocomplete="off" spellcheck="false">
-              </div>
-              <div>
-                <label for="launchMap">地圖 (+map)</label>
-                <input id="launchMap" value="c2m1_highway" autocomplete="off" spellcheck="false">
-              </div>
-              <div>
-                <label for="launchMax">人數 (-maxplayers)</label>
-                <input id="launchMax" type="number" min="1" max="32" value="31">
-              </div>
-              <div>
-                <label for="launchPort">連接埠 (-port)</label>
-                <input id="launchPort" type="number" min="1" max="65535" value="27015">
-              </div>
-              <div>
-                <label for="launchTick">Tick (-tickrate)</label>
-                <input id="launchTick" type="number" min="10" max="128" value="64">
-              </div>
-              <div>
-                <label for="launchLan">sv_lan</label>
-                <select id="launchLan">
-                  <option value="0" selected>0（網際網路）</option>
-                  <option value="1">1（僅區網）</option>
-                </select>
-              </div>
-              <div class="wide">
-                <label for="launchExec">要 exec 的 cfg（逗號分隔）</label>
-                <input id="launchExec" value="server.cfg, ban.cfg" autocomplete="off" spellcheck="false">
-              </div>
-              <label class="check"><input id="launchLog" type="checkbox" checked>寫入日誌 (+log on)</label>
-              <div class="wide">
-                <label for="launchExtra">額外參數</label>
-                <input id="launchExtra" placeholder="+ip 192.168.8.169" autocomplete="off" spellcheck="false">
-              </div>
+            <div class="launch-cmd-field">
+              <label for="launchCommandLine">啟動參數</label>
+              <textarea id="launchCommandLine" class="launch-cmdline" rows="2" autocomplete="off" spellcheck="false"></textarea>
+              <p class="muted small">這是傳給 srcds.exe 的完整啟動參數。按「儲存啟動參數」只會記住這一行，不會立刻開伺服器；下次按「啟動伺服器」，或開機自動啟動時，才會套用。</p>
             </div>
-            <p class="muted small">預覽與實際參數相同；遊戲名與地圖名會加引號，只是顯示用。Windows 會開一個新的主控台視窗。啟動後會再確認約 8 秒，若行程立刻結束會顯示失敗，而不是當成已啟動。</p>
-            <pre id="launchPreview" class="terminal"></pre>
             <div class="row">
-              <button id="launchSave" class="ghost" type="button">儲存參數</button>
+              <button id="launchSave" class="ghost" type="button">儲存啟動參數</button>
               <button id="launchStart" class="primary" type="button">啟動伺服器</button>
               <button id="launchStop" class="danger" type="button">停止伺服器</button>
               <button id="launchKill" class="danger" type="button">強制結束伺服器</button>
             </div>
-            <div class="launch-grid">
-              <label class="check wide"><input id="autoStartEnabled" type="checkbox" checked>開機登入後自動啟動</label>
-              <div>
-                <label for="autoStartDelay">延遲秒數</label>
-                <input id="autoStartDelay" type="number" min="0" max="180" value="20">
+            <div class="launch-autostart">
+              <div class="launch-grid">
+                <label class="check wide"><input id="autoStartEnabled" type="checkbox" checked>開機自動啟動伺服器</label>
+                <div>
+                  <label for="autoStartDelay">延遲秒數</label>
+                  <input id="autoStartDelay" type="number" min="0" max="180" value="20">
+                </div>
               </div>
+              <p class="muted small">電腦開機並登入桌面後，只會自動啟動一次伺服器。之後若只是重開面板（例如更新），不會再啟動。延遲秒數用來等待網路就緒，可設 0 到 180。</p>
+              <p id="autoStartResult" class="muted small">上次自動啟動：讀取中。</p>
+              <button id="autoStartSave" class="ghost" type="button">儲存開機自動啟動設定</button>
             </div>
-            <p class="muted small">每個開機時段只會自動啟動一次。之後若只是重開面板（例如更新檔案），不會再啟動 srcds。預設延遲 20 秒，等網路起來。</p>
-            <p id="autoStartResult" class="muted small">上次自動啟動：讀取中。</p>
-            <button id="autoStartSave" class="ghost" type="button">儲存自動啟動</button>
           </form>
           <div class="split">
             <form id="mapForm" class="card">
@@ -228,17 +192,6 @@
             <h2>插件</h2>
             <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
           </div>
-          <div class="card" id="gitCard">
-            <div class="section-head">
-              <h3>Git</h3>
-              <div class="row">
-                <button id="gitStatusBtn" class="ghost" type="button">查看狀態</button>
-                <button id="gitPullBtn" class="primary" type="button">快轉拉取</button>
-              </div>
-            </div>
-            <p id="gitSummary" class="muted">尚未讀取。</p>
-            <pre id="gitOut" class="terminal" hidden></pre>
-          </div>
           <div class="row filters">
             <input id="pluginFilter" placeholder="篩選插件或原始碼檔名" autocomplete="off">
           </div>
@@ -261,13 +214,40 @@
             <p id="pluginActionOut" class="muted small" hidden></p>
           </div>
 
-          <div id="pluginDetailCard" class="card plugin-detail-card" hidden>
+          <details id="orphanSourcesDetails" class="card orphan-sources-card" hidden>
+            <summary id="orphanSourcesSummary">其他原始碼（未對應插件）</summary>
+            <div id="orphanSourcesList" class="stack orphan-sources-list"></div>
+          </details>
+
+          <div class="card plugin-backup-card">
+            <h3>備份與還原</h3>
+            <div class="row">
+              <input id="backupName" placeholder="plugin.smx" autocomplete="off">
+              <button id="loadBackups" class="ghost" type="button">查看備份</button>
+            </div>
+            <div id="backupList" class="stack"></div>
+          </div>
+
+          <div class="card" id="gitCard">
+            <div class="section-head">
+              <h3>Git</h3>
+              <div class="row">
+                <button id="gitStatusBtn" class="ghost" type="button">查看狀態</button>
+                <button id="gitPullBtn" class="primary" type="button">快轉拉取</button>
+              </div>
+            </div>
+            <p id="gitSummary" class="muted">尚未讀取。</p>
+            <pre id="gitOut" class="terminal" hidden></pre>
+          </div>
+
+          <div id="pluginDetailBackdrop" class="drawer-backdrop" hidden></div>
+          <div id="pluginDetailCard" class="card plugin-detail-card plugin-drawer" role="dialog" aria-modal="true" aria-labelledby="pluginDetailTitle" hidden>
             <div class="section-head">
               <div class="row">
                 <h3 id="pluginDetailTitle">—</h3>
                 <span id="pluginDetailBadges"></span>
               </div>
-              <button id="pluginDetailClose" class="ghost" type="button">收合</button>
+              <button id="pluginDetailClose" class="ghost" type="button">關閉</button>
             </div>
             <div id="pluginDetailTabs" class="row wrap plugin-tabs" role="tablist" aria-label="插件詳情">
               <button type="button" role="tab" data-plugin-tab="source" class="primary" aria-selected="true">原始碼</button>
@@ -322,20 +302,6 @@
               </div>
             </div>
           </div>
-
-          <details id="orphanSourcesDetails" class="card orphan-sources-card" hidden>
-            <summary id="orphanSourcesSummary">其他原始碼（未對應插件）</summary>
-            <div id="orphanSourcesList" class="stack orphan-sources-list"></div>
-          </details>
-
-          <div class="card">
-            <h3>備份與還原</h3>
-            <div class="row">
-              <input id="backupName" placeholder="plugin.smx" autocomplete="off">
-              <button id="loadBackups" class="ghost" type="button">查看備份</button>
-            </div>
-            <div id="backupList" class="stack"></div>
-          </div>
         </section>
 
         <section data-view="files" hidden>
@@ -346,11 +312,13 @@
               <button id="pushBtn" class="danger" type="button">推送到遠端</button>
             </div>
           </div>
-          <p class="muted">可編輯 cfg、addons/sourcemod/configs，以及 scripting 的 .sp / .inc。儲存前會顯示差異並先備份。推送是獨立按鈕，不會在儲存時執行。</p>
+          <p class="muted">可瀏覽整個 left4dead2 遊戲目錄（略過 .git 與符號連結）。僅擁有者可修改文字檔並推送到遠端；操作員為唯讀檢視。儲存前會顯示差異並先備份。</p>
+          <p id="fileReadOnlyNote" class="muted small" hidden>此帳號為唯讀，無法修改檔案。</p>
           <div class="file-layout">
             <div class="card file-tree">
-              <div id="rootTabs" class="row wrap"></div>
-              <p id="crumb" class="muted small"></p>
+              <div id="rootTabs" class="row wrap" hidden></div>
+              <nav id="crumb" class="crumb muted small" aria-label="目前路徑"></nav>
+              <p id="fileTruncatedNote" class="muted small" hidden></p>
               <div id="fileList" class="stack"></div>
             </div>
             <div class="card editor-card">
@@ -358,6 +326,8 @@
                 <h3 id="editorTitle">尚未開啟檔案</h3>
                 <button id="diffBtn" class="primary" type="button" disabled>預覽並儲存</button>
               </div>
+              <p id="fileEncodingNote" class="banner warn" hidden></p>
+              <div id="fileInfoBox" class="file-info-box" hidden></div>
               <textarea id="editor" spellcheck="false" disabled></textarea>
             </div>
           </div>
@@ -520,12 +490,28 @@
     </form>
   </dialog>
 
-  <dialog id="confirmDialog">
+  <dialog id="confirmDialog" class="narrow-dialog">
     <form method="dialog">
       <h3 id="confirmTitle"></h3>
       <p id="confirmBody"></p>
+      <div id="confirmExtra" class="confirm-extra" hidden>
+        <div id="confirmDurationWrap" hidden>
+          <label for="confirmDuration">封禁時間</label>
+          <select id="confirmDuration">
+            <option value="30">30 分鐘</option>
+            <option value="60">1 小時</option>
+            <option value="1440" selected>1 天</option>
+            <option value="10080">7 天</option>
+            <option value="0">永久</option>
+          </select>
+        </div>
+        <div id="confirmReasonWrap" hidden>
+          <label for="confirmReason">原因（選填，最多 80 字）</label>
+          <input id="confirmReason" type="text" maxlength="80" autocomplete="off" placeholder="留空表示不填原因">
+        </div>
+      </div>
       <div class="row end">
-        <button value="cancel" class="ghost" type="submit">取消</button>
+        <button id="confirmCancel" value="cancel" class="ghost" type="button">取消</button>
         <button id="confirmOk" value="ok" class="primary" type="submit">確定</button>
       </div>
     </form>

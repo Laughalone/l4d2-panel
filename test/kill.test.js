@@ -9,7 +9,7 @@ const { createUserStore } = require('../src/users');
 const { createLockout } = require('../src/lockout');
 const { verifyReauth } = require('../src/reauth');
 const { selectKillPids, pidsOnPort, parseProcessList, taskkillArgs, createKiller } = require('../src/kill');
-const { createServerLaunch } = require('../src/launch');
+const { createServerLaunch, DEFAULT_COMMAND_LINE } = require('../src/launch');
 
 const SRC = 'D:\\l4d2_server_steamcmd\\srcds.exe';
 const OTHER = 'D:\\other\\srcds.exe';
@@ -48,7 +48,7 @@ test('kill records taskkill pids and refuses a wrong password before that', asyn
     verifyPolls: 1,
     verifyDelayMs: 0,
   });
-  await launch.save({ port: 27015 });
+  await launch.save({ commandLine: DEFAULT_COMMAND_LINE });
   const killer = createKiller({
     paths,
     launch,

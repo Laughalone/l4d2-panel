@@ -27,10 +27,11 @@ function assignRateAndAdr(extra) {
 function parsePlayerLine(trimmed) {
   if (!trimmed.startsWith('#')) return null;
   if (/^#\s*userid\b/i.test(trimmed) || /^#end\b/i.test(trimmed)) return null;
-  const match = trimmed.match(/^#\s*\d+(?:\s+\d+)?\s+"(.*)"\s+(.+)$/);
+  const match = trimmed.match(/^#\s*(\d+)(?:\s+\d+)?\s+"(.*)"\s+(.+)$/);
   if (!match) return null;
-  const name = match[1];
-  const tokens = match[2].trim().split(/\s+/);
+  const userid = Number(match[1]);
+  const name = match[2];
+  const tokens = match[3].trim().split(/\s+/);
   const uniqueid = tokens[0] || '';
   if (!uniqueid) return null;
   const tail = tokens.slice(1);
@@ -69,7 +70,7 @@ function parsePlayerLine(trimmed) {
     }
   }
 
-  return { name, uniqueid, connected, ping, loss, state, rate, adr };
+  return { userid, name, uniqueid, connected, ping, loss, state, rate, adr };
 }
 
 function parseStatus(raw) {

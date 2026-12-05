@@ -5,7 +5,7 @@ const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const test = require('node:test');
-const { resolveInside, isInside } = require('../src/safe-path');
+const { resolveInside, isInside, MAX_REL_LENGTH } = require('../src/safe-path');
 const { PanelError, explainFsError } = require('../src/errors');
 
 async function makeTree() {
@@ -46,10 +46,14 @@ test('rejects traversal, absolute paths, encoded dots, and reserved names', asyn
     '%2e%2e/%2e%2e/secret.txt',
     'foo//bar.cfg',
     '.git/config',
+    '.GIT/config',
+    'sub/.git/HEAD',
+    'sub/.Git/config',
     '',
     '.',
     'CON.cfg',
     'foo/../../secret.txt',
+    `${'a'.repeat(MAX_REL_LENGTH + 1)}`,
   ];
   for (const rel of bad) {
     await assert.rejects(resolveInside(cfg, rel), (err) => err instanceof PanelError && err.code === 'PATH_ESCAPE');
@@ -64,19 +68,40 @@ test('treats backslashes as separators', async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-test('rejects symlinks', async () => {
+test('accepts longer nested paths up to MAX_REL_LENGTH (240) for single-root browsing', async () => {
   const { root, cfg } = await makeTree();
-  const link = path.join(cfg, 'link.cfg');
+  assert.equal(MAX_REL_LENGTH, 240);
+  const seg = 'nested_folder_segment_0123456789';
+  const rel = `${seg}/${seg}/${seg}/${seg}/${seg}/server_config.cfg`;
+  assert.ok(rel.length > 180 && rel.length <= MAX_REL_LENGTH, `expected 180 < ${rel.length} <= ${MAX_REL_LENGTH}`);
+  const resolved = await resolveInside(cfg, rel);
+  assert.equal(resolved.exists, false);
+  assert.equal(isInside(resolved.rootReal, resolved.abs), true);
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+test('rejects file symlinks and directory symlinks/junctions pointing outside root', async () => {
+  const { root, cfg } = await makeTree();
+  const outsideDir = path.join(root, 'outside');
+  await fs.mkdir(outsideDir, { recursive: true });
+  await fs.writeFile(path.join(outsideDir, 'leak.txt'), 'LEAK');
+  const fileLink = path.join(cfg, 'link.cfg');
+  const dirLink = path.join(cfg, 'escape-dir');
   try {
-    await fs.symlink(path.join(root, 'secret.txt'), link);
+    await fs.symlink(path.join(root, 'secret.txt'), fileLink);
+    await fs.symlink(outsideDir, dirLink, process.platform === 'win32' ? 'junction' : 'dir');
   } catch (err) {
     if (err.code === 'EPERM' || err.code === 'ENOTSUP') {
+      // On environments where symlink/junction creation is disallowed, resolveInside still
+      // enforces lstat + fs.realpath + isInside(rootReal, real) on every existing segment.
       await fs.rm(root, { recursive: true, force: true });
       return;
     }
     throw err;
   }
   await assert.rejects(resolveInside(cfg, 'link.cfg'), (err) => err.code === 'PATH_ESCAPE');
+  await assert.rejects(resolveInside(cfg, 'escape-dir'), (err) => err.code === 'PATH_ESCAPE');
+  await assert.rejects(resolveInside(cfg, 'escape-dir/leak.txt'), (err) => err.code === 'PATH_ESCAPE');
   await fs.rm(root, { recursive: true, force: true });
 });
 

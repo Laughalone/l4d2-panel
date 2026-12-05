@@ -125,6 +125,7 @@ test('parses rcon_password and status players', () => {
   assert.equal(parsed.humans, 2);
   assert.equal(parsed.bots, 1);
   assert.equal(parsed.maxPlayers, 8);
+  assert.equal(parsed.players[0].userid, 2);
   assert.equal(parsed.players[0].name, 'Ada');
   assert.equal(parsed.players[0].uniqueid, 'STEAM_1:0:42');
   assert.equal(parsed.players[0].ping, '40');
@@ -158,6 +159,7 @@ test('parses realistic L4D2 status output with slots, CJK names, short format, a
   assert.equal(parsed.players.length, 5);
 
   assert.deepEqual(parsed.players[0], {
+    userid: 2,
     name: '玩家 一號',
     uniqueid: 'STEAM_1:0:12345',
     connected: '01:23',
@@ -168,6 +170,7 @@ test('parses realistic L4D2 status output with slots, CJK names, short format, a
     adr: '1.2.3.4:27005',
   });
   assert.deepEqual(parsed.players[1], {
+    userid: 5,
     name: 'Short Format',
     uniqueid: '[U:1:12345]',
     connected: '1:02:03',
@@ -178,6 +181,7 @@ test('parses realistic L4D2 status output with slots, CJK names, short format, a
     adr: '5.6.7.8:27005',
   });
   assert.deepEqual(parsed.players[2], {
+    userid: 7,
     name: 'RateOnly',
     uniqueid: 'STEAM_1:1:999',
     connected: '00:45',
@@ -188,6 +192,7 @@ test('parses realistic L4D2 status output with slots, CJK names, short format, a
     adr: '',
   });
   assert.deepEqual(parsed.players[3], {
+    userid: 2,
     name: 'Coach',
     uniqueid: 'BOT',
     connected: '',
@@ -198,6 +203,7 @@ test('parses realistic L4D2 status output with slots, CJK names, short format, a
     adr: '',
   });
   assert.deepEqual(parsed.players[4], {
+    userid: 4,
     name: 'Nick',
     uniqueid: 'BOT',
     connected: '',

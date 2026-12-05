@@ -8,6 +8,15 @@ const { listMaps } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
 const { registerPluginDetailRoutes } = require('./plugin-routes');
+const {
+  parseUserId,
+  parseBanMinutes,
+  sanitizeReason,
+  findHumanPlayer,
+  hasSourceModPlugin,
+  buildKickCommands,
+  buildBanCommands,
+} = require('./player-actions');
 const { armPanelExit } = require('./update/restart');
 const {
   readCookies,
@@ -97,6 +106,29 @@ function createApp(ctx) {
       if (!ctx.config.quiet) console.error(`稽核寫入失敗：${err.message}`);
     }
   }
+
+  function makeRequireOwner(auditAction, message) {
+    return (req, res, next) => {
+      if (req.user && req.user.role === 'owner') {
+        next();
+        return;
+      }
+      Promise.resolve(record(req, auditAction, false, {
+        code: 'FORBIDDEN',
+        method: req.method,
+        path: req.path,
+      })).finally(() => {
+        res.status(403).json({
+          ok: false,
+          error: message,
+          code: 'FORBIDDEN',
+        });
+      });
+    };
+  }
+
+  const requireTlsOwner = makeRequireOwner('tls.denied', '只有擁有者可以管理 HTTPS 憑證。');
+  const requireFileOwner = makeRequireOwner('file.denied', '只有擁有者可以修改檔案。');
 
   function editableGameRel(gameRel) {
     const parts = normalizeRelative(gameRel);
@@ -236,6 +268,7 @@ function createApp(ctx) {
       ok: true,
       user: req.user,
       canManageAccounts: req.user.role === 'owner',
+      canManageTls: req.user.role === 'owner',
       csrfToken: req.session.csrf,
       version: ctx.version,
       rcon: { host: ctx.config.server.rcon.host, port: ctx.config.server.rcon.port },
@@ -255,17 +288,77 @@ function createApp(ctx) {
   api.post('/status/refresh', wrap(async (_req, res) => {
     res.json(await ctx.publicStatus.forceRefresh());
   }));
+  async function handlePlayerAction(req, res, mode) {
+    const auditAction = mode === 'ban' ? 'player.ban' : 'player.kick';
+    const rawUserid = req.body?.userid;
+    const rawMinutes = req.body?.minutes;
+    let userid = null;
+    let minutes = null;
+    let reason = '';
+    let player = null;
+    try {
+      requireConfirm(req.body);
+      userid = parseUserId(rawUserid);
+      if (mode === 'ban') minutes = parseBanMinutes(rawMinutes);
+      reason = sanitizeReason(req.body?.reason);
+      const snapshot = ctx.publicStatus.getAdmin();
+      player = findHumanPlayer(snapshot.players, userid);
+      const pluginFile = mode === 'ban' ? 'basebans.smx' : 'basecommands.smx';
+      const hasSm = await hasSourceModPlugin(ctx.paths?.plugins, pluginFile);
+      const commands = mode === 'ban'
+        ? buildBanCommands({ userid, minutes, reason, hasSourceMod: hasSm })
+        : buildKickCommands({ userid, reason, hasSourceMod: hasSm });
+      const outputs = [];
+      for (const cmd of commands) {
+        const out = await ctx.rcon.exec(cmd);
+        if (out && out.trim()) outputs.push(out.trim());
+      }
+      const output = outputs.join('\n');
+      const detail = {
+        target: player.name,
+        userid: player.userid,
+        ...(player.uniqueid ? { uniqueid: player.uniqueid } : {}),
+        ...(mode === 'ban' ? { minutes } : {}),
+        reason,
+      };
+      await record(req, auditAction, true, detail);
+      const status = await ctx.publicStatus.forceRefresh();
+      res.json({
+        ok: true,
+        action: mode,
+        method: hasSm ? 'sourcemod' : 'vanilla',
+        target: player.name,
+        userid: player.userid,
+        ...(mode === 'ban' ? { minutes } : {}),
+        output,
+        status,
+      });
+    } catch (err) {
+      const detail = {
+        ...(player ? { target: player.name } : {}),
+        ...(userid != null ? { userid } : (Number.isInteger(rawUserid) ? { userid: rawUserid } : {})),
+        ...(player && player.uniqueid ? { uniqueid: player.uniqueid } : {}),
+        ...(mode === 'ban' && minutes != null ? { minutes } : {}),
+        ...(reason ? { reason } : {}),
+        code: err.code || (mode === 'ban' ? 'BAN' : 'KICK'),
+      };
+      await record(req, auditAction, false, detail);
+      throw err;
+    }
+  }
+  api.post('/players/kick', wrap((req, res) => handlePlayerAction(req, res, 'kick')));
+  api.post('/players/ban', wrap((req, res) => handlePlayerAction(req, res, 'ban')));
   api.get('/maps', wrap(async (_req, res) => {
     res.json({ ok: true, groups: await listMaps(ctx.paths.gameDir) });
   }));
   api.get('/server/launch', wrap(async (_req, res) => {
-    const settings = await ctx.launch.load();
-    const state = await ctx.launch.inspect(settings);
+    const config = await ctx.launch.load();
+    const state = await ctx.launch.inspect(config);
     res.json({
       ok: true,
-      settings,
-      args: ctx.launch.buildArgs(settings),
-      commandLine: ctx.launch.renderCommandLine(ctx.launch.buildArgs(settings)),
+      commandLine: config.commandLine,
+      args: config.args,
+      port: config.port,
       srcds: ctx.paths.srcds,
       autostart: await ctx.autoStart.load(),
       ...state,
@@ -277,22 +370,21 @@ function createApp(ctx) {
     res.json({ ok: true, autostart: saved });
   }));
   api.post('/server/launch', wrap(async (req, res) => {
-    const settings = await ctx.launch.save(req.body || {});
-    const args = ctx.launch.buildArgs(settings);
-    await record(req, 'server.save', true, { args });
-    res.json({ ok: true, settings, args, commandLine: ctx.launch.renderCommandLine(args) });
+    const saved = await ctx.launch.save({ commandLine: req.body?.commandLine });
+    await record(req, 'server.save', true, { args: saved.args, port: saved.port });
+    res.json({ ok: true, commandLine: saved.commandLine, args: saved.args, port: saved.port });
   }));
   api.post('/server/start', wrap(async (req, res) => {
     requireConfirm(req.body);
     try {
-      const started = await ctx.launch.start(req.body || {});
-      await record(req, 'server.start', true, { args: started.args, pid: started.pid, portOpen: started.portOpen });
+      const started = await ctx.launch.start({ commandLine: req.body?.commandLine });
+      await record(req, 'server.start', true, { args: started.args, port: started.port, pid: started.pid, portOpen: started.portOpen });
       res.json({
         ok: true,
         pid: started.pid,
         args: started.args,
+        port: started.port,
         commandLine: started.commandLine,
-        settings: started.settings,
         portOpen: started.portOpen,
         processSeen: started.processSeen,
       });
@@ -490,7 +582,7 @@ function createApp(ctx) {
       throw wrapped;
     }
   }));
-  api.post('/git/commit', wrap(async (req, res) => {
+  api.post('/git/commit', requireFileOwner, wrap(async (req, res) => {
     requireConfirm(req.body);
     const paths = Array.isArray(req.body?.paths) ? req.body.paths.map(editableGameRel) : [];
     try {
@@ -503,7 +595,7 @@ function createApp(ctx) {
       throw wrapped;
     }
   }));
-  api.post('/git/push', wrap(async (req, res) => {
+  api.post('/git/push', requireFileOwner, wrap(async (req, res) => {
     requireConfirm(req.body);
     try {
       const result = await ctx.git.push();
@@ -525,10 +617,10 @@ function createApp(ctx) {
   api.get('/files/read', wrap(async (req, res) => {
     res.json({ ok: true, ...(await ctx.files.read(req.query.root, req.query.path)) });
   }));
-  api.post('/files/diff', wrap(async (req, res) => {
+  api.post('/files/diff', requireFileOwner, wrap(async (req, res) => {
     res.json({ ok: true, ...(await ctx.files.preview(req.body?.root, req.body?.path, req.body || {})) });
   }));
-  api.post('/files/save', wrap(async (req, res) => {
+  api.post('/files/save', requireFileOwner, wrap(async (req, res) => {
     const saved = await ctx.files.save(req.body?.root, req.body?.path, req.body || {}, {
       user: req.user.username,
       backups: ctx.backups,
@@ -576,10 +668,10 @@ function createApp(ctx) {
     res.json({ ok: true, entries: result.entries, users: result.users });
   }));
 
-  api.get('/tls', wrap(async (_req, res) => {
+  api.get('/tls', requireTlsOwner, wrap(async (_req, res) => {
     res.json({ ok: true, ...ctx.tls.status() });
   }));
-  api.post('/tls/settings', wrap(async (req, res) => {
+  api.post('/tls/settings', requireTlsOwner, wrap(async (req, res) => {
     const body = req.body || {};
     const validated = ctx.tls.validateSettingsInput(body);
     if (validated.touchesToken) {
@@ -611,7 +703,7 @@ function createApp(ctx) {
     });
     res.json({ ok: true, ...ctx.tls.status() });
   }));
-  api.post('/tls/issue', wrap(async (req, res) => {
+  api.post('/tls/issue', requireTlsOwner, wrap(async (req, res) => {
     const ip = clientIp(req);
     const check = await verifyReauth({
       users: ctx.users,

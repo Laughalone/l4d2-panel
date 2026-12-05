@@ -119,6 +119,79 @@ function buildArgs(settings) {
   return args;
 }
 
+const MAX_COMMAND_LINE_LENGTH = 1000;
+const MAX_COMMAND_TOKENS = 60;
+const MAX_TOKEN_LENGTH = 128;
+
+function parseCommandLine(input) {
+  if (typeof input !== 'string') throw launchError('請輸入啟動參數。');
+  if (/[\r\n\0|&;<>`$()!]/.test(input)) throw launchError('啟動參數含有不允許的字元。');
+  const text = input.trim();
+  if (!text) throw launchError('請輸入啟動參數。');
+  if (text.length > MAX_COMMAND_LINE_LENGTH) throw launchError(`啟動參數過長（最多 ${MAX_COMMAND_LINE_LENGTH} 字元）。`);
+  const tokens = [];
+  let index = 0;
+  while (index < text.length) {
+    while (text[index] === ' ' || text[index] === '\t') index += 1;
+    if (index >= text.length) break;
+    let token = '';
+    if (text[index] === '"') {
+      const end = text.indexOf('"', index + 1);
+      if (end === -1) throw launchError('啟動參數的引號沒有閉合。');
+      token = text.slice(index + 1, end);
+      index = end + 1;
+      if (index < text.length && text[index] !== ' ' && text[index] !== '\t') {
+        throw launchError('啟動參數的引號格式不合法。');
+      }
+    } else {
+      const start = index;
+      while (index < text.length && text[index] !== ' ' && text[index] !== '\t') index += 1;
+      token = text.slice(start, index);
+    }
+    if (!token || token.length > MAX_TOKEN_LENGTH || !/^[A-Za-z0-9_+\-.=:@]+$/.test(token)) {
+      throw launchError('啟動參數含有不允許的片段。');
+    }
+    if (token.includes('..')) throw launchError('啟動參數不可包含 ..。');
+    if (/^[A-Za-z]:/.test(token)) throw launchError('啟動參數不可包含絕對路徑。');
+    tokens.push(token);
+  }
+  if (tokens.length > 0 && tokens[0].toLowerCase() === 'srcds.exe') {
+    tokens.shift();
+  }
+  if (tokens.length === 0) throw launchError('請輸入啟動參數。');
+  if (tokens.length > MAX_COMMAND_TOKENS) throw launchError(`啟動參數過多（最多 ${MAX_COMMAND_TOKENS} 個項目）。`);
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].toLowerCase() === '+exec') {
+      const cfg = tokens[i + 1];
+      if (!cfg || !/^[A-Za-z0-9_.-]+\.cfg$/i.test(cfg) || cfg.includes('..')) {
+        throw launchError('exec 只能是檔名.cfg，不能含路徑。');
+      }
+      i += 1;
+    }
+  }
+  return tokens;
+}
+
+function extractPort(args) {
+  let port = DEFAULT_LAUNCH.port;
+  const list = Array.isArray(args) ? args : [];
+  for (let i = 0; i < list.length; i += 1) {
+    if (String(list[i]).toLowerCase() === '-port') {
+      const raw = list[i + 1];
+      if (raw == null || !/^\d+$/.test(String(raw))) {
+        throw launchError('port 必須是 1 到 65535 的整數。');
+      }
+      const num = Number(raw);
+      if (!Number.isInteger(num) || num < 1 || num > 65535) {
+        throw launchError('port 必須是 1 到 65535 的整數。');
+      }
+      port = num;
+      i += 1;
+    }
+  }
+  return port;
+}
+
 function renderCommandLine(args) {
   const shown = ['srcds.exe'];
   for (let i = 0; i < args.length; i += 1) {
@@ -126,6 +199,30 @@ function renderCommandLine(args) {
     shown.push(prev === '-game' || prev === '+map' ? `"${args[i]}"` : args[i]);
   }
   return shown.join(' ');
+}
+
+const DEFAULT_COMMAND_LINE = renderCommandLine(buildArgs(DEFAULT_LAUNCH));
+
+function defaultLaunchRecord() {
+  const args = buildArgs(DEFAULT_LAUNCH);
+  return {
+    commandLine: renderCommandLine(args),
+    port: extractPort(args),
+    args,
+  };
+}
+
+function normalizeCommandLineInput(input) {
+  const raw = typeof input === 'string'
+    ? input
+    : (input && typeof input === 'object' ? input.commandLine : null);
+  const args = parseCommandLine(raw);
+  const port = extractPort(args);
+  return {
+    commandLine: renderCommandLine(args),
+    port,
+    args,
+  };
 }
 
 function assertCmdSafePath(value, label) {
@@ -264,45 +361,61 @@ function createServerLaunch({
   async function load() {
     try {
       const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
-      return normalizeLaunch(parsed);
+      if (parsed && typeof parsed === 'object' && typeof parsed.commandLine === 'string') {
+        return normalizeCommandLineInput(parsed);
+      }
+      if (parsed && typeof parsed === 'object') {
+        const args = buildArgs(normalizeLaunch(parsed));
+        return {
+          commandLine: renderCommandLine(args),
+          port: extractPort(args),
+          args,
+        };
+      }
+      return defaultLaunchRecord();
     } catch (err) {
-      if (err.code === 'ENOENT' || err instanceof SyntaxError) return normalizeLaunch({});
-      if (err instanceof PanelError && err.code === 'LAUNCH_ARGS') return normalizeLaunch({});
+      if (err.code === 'ENOENT' || err instanceof SyntaxError) return defaultLaunchRecord();
+      if (err instanceof PanelError && err.code === 'LAUNCH_ARGS') return defaultLaunchRecord();
       throw err;
     }
   }
 
   async function save(input) {
-    const settings = normalizeLaunch(input);
-    tokenizeExtra(settings.extra);
-    await atomicWrite(file, `${JSON.stringify(settings, null, 2)}\n`);
-    return settings;
+    const record = normalizeCommandLineInput(input);
+    await atomicWrite(file, `${JSON.stringify(record, null, 2)}\n`);
+    return record;
   }
 
   async function inspect(settings) {
-    const launch = normalizeLaunch(settings);
-    const portOpen = Boolean(await isPortOpen(launch.port));
+    let port = DEFAULT_LAUNCH.port;
+    if (settings && Number.isInteger(settings.port) && settings.port >= 1 && settings.port <= 65535) {
+      port = settings.port;
+    } else if (settings && typeof settings.commandLine === 'string') {
+      port = extractPort(parseCommandLine(settings.commandLine));
+    } else if (settings && Array.isArray(settings.args)) {
+      port = extractPort(settings.args);
+    }
+    const portOpen = Boolean(await isPortOpen(port));
     const processSeen = Boolean(await processRunning());
-    return { running: portOpen || processSeen, portOpen, processSeen, port: launch.port };
+    return { running: portOpen || processSeen, portOpen, processSeen, port };
   }
 
   async function start(input) {
-    const settings = await save(input);
-    const state = await inspect(settings);
+    const saved = await save(input);
+    const state = await inspect(saved);
     if (state.running) {
       const why = state.processSeen
         ? 'srcds.exe 已在執行，拒絕再次啟動。'
-        : `連接埠 ${settings.port} 已有程式在聽，拒絕再次啟動。`;
+        : `連接埠 ${saved.port} 已有程式在聽，拒絕再次啟動。`;
       throw new PanelError(why, 'ALREADY_RUNNING', 409);
     }
-    const args = buildArgs(settings);
-    const pid = await launchProcess(spawnImpl, paths, args, platform);
+    const pid = await launchProcess(spawnImpl, paths, saved.args, platform);
     const verdict = await confirmStillRunning({
       polls: verifyPolls,
       delayMs: verifyDelayMs,
       isProcessRunning: processRunning,
       isPortOpen,
-      port: settings.port,
+      port: saved.port,
     });
     if (!verdict.ok) {
       throw new PanelError(
@@ -312,22 +425,25 @@ function createServerLaunch({
       );
     }
     return {
-      settings,
-      args,
+      commandLine: saved.commandLine,
+      port: saved.port,
+      args: saved.args,
       pid,
-      commandLine: renderCommandLine(args),
       portOpen: verdict.portOpen,
       processSeen: verdict.processSeen,
     };
   }
 
-  return { load, save, inspect, start, buildArgs, renderCommandLine, file };
+  return { load, save, inspect, start, buildArgs, renderCommandLine, parseCommandLine, extractPort, file };
 }
 
 module.exports = {
   DEFAULT_LAUNCH,
+  DEFAULT_COMMAND_LINE,
   normalizeLaunch,
   buildArgs,
+  parseCommandLine,
+  extractPort,
   renderCommandLine,
   buildWindowsStartLine,
   tokenizeExtra,

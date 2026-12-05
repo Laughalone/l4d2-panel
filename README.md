@@ -4,7 +4,7 @@ Left 4 Dead 2 專用伺服器（SourceMod）的自架網頁管理面板。它跑
 
 總覽可以啟動 `srcds.exe`，也可以用 RCON `quit` 停止它。在 Windows 上啟動會透過 `cmd /c start` 開一個新的主控台視窗（與捷徑相同），不用 `DETACHED_PROCESS`，關掉面板後遊戲仍繼續跑。啟動後會再確認約 8 秒；若行程立刻結束，畫面會顯示失敗。啟動參數存在 `data\launch.json`。
 
-登入後若總覽的「開機登入後自動啟動」是開的（預設開），面板會用已存參數自動啟動 srcds。每個 Windows 開機時段只做一次：先等預設 20 秒讓網路起來，並記住這次開機時間。同一個開機期間只是重開面板（例如蓋過程式檔）不會再啟動。若 srcds 已在跑，會略過並寫進稽核（使用者為 `system`）。開關與延遲存在 `data\autostart.json`。
+登入後若總覽的「開機自動啟動伺服器」是開的（預設開），面板會用已存參數自動啟動 srcds。每個 Windows 開機時段只做一次：先等預設 20 秒讓網路起來，並記住這次開機時間。同一個開機期間只是重開面板（例如蓋過程式檔）不會再啟動。若 srcds 已在跑，會略過並寫進稽核（使用者為 `system`）。開關與延遲存在 `data\autostart.json`。
 
 「停止伺服器」是 RCON `quit`。若行程當掉、沒有反應，可用「強制結束伺服器」：必須再輸入面板密碼（錯誤會算進登入鎖定）。它只會 `taskkill /PID /T /F` 路徑與設定檔裡 `srcds.exe` 相同的行程，並盡量只結束佔用啟動連接埠的那一個，不會用檔名一次砍掉所有 srcds。`srcds.exe` 的路徑來自設定檔，網頁不能改。主控台仍然拒絕直接輸入 `quit`。面板不會控制 seDirector。
 
@@ -175,13 +175,13 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 ## 功能
 
 - **公開首頁**：`/` 無需登入即可檢視伺服器主機名稱、目前地圖、線上人數、上線／離線狀態與玩家清單（僅顯示人類玩家的名稱、延遲與連線時間，不顯示 Bot，不暴露 Steam ID、IP 或 RCON 資訊）。狀態由伺服器端背景輪詢並快取，所有訪客與管理總覽共用同一份快取；輪詢間隔可於 `config.json` 的 `status.pollSeconds` 設定（預設 15 秒，允許 3–120 秒），前端（公開頁與管理總覽）皆跟隨伺服器排程更新。公開頁面的「重新整理」只會重讀快取，不會增加 RCON 查詢；管理總覽的「重新整理」可強制立即執行一次 RCON `status` 查詢並重設排程（全域每 2 秒最多一次）。右上角提供「管理員登入」入口，其餘所有管理功能皆需登入後才可使用。
-- **總覽**：RCON `status`（主機名稱、地圖、玩家）、更換地圖、啟動／停止專用伺服器、`sm plugins list` / `reload` / `refresh`，以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。
-- **啟動參數**：預設顯示為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`。引號只包沒有空白的遊戲名與地圖名，實際傳給 srcds 的參數與先前手動啟動相同。人數、地圖、連接埠、tick、要 exec 的 cfg 與額外參數可改，按儲存或啟動後寫入 `data\launch.json`。若 `srcds.exe` 已在執行，或該連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
-- **開機自動啟動**：預設開啟。用系統開機時間（不需要系統管理員）判斷是不是同一次開機。總覽可關閉，或把延遲改成 0 到 180 秒。上次結果會顯示在啟動卡片上。
-- **插件**：以 `plugins\` 與 `plugins\disabled\` 中的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，未對應插件的 `.sp` 收納於下方折疊區。點選插件即可開啟詳情面板，於「原始碼」與「設定檔」之間切換：線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub，以及解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）。另保留 Git 狀態／快轉拉取、啟用／停用與時間戳備份還原。
-- **檔案**：只允許 `cfg\`、`addons\sourcemod\configs\`，以及（可關）`scripting\` 的文字檔。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案。**推送是獨立按鈕**，不會在儲存時一起執行。路徑不能跑出允許的根目錄，符號連結一律拒絕。
+- **總覽**：RCON `status`（伺服器名稱、地圖、玩家）、人類玩家踢出／封禁（優先使用 SourceMod `sm_kick` / `sm_ban`，若無 `basecommands.smx` / `basebans.smx` 則回退 `kickid` / `banid` + `writeid`，支援選填原因與封禁時間並寫入稽核，Bot 不顯示操作按鈕）、更換地圖、啟動／停止專用伺服器、`sm plugins list` / `reload` / `refresh`，以及指令歷史的 RCON 主控台。主控台拒絕 `quit`、`exit`、`_restart`、`crash`、`shutdown`；停止請用「停止伺服器」（確認後送出 RCON `quit`）。右上角提供「離開後台」按鈕返回公開首頁。
+- **啟動參數**：以單一命令列欄位管理傳給 `srcds.exe` 的完整參數，預設為 `srcds.exe -console -game "left4dead2" -maxplayers 31 +map "c2m1_highway" -port 27015 +exec server.cfg +exec ban.cfg +log on +sv_lan 0 -tickrate 64 -stringtables`（可省略開頭的 `srcds.exe`，舊版結構化 `data\launch.json` 載入時會自動遷移）。按「儲存啟動參數」只會記住參數，下次按「啟動伺服器」或開機自動啟動時才會套用。若 `srcds.exe` 已在執行，或 `-port` 指定的連接埠已有人在聽，啟動會被拒絕。工作目錄是 `server.root`。
+- **開機自動啟動**：預設開啟（「開機自動啟動伺服器」），按「儲存開機自動啟動設定」套用。電腦開機並登入桌面後只會自動啟動一次伺服器，之後若只是重開面板（例如更新）不會再啟動；延遲秒數（0 到 180 秒）用來等待網路就緒。上次結果會顯示在啟動卡片上。
+- **插件**：以 `plugins\` 與 `plugins\disabled\` 中的 `.smx` 為主列表（啟用中優先），自動比對 `scripting\` 下（略過 `include\` 與 `compiled\`）的同名 `.sp` 並標示「有源碼」或「無源碼」，未對應插件的 `.sp` 收納於下方折疊區。點選插件會從右側開啟抽屜式詳情面板（可按「關閉」、點選遮罩或按 `Esc` 關閉），於「原始碼」與「設定檔」之間切換：線上編輯 `.sp`、編譯至 `data\staging`、確認後發佈至 `plugins`（可選 RCON `sm plugins reload`）、僅提交並推送該 `.sp` 至 GitHub，以及解析 `AutoExecConfig` 後表格式編輯 `.cfg`（可選透過 RCON 即時套用）。備份還原與 Git 狀態／快轉拉取區塊置於插件列表下方（Git 位於最底端）。
+- **檔案**：可瀏覽整個 `left4dead2` 遊戲目錄樹（既有設定檔只列出舊版 `editorRoots` 也可直接瀏覽整個遊戲目錄），自動封鎖 `.git` 與符號連結／目錄連接點跳脫。文字類檔案（`.cfg`、`.txt`、`.ini`、`.vdf`、`.kv`、`.nut`、`.sp`、`.inc`、`.json`、`.xml`、`.yml`、`.md`、`.log`、`.cfg.bak` 等，以及無副檔名的純文字檔）在大小上限（預設 1.5 MB）內可直接開啟；非 UTF-8 編碼採唯讀檢視；二進位、不支援類型或過大的檔案僅顯示基本資訊（大小、修改時間），不會直接開啟或報錯。**僅擁有者（`owner`）可修改檔案與推送到遠端**，操作員（`operator`）僅能唯讀瀏覽（嘗試儲存、預覽差異或推送會回傳 `403 FORBIDDEN` 並記錄於稽核 `file.denied`）。儲存前顯示差異、先備份，並可選擇 `git commit` 這一個檔案；**推送是獨立按鈕**，不會在儲存時一起執行。
 - **日誌**：分為「伺服器」（`logs\` 與 `console.log`，若存在）與「SourceMod」（`addons\sourcemod\logs\`）兩組，依最後修改時間由新到舊排列，可檢視尾端與自動更新。面板會自動刪除這兩個目錄下超過 `logs.retentionDays` 天（預設 180，設為 0 停用）的 `*.log`／`*.txt`（不遞迴子資料夾，也不刪除 `console.log`），並寫入稽核。
-- **HTTPS 憑證**：透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
+- **HTTPS 憑證**：**僅擁有者（`owner`）可使用**，操作員不會看到此分頁且無法存取 `/api/tls*` API（嘗試存取會回傳 `403 FORBIDDEN` 並記錄於稽核 `tls.denied`）。透過 DuckDNS 動態 DNS 與 Let's Encrypt DNS-01 申請受信任憑證，簽發後不需重啟面板即熱切換生效。
 - **帳號管理**：擁有者專屬功能，可建立、重設與刪除操作員帳號，並支援首次登入強制改密碼、自行變更密碼與工作階段立即失效。
 - **稽核**：每個寫入動作記錄誰（使用者欄位）、何時、做了什麼，並支援依使用者篩選。檔案內容、密碼、雜湊、RCON 密碼與 DuckDNS token 不會寫進稽核。
 
@@ -210,8 +210,8 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 
 面板帳號分為兩種角色：
 
-- **擁有者（`owner`）**：具備所有管理功能，且唯一可使用左側「帳號管理」分頁與帳號管理 API。既有的舊版帳號（沒有 `role` 欄位或原本為 `admin`）在面板載入 `data\users.json` 時會自動升級為 `owner`。
-- **操作員（`operator`）**：可使用面板各項日常伺服器管理功能，但不會看到「帳號管理」分頁，也無法存取帳號管理 API（嘗試存取會回傳 `403 FORBIDDEN` 並記錄於稽核）。
+- **擁有者（`owner`）**：具備所有管理功能，且唯一可使用「帳號管理」、「HTTPS 憑證」以及在「檔案」分頁修改／推送檔案。既有的舊版帳號（沒有 `role` 欄位或原本為 `admin`）在面板載入 `data\users.json` 時會自動升級為 `owner`。
+- **操作員（`operator`）**：可使用面板各項日常伺服器管理功能，並可在「檔案」分頁唯讀瀏覽整個 `left4dead2` 目錄，但無法修改或推送檔案，也不會看到「帳號管理」與「HTTPS 憑證」分頁（嘗試存取相關 API 會回傳 `403 FORBIDDEN` 並記錄於稽核 `account.denied`、`tls.denied`、`file.denied`）。
 
 主要流程與安全機制：
 
@@ -232,7 +232,9 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
   - 帳號相關操作會寫入稽核事件：`account.create`、`account.delete`、`account.reset_password`、`account.password_change`、`account.forced_change_completed`、`account.denied`（不含任何密碼或雜湊）。
   - 稽核頁提供「使用者」欄位與使用者篩選下拉選單，可檢視特定操作者或系統自動動作（`system`，如自動啟動、自動清除日誌、自動檢查更新與憑證續期）的所有紀錄。
 
-## HTTPS 憑證（DuckDNS + Let's Encrypt）
+## HTTPS 憑證（DuckDNS + Let's Encrypt，僅限擁有者）
+
+本功能僅限擁有者（`owner`）使用；操作員帳號不會顯示「HTTPS 憑證」導覽項目，且所有 `/api/tls*` API 都會拒絕操作員並寫入稽核 `tls.denied`。
 
 若對外連線的 ISP 主機名稱無法自行控制 DNS 或 80/443 埠，可透過免費的 DuckDNS 子網域搭配 Let's Encrypt DNS-01 驗證，讓瀏覽器不再跳出憑證警告：
 

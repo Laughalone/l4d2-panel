@@ -4,7 +4,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const { PanelError } = require('./errors');
 
-const MAX_REL_LENGTH = 180;
+const MAX_REL_LENGTH = 240;
 
 function pathEscape(message = '路徑不在允許的目錄內。') {
   return new PanelError(message, 'PATH_ESCAPE', 400);
@@ -28,6 +28,7 @@ function isInside(root, target) {
 
 function assertSegment(seg) {
   if (typeof seg !== 'string' || seg.length === 0 || seg === '.' || seg === '..') throw pathEscape();
+  if (seg.toLowerCase() === '.git') throw pathEscape();
   if (seg !== seg.trim() || seg.startsWith('.') || seg.startsWith('-')) throw pathEscape();
   if (/[<>:"|?*\u0000-\u001f]/.test(seg)) throw pathEscape();
   if (seg.endsWith('.') || seg.endsWith(' ')) throw pathEscape();
@@ -81,7 +82,11 @@ async function resolveInside(rootAbs, relInput) {
       return { abs: current, rootReal, exists: false };
     }
     if (listed.isSymbolicLink()) throw pathEscape('不允許透過符號連結存取。');
-    current = next;
+    const real = await fs.realpath(next);
+    if (!isInside(rootReal, real)) throw pathEscape('不允許透過符號連結存取。');
+    const realRel = path.relative(rootReal, real).split(path.sep).filter(Boolean);
+    if (realRel.some((seg) => seg.toLowerCase() === '.git')) throw pathEscape();
+    current = real;
   }
   if (!isInside(rootReal, current)) throw pathEscape();
   return { abs: current, rootReal, exists: true };
@@ -117,6 +122,7 @@ function assertSourceRel(rel) {
 }
 
 module.exports = {
+  MAX_REL_LENGTH,
   isInside,
   normalizeRelative,
   resolveInside,
