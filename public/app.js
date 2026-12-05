@@ -1063,6 +1063,43 @@
     updateSelectedMapUI();
   }
 
+
+  const CHANGELEVEL_LINK_ALLOW = new Set([
+    'https://forums.alliedmods.net/showthread.php?p=2669850',
+    'https://github.com/Target5150/MoYu_Server_Stupid_Plugins',
+  ]);
+
+  function renderChangelevelStatus(info) {
+    const el = $('mapChangelevelStatus');
+    if (!el) return;
+    el.replaceChildren();
+    const notes = Array.isArray(info && info.notes) ? info.notes : [];
+    if (!notes.length) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    for (const note of notes) {
+      const p = document.createElement('p');
+      const level = note && (note.level === 'ok' || note.level === 'info') ? note.level : 'warn';
+      p.className = `banner small ${level}`;
+      const text = document.createElement('span');
+      text.textContent = note && note.text ? String(note.text) : '';
+      p.appendChild(text);
+      const href = note && typeof note.href === 'string' ? note.href : '';
+      if (href && CHANGELEVEL_LINK_ALLOW.has(href)) {
+        p.appendChild(document.createTextNode(' '));
+        const a = document.createElement('a');
+        a.href = href;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = (note.linkLabel && String(note.linkLabel)) || href;
+        p.appendChild(a);
+      }
+      el.appendChild(p);
+    }
+  }
+
   async function loadMaps({ refresh = false } = {}) {
     const refreshBtn = $('mapRefreshBtn');
     if (refreshBtn) refreshBtn.disabled = true;
@@ -1085,17 +1122,7 @@
           warnEl.hidden = true;
         }
       }
-      const clWarnEl = $('mapChangelevelWarn');
-      if (clWarnEl) {
-        const clWarning = data.changelevel && data.changelevel.warning;
-        if (clWarning) {
-          clWarnEl.textContent = clWarning;
-          clWarnEl.hidden = false;
-        } else {
-          clWarnEl.textContent = '';
-          clWarnEl.hidden = true;
-        }
-      }
+      renderChangelevelStatus(data.changelevel);
       const groups = Array.isArray(data.groups) ? data.groups : [];
       let foundSelected = null;
       let firstAvailable = null;
@@ -4257,23 +4284,20 @@
     try {
       const data = await api('/api/actions/changelevel', { method: 'POST', body: { map: name, confirm: true } });
       $('quickOut').textContent = data.output || '已送出。';
-      if (data.warning) {
-        const clWarnEl = $('mapChangelevelWarn');
-        if (clWarnEl) {
-          clWarnEl.textContent = data.warning;
-          clWarnEl.hidden = false;
-        }
-        if (state.mapsData) {
-          state.mapsData.changelevel = {
-            ...(state.mapsData.changelevel || {}),
-            method: data.method || 'changelevel',
-            warning: data.warning,
-          };
-        }
-        toast(data.warning, 'warn');
-      } else {
-        toast('已送出換圖。', 'ok');
+      if (state.mapsData) {
+        state.mapsData.changelevel = {
+          ...(state.mapsData.changelevel || {}),
+          method: data.method || (state.mapsData.changelevel && state.mapsData.changelevel.method) || 'sm_changelevel',
+          warning: data.warning || null,
+          notes: Array.isArray(data.notes) ? data.notes : (state.mapsData.changelevel && state.mapsData.changelevel.notes) || [],
+          fixAvailable: data.fixAvailable != null
+            ? data.fixAvailable
+            : (state.mapsData.changelevel && state.mapsData.changelevel.fixAvailable),
+        };
+        renderChangelevelStatus(state.mapsData.changelevel);
       }
+      if (data.warning) toast(data.warning, 'warn');
+      else toast('已送出換圖。', 'ok');
       refreshStatus({ force: true });
     } catch (err) {
       toast(err.message, 'bad');

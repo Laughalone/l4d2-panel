@@ -1,3 +1,4 @@
+
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -10,11 +11,19 @@ const { loadConfig } = require('../src/config');
 const { buildContext, listen } = require('../src/server');
 const {
   PROBE_CMD,
+  PLUGINS_LIST_CMD,
   parseSmChangelevelAvailable,
+  parsePluginsList,
   isMapNotFound,
   isUnknownCommand,
+  buildChangelevelNotes,
   createChangelevelService,
   FALLBACK_WARNING,
+  CHANGELEVEL_MISSING_WARNING,
+  FIX_MISSING_NOTE,
+  BOTH_OK_NOTE,
+  CHANGELEVEL_PLUGIN_URL,
+  FIX_PLUGIN_URL,
 } = require('../src/changelevel');
 
 const PLUGIN_CMDS = `[SM] Listing commands for: l4d2_changelevel
@@ -25,6 +34,31 @@ L 12/05/2026 - 19:17:08: rcon from "192.168.8.169:50537": command "sm cmds l4d2_
 
 const NO_CMDS = `[SM] No commands found for: l4d2_changelevel
 L 12/05/2026 - 19:17:09: rcon from "192.168.8.169:50538": command "sm cmds l4d2_changelevel"
+`;
+
+const LIST_BOTH = `[SM] Listing 177 plugins:
+  044 "l4d2_changelevel" (1.2.1) by Lux
+  053 "[L4D2] Fix Changelevel" (1.3) by Lux (for "l4d2_changelevel"), Forgetest
+  117 "[L4D2] Survivor Bot Preferrence" (1.1-2024/7/16) by Forgetest, HarryPotter
+`;
+
+const LIST_ONLY_CHANGELEVEL = `[SM] Listing 2 plugins:
+  044 "l4d2_changelevel" (1.2.1) by Lux
+  117 "[L4D2] Survivor Bot Preferrence" (1.1) by Forgetest
+`;
+
+const LIST_ONLY_FIX = `[SM] Listing 2 plugins:
+  053 "[L4D2] Fix Changelevel" (1.3) by Lux (for "l4d2_changelevel"), Forgetest
+  117 "[L4D2] Survivor Bot Preferrence" (1.1) by Forgetest
+`;
+
+const LIST_NONE = `[SM] Listing 1 plugin:
+  117 "[L4D2] Survivor Bot Preferrence" (1.1) by Forgetest
+`;
+
+const LIST_DISABLED = `[SM] Listing 2 plugins:
+  044 <Disabled> "l4d2_changelevel" (1.2.1) by Lux
+  053 <Disabled> "[L4D2] Fix Changelevel" (1.3) by Lux
 `;
 
 test('parseSmChangelevelAvailable recognizes the live plugin listing and negatives', () => {
@@ -41,6 +75,42 @@ test('parseSmChangelevelAvailable recognizes the live plugin listing and negativ
   assert.equal(isUnknownCommand('[SM] Changelevel to c1m1_hotel'), false);
 });
 
+test('parsePluginsList reads titles, ignores author text, and skips disabled plugins', () => {
+  assert.deepEqual(parsePluginsList(LIST_BOTH), { changelevel: true, fixChangelevel: true });
+  assert.deepEqual(parsePluginsList(LIST_BOTH.replaceAll('\n', '\r\n')), { changelevel: true, fixChangelevel: true });
+  assert.deepEqual(parsePluginsList(LIST_ONLY_CHANGELEVEL), { changelevel: true, fixChangelevel: false });
+  assert.deepEqual(parsePluginsList(LIST_ONLY_FIX), { changelevel: false, fixChangelevel: true });
+  assert.deepEqual(parsePluginsList(LIST_NONE), { changelevel: false, fixChangelevel: false });
+  assert.deepEqual(parsePluginsList(LIST_DISABLED), { changelevel: false, fixChangelevel: false });
+  assert.deepEqual(parsePluginsList(''), { changelevel: false, fixChangelevel: false });
+  assert.deepEqual(parsePluginsList('  010 "l4d2_fix_changelevel.smx" (1.3) by Lux'), {
+    changelevel: false,
+    fixChangelevel: true,
+  });
+});
+
+test('buildChangelevelNotes covers both-ok, missing changelevel, and missing fix', () => {
+  assert.deepEqual(buildChangelevelNotes({ changelevel: true, fixChangelevel: true }), [
+    { level: 'ok', text: BOTH_OK_NOTE },
+  ]);
+  const missingMain = buildChangelevelNotes({ changelevel: false, fixChangelevel: true });
+  assert.equal(missingMain.length, 1);
+  assert.equal(missingMain[0].level, 'warn');
+  assert.equal(missingMain[0].text, CHANGELEVEL_MISSING_WARNING);
+  assert.equal(missingMain[0].href, CHANGELEVEL_PLUGIN_URL);
+  const missingFix = buildChangelevelNotes({ changelevel: true, fixChangelevel: false });
+  assert.equal(missingFix.length, 1);
+  assert.equal(missingFix[0].level, 'info');
+  assert.equal(missingFix[0].text, FIX_MISSING_NOTE);
+  assert.equal(missingFix[0].href, FIX_PLUGIN_URL);
+  const missingBoth = buildChangelevelNotes({ changelevel: false, fixChangelevel: false });
+  assert.equal(missingBoth.length, 2);
+  assert.equal(missingBoth[0].text, CHANGELEVEL_MISSING_WARNING);
+  assert.equal(missingBoth[1].text, FIX_MISSING_NOTE);
+  assert.deepEqual(buildChangelevelNotes({ changelevel: null, fixChangelevel: null }), []);
+  assert.equal(FALLBACK_WARNING, CHANGELEVEL_MISSING_WARNING);
+});
+
 function mockRcon(handler) {
   const calls = [];
   return {
@@ -54,7 +124,7 @@ function mockRcon(handler) {
 
 test('changelevel service uses sm_changelevel when the plugin is loaded', async () => {
   const rcon = mockRcon((cmd) => {
-    if (cmd === PROBE_CMD) return PLUGIN_CMDS;
+    if (cmd === PLUGINS_LIST_CMD) return LIST_BOTH;
     if (cmd === 'sm_changelevel c1m1_hotel') return '[SM] Changelevel to c1m1_hotel\n';
     throw new Error(`unexpected ${cmd}`);
   });
@@ -63,14 +133,18 @@ test('changelevel service uses sm_changelevel when the plugin is loaded', async 
   assert.equal(result.method, 'sm_changelevel');
   assert.equal(result.command, 'sm_changelevel c1m1_hotel');
   assert.equal(result.warning, null);
+  assert.equal(result.fixAvailable, true);
+  assert.equal(result.notes[0].level, 'ok');
   assert.match(result.output, /Changelevel to c1m1_hotel/);
-  assert.deepEqual(rcon.calls, [PROBE_CMD, 'sm_changelevel c1m1_hotel']);
+  assert.deepEqual(rcon.calls, [PLUGINS_LIST_CMD, 'sm_changelevel c1m1_hotel']);
   assert.equal(svc.status().available, true);
+  assert.equal(svc.status().fixAvailable, true);
   assert.equal(svc.status().warning, null);
 });
 
 test('changelevel service falls back to native changelevel when the plugin is missing', async () => {
   const rcon = mockRcon((cmd) => {
+    if (cmd === PLUGINS_LIST_CMD) return LIST_NONE;
     if (cmd === PROBE_CMD) return NO_CMDS;
     if (cmd === 'changelevel c2m1_highway') return '------ changelevel ------\n';
     throw new Error(`unexpected ${cmd}`);
@@ -80,18 +154,52 @@ test('changelevel service falls back to native changelevel when the plugin is mi
   assert.equal(result.method, 'changelevel');
   assert.equal(result.command, 'changelevel c2m1_highway');
   assert.equal(result.warning, FALLBACK_WARNING);
-  assert.deepEqual(rcon.calls, [PROBE_CMD, 'changelevel c2m1_highway']);
+  assert.equal(result.fixAvailable, false);
+  assert.equal(result.notes[0].text, CHANGELEVEL_MISSING_WARNING);
+  assert.equal(result.notes[1].text, FIX_MISSING_NOTE);
+  assert.deepEqual(rcon.calls, [PLUGINS_LIST_CMD, PROBE_CMD, 'changelevel c2m1_highway']);
   assert.equal(svc.status().available, false);
   assert.equal(svc.status().warning, FALLBACK_WARNING);
+});
+
+test('changelevel service still uses sm_changelevel if only the plugins list missed it', async () => {
+  const rcon = mockRcon((cmd) => {
+    if (cmd === PLUGINS_LIST_CMD) return LIST_ONLY_FIX;
+    if (cmd === PROBE_CMD) return PLUGIN_CMDS;
+    if (cmd === 'sm_changelevel c1m1_hotel') return '[SM] Changelevel to c1m1_hotel\n';
+    throw new Error(`unexpected ${cmd}`);
+  });
+  const svc = createChangelevelService({ rcon });
+  const result = await svc.change('c1m1_hotel');
+  assert.equal(result.method, 'sm_changelevel');
+  assert.equal(result.fixAvailable, true);
+  assert.equal(result.warning, null);
+  assert.deepEqual(rcon.calls, [PLUGINS_LIST_CMD, PROBE_CMD, 'sm_changelevel c1m1_hotel']);
+});
+
+test('changelevel service recommends l4d2_fix_changelevel when only that plugin is missing', async () => {
+  const rcon = mockRcon((cmd) => {
+    if (cmd === PLUGINS_LIST_CMD) return LIST_ONLY_CHANGELEVEL;
+    if (cmd === 'sm_changelevel c1m1_hotel') return '[SM] Changelevel to c1m1_hotel\n';
+    throw new Error(`unexpected ${cmd}`);
+  });
+  const svc = createChangelevelService({ rcon });
+  const result = await svc.change('c1m1_hotel');
+  assert.equal(result.method, 'sm_changelevel');
+  assert.equal(result.warning, null);
+  assert.equal(result.fixAvailable, false);
+  assert.equal(result.notes.length, 1);
+  assert.equal(result.notes[0].level, 'info');
+  assert.equal(result.notes[0].href, FIX_PLUGIN_URL);
 });
 
 test('changelevel service caches the probe and re-checks after TTL or failure', async () => {
   let clock = 1_000_000;
   let probes = 0;
   const rcon = mockRcon((cmd) => {
-    if (cmd === PROBE_CMD) {
+    if (cmd === PLUGINS_LIST_CMD) {
       probes += 1;
-      return PLUGIN_CMDS;
+      return LIST_BOTH;
     }
     if (cmd.startsWith('sm_changelevel ')) return `[SM] Changelevel to ${cmd.split(' ')[1]}\n`;
     throw new Error(`unexpected ${cmd}`);
@@ -106,12 +214,13 @@ test('changelevel service caches the probe and re-checks after TTL or failure', 
 });
 
 test('changelevel service re-probes and falls back when sm_changelevel is unknown', async () => {
-  let probes = 0;
+  let lists = 0;
   const rcon = mockRcon((cmd) => {
-    if (cmd === PROBE_CMD) {
-      probes += 1;
-      return probes === 1 ? PLUGIN_CMDS : NO_CMDS;
+    if (cmd === PLUGINS_LIST_CMD) {
+      lists += 1;
+      return lists === 1 ? LIST_BOTH : LIST_NONE;
     }
+    if (cmd === PROBE_CMD) return NO_CMDS;
     if (cmd === 'sm_changelevel c3m1_plankcountry') return 'Unknown command "sm_changelevel"\n';
     if (cmd === 'changelevel c3m1_plankcountry') return 'ok\n';
     throw new Error(`unexpected ${cmd}`);
@@ -120,12 +229,18 @@ test('changelevel service re-probes and falls back when sm_changelevel is unknow
   const result = await svc.change('c3m1_plankcountry');
   assert.equal(result.method, 'changelevel');
   assert.equal(result.warning, FALLBACK_WARNING);
-  assert.deepEqual(rcon.calls, [PROBE_CMD, 'sm_changelevel c3m1_plankcountry', 'changelevel c3m1_plankcountry']);
+  assert.deepEqual(rcon.calls, [
+    PLUGINS_LIST_CMD,
+    'sm_changelevel c3m1_plankcountry',
+    PLUGINS_LIST_CMD,
+    PROBE_CMD,
+    'changelevel c3m1_plankcountry',
+  ]);
 });
 
 test('changelevel service treats Unable to find map as an error and does not fall back', async () => {
   const rcon = mockRcon((cmd) => {
-    if (cmd === PROBE_CMD) return PLUGIN_CMDS;
+    if (cmd === PLUGINS_LIST_CMD) return LIST_BOTH;
     if (cmd === 'sm_changelevel missing_map') return 'sm_changelevel Unable to find map "missing_map"\n';
     throw new Error(`unexpected ${cmd}`);
   });
@@ -136,12 +251,12 @@ test('changelevel service treats Unable to find map as an error and does not fal
     assert.match(err.message, /找不到地圖「missing_map」/);
     return true;
   });
-  assert.deepEqual(rcon.calls, [PROBE_CMD, 'sm_changelevel missing_map']);
+  assert.deepEqual(rcon.calls, [PLUGINS_LIST_CMD, 'sm_changelevel missing_map']);
 });
 
 test('changelevel service tries sm_changelevel first when the probe itself fails', async () => {
   const rcon = mockRcon((cmd) => {
-    if (cmd === PROBE_CMD) {
+    if (cmd === PLUGINS_LIST_CMD || cmd === PROBE_CMD) {
       const err = new Error('RCON 連線被拒絕。');
       err.code = 'RCON_CONNECT';
       throw err;
@@ -156,13 +271,13 @@ test('changelevel service tries sm_changelevel first when the probe itself fails
 });
 
 test('changelevel service re-probes after a plugin command error and falls back if now unavailable', async () => {
-  let probes = 0;
+  let lists = 0;
   const rcon = mockRcon((cmd) => {
-    if (cmd === PROBE_CMD) {
-      probes += 1;
-      if (probes === 1) return PLUGIN_CMDS;
-      return NO_CMDS;
+    if (cmd === PLUGINS_LIST_CMD) {
+      lists += 1;
+      return lists === 1 ? LIST_BOTH : LIST_NONE;
     }
+    if (cmd === PROBE_CMD) return NO_CMDS;
     if (cmd === 'sm_changelevel c1m4_atrium') {
       const err = new Error('RCON 等待回應逾時。');
       err.code = 'RCON_TIMEOUT';
@@ -174,7 +289,7 @@ test('changelevel service re-probes after a plugin command error and falls back 
   const svc = createChangelevelService({ rcon });
   const result = await svc.change('c1m4_atrium');
   assert.equal(result.method, 'changelevel');
-  assert.equal(probes, 2);
+  assert.equal(lists, 2);
 });
 
 function request(port, { method = 'GET', path: urlPath = '/', headers = {}, body = null }) {
@@ -302,6 +417,7 @@ test('HTTP POST /api/actions/changelevel uses sm_changelevel, records the method
     async exec(cmd) {
       calls.push(cmd);
       if (cmd === 'maps *') return 'PENDING: (fs) c1m1_hotel.bsp\n';
+      if (cmd === PLUGINS_LIST_CMD) return LIST_BOTH;
       if (cmd === PROBE_CMD) return PLUGIN_CMDS;
       if (cmd === 'sm_changelevel c1m1_hotel') return '[SM] Changelevel to c1m1_hotel\n';
       if (cmd === 'sm_changelevel missing_map') return 'sm_changelevel Unable to find map "missing_map"\n';
@@ -315,11 +431,16 @@ test('HTTP POST /api/actions/changelevel uses sm_changelevel, records the method
     assert.equal(maps.json.changelevel.available, true);
     assert.equal(maps.json.changelevel.method, 'sm_changelevel');
     assert.equal(maps.json.changelevel.warning, null);
+    assert.equal(maps.json.changelevel.fixAvailable, true);
+    assert.equal(maps.json.changelevel.notes[0].level, 'ok');
+    assert.equal(maps.json.changelevel.notes[0].text, BOTH_OK_NOTE);
 
     const ok = await env.post('/api/actions/changelevel', { map: 'c1m1_hotel', confirm: true });
     assert.equal(ok.status, 200);
     assert.equal(ok.json.method, 'sm_changelevel');
     assert.equal(ok.json.warning, null);
+    assert.equal(ok.json.fixAvailable, true);
+    assert.equal(ok.json.notes[0].level, 'ok');
     assert.match(ok.json.output, /Changelevel to c1m1_hotel/);
 
     const missing = await env.post('/api/actions/changelevel', { map: 'missing_map', confirm: true });
@@ -347,6 +468,7 @@ test('HTTP POST /api/actions/changelevel falls back and audits native changeleve
   const mockRcon = {
     async exec(cmd) {
       if (cmd === 'maps *') return 'PENDING: (fs) c1m1_hotel.bsp\n';
+      if (cmd === PLUGINS_LIST_CMD) return LIST_NONE;
       if (cmd === PROBE_CMD) return NO_CMDS;
       if (cmd === 'changelevel c1m1_hotel') return 'changing\n';
       throw new Error(`unexpected ${cmd}`);
@@ -357,11 +479,16 @@ test('HTTP POST /api/actions/changelevel falls back and audits native changeleve
     const maps = await env.get('/api/maps');
     assert.equal(maps.json.changelevel.available, false);
     assert.equal(maps.json.changelevel.warning, FALLBACK_WARNING);
+    assert.equal(maps.json.changelevel.fixAvailable, false);
+    assert.equal(maps.json.changelevel.notes[0].href, CHANGELEVEL_PLUGIN_URL);
+    assert.equal(maps.json.changelevel.notes[1].href, FIX_PLUGIN_URL);
 
     const res = await env.post('/api/actions/changelevel', { map: 'c1m1_hotel', confirm: true });
     assert.equal(res.status, 200);
     assert.equal(res.json.method, 'changelevel');
     assert.equal(res.json.warning, FALLBACK_WARNING);
+    assert.equal(res.json.notes[0].text, CHANGELEVEL_MISSING_WARNING);
+    assert.equal(res.json.notes[1].text, FIX_MISSING_NOTE);
 
     const { entries: list } = await env.ctx.audit.query({ limit: 20 });
     const success = list.find((e) => e.action === 'changelevel' && e.ok);

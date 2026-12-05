@@ -495,6 +495,8 @@ function createApp(ctx) {
         output: result.output,
         method: result.method,
         warning: result.warning || null,
+        notes: Array.isArray(result.notes) ? result.notes : [],
+        fixAvailable: result.fixAvailable != null ? result.fixAvailable : null,
       });
     } catch (err) {
       await record(req, 'changelevel', false, { map, error: err.code || 'CHANGELEVEL' });

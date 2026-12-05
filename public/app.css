@@ -202,6 +202,11 @@ textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-h
   color: #ffd0c8;
 }
 .banner.warn { background: rgba(230, 177, 90, 0.15); color: #ffe3ae; }
+.banner.ok { background: rgba(157, 207, 115, 0.15); color: var(--ok); }
+.banner.info { background: rgba(230, 177, 90, 0.08); color: #ffe3ae; }
+.map-changelevel-status { display: grid; gap: 8px; }
+.map-changelevel-status .banner { margin: 0; }
+.map-changelevel-status a { color: inherit; text-decoration: underline; }
 .update-banner { display: grid; gap: 8px; margin-bottom: 12px; }
 .update-banner p { margin: 0; }
 .update-banner summary { cursor: pointer; font-weight: 600; }

@@ -6,7 +6,8 @@
 ## 1.0.12 - 未發布
 
 ### 變更
-- 更換地圖改為透過 l4d2_changelevel 插件的 `sm_changelevel` 指令，避免原生 `changelevel` 或 `sm_map` 造成的記憶體洩漏；找不到地圖時會顯示錯誤。插件未載入時自動改回原生 `changelevel`，並在畫面上提示。
+- 更換地圖改為透過 l4d2_changelevel 插件的 `sm_changelevel` 指令，避免原生 `changelevel` 或 `sm_map` 造成的記憶體洩漏；找不到地圖時會顯示錯誤。未安裝該插件時自動改回原生 `changelevel`，並建議安裝以避免記憶體洩漏等問題。
+- 同時偵測 l4d2_fix_changelevel（需 left4dhooks）。這個插件不是 `sm_changelevel` 的必要依賴，但能在原生換圖或其他強制換圖時重置導演狀態並補全地圖名稱；未安裝時會顯示較溫和的建議與下載連結。兩個插件都載入時，更換地圖區塊會顯示就緒狀態。
 
 ## 1.0.11 - 2026-12-05
 
