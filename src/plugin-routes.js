@@ -9,7 +9,7 @@ const { clientIp } = require('./http-util');
 const { analyzeNewlines, applyNewline } = require('./textutil');
 const { isGitAuthError } = require('./gitops');
 const { isTextLikeName, looksLikeBinary, isValidUtf8 } = require('./files');
-const { isCvarCfgContent, findPluginFileSuggestions } = require('./plugin-files');
+const { isCvarCfgContent, findPluginFileSuggestions, listPluginExtraBrowse, previewPluginExtraFile } = require('./plugin-files');
 const {
   findAutoExecConfig,
   parseCfg,
@@ -21,6 +21,7 @@ const {
   findCfgByPluginName,
   readCfgFile,
   saveCfgFile,
+  serializeCfgEntry,
   sha256Hex,
 } = require('./plugin-cfg');
 const {
@@ -747,6 +748,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     }
 
     const cfgData = await readCfgFile(cfgInfo.cfgFile.abs, ctx.config.limits.maxEditBytes);
+    let entries = cfgData.entries;
     let sync;
     if (!cfgInfo.resolvedSource) {
       sync = {
@@ -761,6 +763,18 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       };
     } else {
       const parsedCvars = await parsePluginCvarsWithIncludes(cfgInfo.resolvedSource, cfgInfo.sourceData.text);
+      const sourceDescByLower = new Map();
+      for (const cvar of parsedCvars.cvars) {
+        const key = String(cvar.name || '').toLowerCase();
+        const desc = typeof cvar.description === 'string' ? cvar.description.trim() : '';
+        if (key && desc && !sourceDescByLower.has(key)) {
+          sourceDescByLower.set(key, cvar.description);
+        }
+      }
+      entries = cfgData.entries.map((entry) => {
+        const srcDesc = sourceDescByLower.get(String(entry.name || '').toLowerCase()) || null;
+        return srcDesc ? { ...entry, sourceDescription: srcDesc } : entry;
+      });
       const computed = computeCvarSync({
         cvars: parsedCvars.cvars,
         unresolved: parsedCvars.unresolved,
@@ -789,7 +803,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       matchedByName: cfgInfo.matchedByName,
       matchNote: cfgInfo.matchNote,
       invalidUtf8: cfgData.invalidUtf8,
-      entries: cfgData.entries,
+      entries,
       mtime: cfgData.mtime,
       hash: cfgData.hash,
       sync,
@@ -837,9 +851,10 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     });
 
     let applyResults = null;
-    if (body.apply === true && saved.changed.length > 0) {
+    const valueChangedItems = saved.changed.filter((item) => item.valueChanged);
+    if (body.apply === true && valueChangedItems.length > 0) {
       applyResults = [];
-      for (const item of saved.changed) {
+      for (const item of valueChangedItems) {
         if (CVAR_RE.test(item.name)) {
           const rconRes = await tryRcon(`${item.name} "${item.value}"`);
           applyResults.push({
@@ -880,6 +895,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       matchedByName: cfgInfo.matchedByName,
       unchanged: saved.unchanged,
       changed: changedNames,
+      entries: saved.entries || null,
       hash: saved.hash,
       mtime: saved.mtime,
       backup: saved.backup,
@@ -1140,6 +1156,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
         mtime,
         textLike,
         kind,
+        outOfScope: Boolean(entry.outOfScope),
       });
     }
 
@@ -1173,6 +1190,25 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       files,
       suggestions,
     });
+  }));
+
+  api.get('/plugins/files/browse', wrap(async (req, res) => {
+    const rel = typeof req.query.path === 'string' ? req.query.path : '';
+    const listing = await listPluginExtraBrowse(ctx.paths.gameDir, rel, {
+      maxListEntries: ctx.config.limits.maxListEntries,
+    });
+    res.json({ ok: true, ...listing });
+  }));
+
+  api.get('/plugins/files/preview', wrap(async (req, res) => {
+    const rel = typeof req.query.path === 'string' ? req.query.path : '';
+    if (!rel.trim()) {
+      throw new PanelError('請先選取要預覽的檔案。', 'BAD_REQUEST', 400);
+    }
+    const preview = await previewPluginExtraFile(ctx.paths.gameDir, rel, {
+      maxBytes: ctx.config.limits.maxEditBytes,
+    });
+    res.json({ ok: true, ...preview });
   }));
 
   api.post('/plugins/files/link', wrap(async (req, res) => {
@@ -1286,15 +1322,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       gameRel,
       editor: isCvar ? 'cvar' : 'text',
       ...(isCvar ? {
-        entries: parsed.entries.map((entry) => ({
-          index: entry.index,
-          name: entry.name,
-          value: entry.value,
-          quoted: entry.quoted,
-          editable: entry.editable,
-          trailingComment: entry.trailingComment,
-          help: entry.help,
-        })),
+        entries: parsed.entries.map(serializeCfgEntry),
       } : {}),
     });
   }));
@@ -1344,6 +1372,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     const currentText = currentBuf.toString('utf8');
     let nextBuf;
     let changedNames = null;
+    let nextEntries = null;
 
     if (Array.isArray(body.changes)) {
       const { text: nextText, changed } = applyCfgChanges(currentText, body.changes);
@@ -1369,6 +1398,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
         return;
       }
       nextBuf = Buffer.from(nextText, 'utf8');
+      nextEntries = parseCfg(nextText).entries.map(serializeCfgEntry);
     } else if (typeof body.text === 'string') {
       if (body.text.includes('\0')) {
         throw new PanelError('內容含有不允許的字元。', 'BINARY', 400);
@@ -1442,6 +1472,7 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
       mtime: Math.round(newSt.mtimeMs),
       backup,
       ...(changedNames ? { changed: changedNames } : {}),
+      ...(nextEntries ? { entries: nextEntries } : {}),
     });
   }));
 }

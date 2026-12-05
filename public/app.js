@@ -37,6 +37,7 @@
     pickerRoot: '',
     pickerRootLabel: 'left4dead2',
     pickerDir: '',
+    pickerSelected: null,
     file: null,
     root: '',
     rootLabel: 'left4dead2',
@@ -1753,8 +1754,117 @@
     for (const tr of rows) {
       const input = tr.querySelector('input');
       if (input && input.value !== input.dataset.origValue) return true;
+      const helpInput = tr.querySelector('textarea.cfg-help-input');
+      if (helpInput && helpInput.value !== helpInput.dataset.origHelp) return true;
     }
     return false;
+  }
+
+  function buildCfgTableRow(entry, { disabled = false, onChange = null } = {}) {
+    const tr = document.createElement('tr');
+    tr.dataset.cfgIndex = String(entry.index);
+    tr.dataset.cfgName = entry.name;
+    tr.dataset.cfgEditable = entry.editable === false ? 'false' : 'true';
+    const rowDisabled = Boolean(disabled) || entry.editable === false;
+
+    const nameTd = document.createElement('td');
+    nameTd.className = 'cfg-name';
+    nameTd.textContent = entry.name;
+
+    const valTd = document.createElement('td');
+    valTd.className = 'cfg-val';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = entry.value;
+    input.dataset.origValue = entry.value;
+    input.disabled = rowDisabled;
+    if (entry.editable === false) input.title = '這一行不是一般的 cvar 設定，僅供檢視。';
+    valTd.appendChild(input);
+
+    const helpTd = document.createElement('td');
+    helpTd.className = 'cfg-help';
+    const origHelp = entry.help || '';
+    const helpInput = document.createElement('textarea');
+    helpInput.className = 'cfg-help-input';
+    helpInput.rows = Math.min(6, Math.max(2, origHelp.split('\n').length));
+    helpInput.value = origHelp;
+    helpInput.dataset.origHelp = origHelp;
+    helpInput.placeholder = '（尚無說明，可在此新增）';
+    helpInput.disabled = rowDisabled;
+    if (entry.editable === false) helpInput.title = '這一行不是一般的 cvar 設定，僅供檢視。';
+    helpTd.appendChild(helpInput);
+
+    if (entry.meta) {
+      const metaEl = document.createElement('div');
+      metaEl.className = 'cfg-help-meta';
+      metaEl.textContent = entry.meta;
+      metaEl.title = entry.meta;
+      helpTd.appendChild(metaEl);
+    }
+
+    if (entry.sourceDescription) {
+      const srcEl = document.createElement('div');
+      srcEl.className = 'cfg-help-source';
+      srcEl.textContent = `源碼說明：${entry.sourceDescription.replace(/\r?\n/g, ' ')}`;
+      srcEl.title = entry.sourceDescription;
+      helpTd.appendChild(srcEl);
+    }
+
+    const syncChanged = () => {
+      const dirty = input.value !== input.dataset.origValue || helpInput.value !== helpInput.dataset.origHelp;
+      tr.classList.toggle('cfg-changed', dirty);
+      if (onChange) onChange();
+    };
+    input.addEventListener('input', syncChanged);
+    helpInput.addEventListener('input', syncChanged);
+
+    tr.append(nameTd, valTd, helpTd);
+    return tr;
+  }
+
+  function collectCfgTableChanges(rows) {
+    const changes = [];
+    for (const tr of rows) {
+      const input = tr.querySelector('input');
+      const helpInput = tr.querySelector('textarea.cfg-help-input');
+      if (!input && !helpInput) continue;
+      const valueChanged = Boolean(input && input.value !== input.dataset.origValue);
+      const helpChanged = Boolean(helpInput && helpInput.value !== helpInput.dataset.origHelp);
+      if (!valueChanged && !helpChanged) continue;
+      const item = {
+        index: Number(tr.dataset.cfgIndex),
+        name: tr.dataset.cfgName,
+      };
+      if (valueChanged) item.value = input.value;
+      if (helpChanged) item.help = helpInput.value;
+      changes.push(item);
+    }
+    return changes;
+  }
+
+  function syncCfgRowsAfterSave(rows, updatedEntries) {
+    const canSyncEntries = Array.isArray(updatedEntries) && updatedEntries.length === rows.length;
+    for (let i = 0; i < rows.length; i += 1) {
+      const tr = rows[i];
+      const input = tr.querySelector('input');
+      const helpInput = tr.querySelector('textarea.cfg-help-input');
+      if (canSyncEntries) {
+        const ent = updatedEntries[i];
+        tr.dataset.cfgIndex = String(ent.index);
+        if (input) {
+          input.value = ent.value;
+          input.dataset.origValue = ent.value;
+        }
+        if (helpInput) {
+          helpInput.value = ent.help || '';
+          helpInput.dataset.origHelp = ent.help || '';
+        }
+      } else {
+        if (input) input.dataset.origValue = input.value;
+        if (helpInput) helpInput.dataset.origHelp = helpInput.value;
+      }
+      tr.classList.remove('cfg-changed');
+    }
   }
 
   function getSelectedSyncNames(listId) {
@@ -2069,29 +2179,10 @@
       const tbody = $('pluginCfgRows');
       tbody.replaceChildren();
       for (const entry of data.entries || []) {
-        const tr = document.createElement('tr');
-        tr.dataset.cfgIndex = String(entry.index);
-        tr.dataset.cfgName = entry.name;
-        const nameTd = document.createElement('td');
-        nameTd.className = 'cfg-name';
-        nameTd.textContent = entry.name;
-        const valTd = document.createElement('td');
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.value = entry.value;
-        input.disabled = Boolean(data.invalidUtf8) || entry.editable === false;
-        if (entry.editable === false) input.title = '這一行不是一般的 cvar 設定，僅供檢視。';
-        input.dataset.origValue = entry.value;
-        input.addEventListener('input', () => {
-          tr.classList.toggle('cfg-changed', input.value !== input.dataset.origValue);
-          updateCfgSyncButtons();
-        });
-        valTd.appendChild(input);
-        const helpTd = document.createElement('td');
-        helpTd.className = 'cfg-help';
-        helpTd.textContent = entry.help || '—';
-        tr.append(nameTd, valTd, helpTd);
-        tbody.appendChild(tr);
+        tbody.appendChild(buildCfgTableRow(entry, {
+          disabled: Boolean(data.invalidUtf8),
+          onChange: updateCfgSyncButtons,
+        }));
       }
       if ((data.entries || []).length === 0) {
         $('pluginCfgStatus').hidden = false;
@@ -2112,21 +2203,10 @@
   async function savePluginCfg() {
     const item = findSelectedPluginItem();
     if (!item || !state.pluginCfg || !state.pluginCfg.exists) return;
-    const changes = [];
     const rows = [...document.querySelectorAll('#pluginCfgRows tr')];
-    for (const tr of rows) {
-      const input = tr.querySelector('input');
-      if (!input) continue;
-      if (input.value !== input.dataset.origValue) {
-        changes.push({
-          index: Number(tr.dataset.cfgIndex),
-          name: tr.dataset.cfgName,
-          value: input.value,
-        });
-      }
-    }
+    const changes = collectCfgTableChanges(rows);
     if (changes.length === 0) {
-      toast('沒有任何設定值變更。', 'ok');
+      toast('沒有任何變更。', 'ok');
       return;
     }
     const apply = $('pluginCfgApply').checked;
@@ -2145,12 +2225,7 @@
       state.pluginCfg.hash = data.hash;
       state.pluginCfg.mtime = data.mtime;
       $('pluginCfgMeta').textContent = formatPluginCfgMeta(state.pluginCfg);
-      for (const tr of rows) {
-        const input = tr.querySelector('input');
-        if (!input) continue;
-        input.dataset.origValue = input.value;
-        tr.classList.remove('cfg-changed');
-      }
+      syncCfgRowsAfterSave(rows, data.entries);
       updateCfgSyncButtons();
       if (Array.isArray(data.applyResults) && data.applyResults.length > 0) {
         const lines = data.applyResults.map((res) => {
@@ -2164,7 +2239,8 @@
         $('pluginCfgOut').hidden = true;
         $('pluginCfgOut').textContent = '';
       }
-      toast(apply ? '設定已儲存並送出 RCON 套用。' : '設定已儲存並備份（換圖或重啟後生效）。', 'ok');
+      const appliedRcon = Array.isArray(data.applyResults) && data.applyResults.length > 0;
+      toast(appliedRcon ? '設定已儲存並送出 RCON 套用。' : '設定已儲存並備份（換圖或重啟後生效）。', 'ok');
       loadPlugins().catch(() => {});
     } catch (err) {
       toast(err.message, 'bad');
@@ -2195,10 +2271,12 @@
     }
     if (open && open.editor === 'cvar') {
       document.querySelectorAll('#pluginFilesCfgRows tr').forEach((tr) => {
-        const input = tr.querySelector('input');
-        if (!input) return;
         const rowEditable = tr.dataset.cfgEditable !== 'false';
-        input.disabled = !editable || !rowEditable;
+        const rowDisabled = !editable || !rowEditable;
+        const input = tr.querySelector('input');
+        if (input) input.disabled = rowDisabled;
+        const helpInput = tr.querySelector('textarea.cfg-help-input');
+        if (helpInput) helpInput.disabled = rowDisabled;
       });
     }
   }
@@ -2274,6 +2352,12 @@
         badge.className = `badge ${kindBadge[1]}`;
         badge.textContent = kindBadge[0];
         metaEl.appendChild(badge);
+      }
+      if (file.outOfScope) {
+        const scopeBadge = document.createElement('span');
+        scopeBadge.className = 'badge warn';
+        scopeBadge.textContent = '不在常用目錄';
+        metaEl.appendChild(scopeBadge);
       }
       const infoSpan = document.createElement('span');
       if (file.exists) {
@@ -2469,28 +2553,9 @@
         const tbody = $('pluginFilesCfgRows');
         tbody.replaceChildren();
         for (const entry of data.entries || []) {
-          const tr = document.createElement('tr');
-          tr.dataset.cfgIndex = String(entry.index);
-          tr.dataset.cfgName = entry.name;
-          tr.dataset.cfgEditable = entry.editable === false ? 'false' : 'true';
-          const nameTd = document.createElement('td');
-          nameTd.className = 'cfg-name';
-          nameTd.textContent = entry.name;
-          const valTd = document.createElement('td');
-          const input = document.createElement('input');
-          input.type = 'text';
-          input.value = entry.value;
-          input.dataset.origValue = entry.value;
-          if (entry.editable === false) input.title = '這一行不是一般的 cvar 設定，僅供檢視。';
-          input.addEventListener('input', () => {
-            tr.classList.toggle('cfg-changed', input.value !== input.dataset.origValue);
-          });
-          valTd.appendChild(input);
-          const helpTd = document.createElement('td');
-          helpTd.className = 'cfg-help';
-          helpTd.textContent = entry.help || '—';
-          tr.append(nameTd, valTd, helpTd);
-          tbody.appendChild(tr);
+          tbody.appendChild(buildCfgTableRow(entry, {
+            disabled: !canEditFiles() || Boolean(data.invalidUtf8),
+          }));
         }
         $('pluginFilesCfgWrap').hidden = false;
       } else {
@@ -2518,20 +2583,9 @@
     let rows = [];
     if (open.editor === 'cvar') {
       rows = [...document.querySelectorAll('#pluginFilesCfgRows tr')];
-      const changes = [];
-      for (const tr of rows) {
-        const input = tr.querySelector('input');
-        if (!input) continue;
-        if (input.value !== input.dataset.origValue) {
-          changes.push({
-            index: Number(tr.dataset.cfgIndex),
-            name: tr.dataset.cfgName,
-            value: input.value,
-          });
-        }
-      }
+      const changes = collectCfgTableChanges(rows);
       if (changes.length === 0) {
-        toast('沒有任何設定值變更。', 'ok');
+        toast('沒有任何變更。', 'ok');
         return;
       }
       payload = {
@@ -2564,12 +2618,7 @@
       state.pluginFileOpen.hash = saved.hash;
       state.pluginFileOpen.mtime = saved.mtime;
       if (open.editor === 'cvar') {
-        for (const tr of rows) {
-          const input = tr.querySelector('input');
-          if (!input) continue;
-          input.dataset.origValue = input.value;
-          tr.classList.remove('cfg-changed');
-        }
+        syncCfgRowsAfterSave(rows, saved.entries);
       } else {
         state.pluginFileOpen.text = payload.text;
       }
@@ -2585,23 +2634,122 @@
   function closePluginFilePicker() {
     const dialog = $('pluginFilePickerDialog');
     if (dialog && dialog.open) dialog.close();
+    clearPickerPreview();
+    state.pickerDir = '';
+  }
+
+  function clearPickerPreview() {
+    state.pickerSelected = null;
+    const wrap = $('pluginFilePickerPreviewWrap');
+    const title = $('pluginFilePickerPreviewTitle');
+    const meta = $('pluginFilePickerPreviewMeta');
+    const note = $('pluginFilePickerPreviewNote');
+    const pre = $('pluginFilePickerPreview');
+    const linkBtn = $('pluginFilePickerLinkBtn');
+    if (wrap) wrap.hidden = true;
+    if (title) title.textContent = '檔案預覽';
+    if (meta) meta.textContent = '';
+    if (note) {
+      note.hidden = true;
+      note.textContent = '';
+    }
+    if (pre) {
+      pre.hidden = true;
+      pre.textContent = '';
+    }
+    if (linkBtn) linkBtn.disabled = true;
+    document.querySelectorAll('#pluginFilePickerList .file-btn.selected').forEach((el) => {
+      el.classList.remove('selected');
+    });
+  }
+
+  function pickerPreviewReasonText(reason) {
+    if (reason === 'BINARY') return '這不是文字檔，無法預覽內容。';
+    if (reason === 'TOO_LARGE') return '檔案超過 1.5 MB，無法預覽。';
+    if (reason === 'INVALID_UTF8') return '此檔案不是有效的 UTF-8 編碼，無法預覽內容。';
+    return '無法預覽此檔案。';
+  }
+
+  async function selectPickerFile(file, button) {
+    state.pickerSelected = file;
+    document.querySelectorAll('#pluginFilePickerList .file-btn.selected').forEach((el) => {
+      el.classList.remove('selected');
+    });
+    if (button) button.classList.add('selected');
+    const wrap = $('pluginFilePickerPreviewWrap');
+    const title = $('pluginFilePickerPreviewTitle');
+    const meta = $('pluginFilePickerPreviewMeta');
+    const note = $('pluginFilePickerPreviewNote');
+    const pre = $('pluginFilePickerPreview');
+    const linkBtn = $('pluginFilePickerLinkBtn');
+    wrap.hidden = false;
+    title.textContent = file.path;
+    meta.textContent = formatBytes(file.size);
+    note.hidden = false;
+    note.textContent = '正在載入預覽…';
+    pre.hidden = true;
+    pre.textContent = '';
+    linkBtn.disabled = true;
+    try {
+      const data = await api(`/api/plugins/files/preview?path=${encodeURIComponent(file.path)}`);
+      if (!state.pickerSelected || state.pickerSelected.path !== file.path) return;
+      meta.textContent = data.size != null ? formatBytes(data.size) : formatBytes(file.size);
+      if (data.readable) {
+        pre.hidden = false;
+        pre.textContent = data.text || '';
+        if (data.truncated) {
+          note.hidden = false;
+          note.textContent = data.truncatedNote || '內容過長，僅顯示前面部分。';
+        } else {
+          note.hidden = true;
+          note.textContent = '';
+        }
+      } else {
+        pre.hidden = true;
+        pre.textContent = '';
+        note.hidden = false;
+        note.textContent = pickerPreviewReasonText(data.reason);
+      }
+      linkBtn.disabled = false;
+    } catch (err) {
+      if (!state.pickerSelected || state.pickerSelected.path !== file.path) return;
+      pre.hidden = true;
+      pre.textContent = '';
+      note.hidden = false;
+      note.textContent = err.message;
+      linkBtn.disabled = true;
+    }
+  }
+
+  async function confirmPickerLink() {
+    const item = findSelectedPluginItem();
+    const file = state.pickerSelected;
+    if (!item || !file) return;
+    const ok = await confirmAction({
+      title: '連結檔案',
+      body: `確定要將 ${file.path} 連結至 ${item.binaryName}？`,
+      okLabel: '確認連結',
+    });
+    if (!ok) return;
+    await linkPluginFile(item.binaryName, file.path, { fromPicker: true });
   }
 
   function renderPickerBreadcrumb(dirRel) {
     const crumb = $('pluginFilePickerCrumb');
     crumb.replaceChildren();
-    const rootLabel = state.pickerRootLabel || state.pickerRoot || 'left4dead2';
+    const rootLabel = '允許的目錄';
     const addPart = (label, targetDir, isCurrent) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = isCurrent ? 'crumb-btn current' : 'crumb-btn';
       btn.textContent = label;
-      btn.title = targetDir ? `${rootLabel}/${targetDir}` : rootLabel;
+      btn.title = targetDir || rootLabel;
       if (isCurrent) {
         btn.setAttribute('aria-current', 'location');
       } else {
         btn.addEventListener('click', () => {
           state.pickerDir = targetDir;
+          clearPickerPreview();
           loadPickerList();
         });
       }
@@ -2628,9 +2776,10 @@
     const list = $('pluginFilePickerList');
     errEl.hidden = true;
     errEl.textContent = '';
+    const selectedPath = state.pickerSelected ? state.pickerSelected.path : '';
     try {
       const data = await api(
-        `/api/files/list?root=${encodeURIComponent(state.pickerRoot)}&path=${encodeURIComponent(state.pickerDir)}`,
+        `/api/plugins/files/browse?path=${encodeURIComponent(state.pickerDir || '')}`,
       );
       renderPickerBreadcrumb(data.path || '');
       if (data.truncated) {
@@ -2651,7 +2800,9 @@
         label.textContent = '← 回到上一層';
         up.appendChild(label);
         up.addEventListener('click', () => {
-          state.pickerDir = state.pickerDir.split('/').slice(0, -1).join('/');
+          const parts = state.pickerDir.split('/').filter(Boolean);
+          state.pickerDir = parts.slice(0, -1).join('/');
+          clearPickerPreview();
           loadPickerList();
         });
         list.appendChild(up);
@@ -2661,15 +2812,21 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'file-btn file-dir';
-        button.title = dir.name;
+        button.title = dir.path || dir.name;
         const nameEl = document.createElement('span');
         nameEl.className = 'file-btn-name';
-        nameEl.textContent = `${dir.name}/`;
+        const missing = dir.exists === false;
+        nameEl.textContent = missing ? `${dir.name}/（資料夾不存在）` : `${dir.name}/`;
         button.appendChild(nameEl);
-        button.addEventListener('click', () => {
-          state.pickerDir = dir.path;
-          loadPickerList();
-        });
+        if (missing) {
+          button.disabled = true;
+        } else {
+          button.addEventListener('click', () => {
+            state.pickerDir = dir.path;
+            clearPickerPreview();
+            loadPickerList();
+          });
+        }
         list.appendChild(button);
       }
 
@@ -2678,6 +2835,7 @@
         button.type = 'button';
         button.className = 'file-btn';
         button.title = file.path;
+        if (selectedPath && file.path === selectedPath) button.classList.add('selected');
         const nameEl = document.createElement('span');
         nameEl.className = 'file-btn-name';
         nameEl.textContent = file.name;
@@ -2685,24 +2843,14 @@
         metaEl.className = 'file-btn-meta';
         metaEl.textContent = formatBytes(file.size);
         button.append(nameEl, metaEl);
-        button.addEventListener('click', async () => {
-          const item = findSelectedPluginItem();
-          if (!item) return;
-          const ok = await confirmAction({
-            title: '連結檔案',
-            body: `確定要將 ${file.path} 連結至 ${item.binaryName}？`,
-            okLabel: '確認連結',
-          });
-          if (!ok) return;
-          await linkPluginFile(item.binaryName, file.path, { fromPicker: true });
-        });
+        button.addEventListener('click', () => selectPickerFile(file, button));
         list.appendChild(button);
       }
 
       if ((data.dirs || []).length === 0 && (data.files || []).length === 0) {
         const empty = document.createElement('p');
         empty.className = 'muted small';
-        empty.textContent = '此目錄沒有可顯示的項目。';
+        empty.textContent = data.virtualRoot ? '找不到允許的目錄。' : '此目錄沒有可顯示的項目。';
         list.appendChild(empty);
       }
     } catch (err) {
@@ -2715,39 +2863,10 @@
     const item = findSelectedPluginItem();
     if (!item) return;
     const dialog = $('pluginFilePickerDialog');
+    state.pickerDir = '';
+    clearPickerPreview();
     if (dialog && !dialog.open) dialog.showModal();
-    try {
-      const data = await api('/api/files/roots');
-      const roots = Array.isArray(data.roots) ? data.roots : [];
-      const tabs = $('pluginFilePickerRoots');
-      tabs.replaceChildren();
-      if (!state.pickerRoot || !roots.some((r) => r.id === state.pickerRoot)) {
-        state.pickerRoot = roots[0] ? roots[0].id : 'game';
-        state.pickerDir = '';
-      }
-      const current = roots.find((r) => r.id === state.pickerRoot);
-      state.pickerRootLabel = current ? current.label : state.pickerRoot;
-      tabs.hidden = roots.length <= 1;
-      if (roots.length > 1) {
-        for (const root of roots) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = root.id === state.pickerRoot ? 'primary' : 'ghost';
-          btn.textContent = root.label;
-          btn.addEventListener('click', () => {
-            state.pickerRoot = root.id;
-            state.pickerRootLabel = root.label;
-            state.pickerDir = '';
-            openPluginFilePicker();
-          });
-          tabs.appendChild(btn);
-        }
-      }
-      await loadPickerList();
-    } catch (err) {
-      $('pluginFilePickerError').hidden = false;
-      $('pluginFilePickerError').textContent = err.message;
-    }
+    await loadPickerList();
   }
 
   function renderOrphanSources() {
@@ -4414,6 +4533,7 @@
     }
   });
   $('pluginFilePickerClose').addEventListener('click', closePluginFilePicker);
+  $('pluginFilePickerLinkBtn').addEventListener('click', confirmPickerLink);
   $('pluginFilePickerDialog').addEventListener('click', (event) => {
     if (event.target === $('pluginFilePickerDialog')) closePluginFilePicker();
   });

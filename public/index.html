@@ -635,12 +635,22 @@
         <h3>從檔案樹加入</h3>
         <button id="pluginFilePickerClose" class="ghost" type="button">關閉</button>
       </div>
-      <p class="muted small">瀏覽遊戲目錄並點選要連結至插件的檔案（不可選擇資料夾）。</p>
-      <div id="pluginFilePickerRoots" class="row wrap" hidden></div>
+      <p class="muted small">只顯示 addons/sourcemod/data、addons/sourcemod/configs 與 cfg 這三個目錄。點選檔案後可先預覽內容，再確認連結。</p>
       <nav id="pluginFilePickerCrumb" class="crumb muted small" aria-label="檔案樹路徑"></nav>
       <p id="pluginFilePickerTruncated" class="muted small" hidden></p>
       <p id="pluginFilePickerError" class="banner" hidden></p>
       <div id="pluginFilePickerList" class="stack file-picker-list"></div>
+      <div id="pluginFilePickerPreviewWrap" class="file-picker-preview" hidden>
+        <div class="file-picker-preview-head">
+          <strong id="pluginFilePickerPreviewTitle">檔案預覽</strong>
+          <span id="pluginFilePickerPreviewMeta" class="muted small"></span>
+        </div>
+        <p id="pluginFilePickerPreviewNote" class="muted small" hidden></p>
+        <pre id="pluginFilePickerPreview" class="file-picker-preview-body" hidden></pre>
+      </div>
+      <div class="row end">
+        <button id="pluginFilePickerLinkBtn" class="primary" type="button" disabled>連結此檔案</button>
+      </div>
     </div>
   </dialog>
 

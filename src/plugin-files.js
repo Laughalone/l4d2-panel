@@ -20,6 +20,7 @@ const {
   parseCfg,
 } = require('./plugin-cfg');
 const { collectConstants, resolveStringExpr } = require('./plugin-meta');
+const { isTextLikeName, looksLikeBinary, isValidUtf8 } = require('./files');
 
 const STORE_VERSION = 1;
 const MAX_SUGGESTIONS = 20;
@@ -28,10 +29,33 @@ const MAX_SCAN_DIR_ENTRIES = 2000;
 const SCAN_FOLDERS = [
   'addons/sourcemod/data',
   'addons/sourcemod/configs',
-  'addons/sourcemod/gamedata',
   'cfg',
-  'cfg/sourcemod',
 ];
+
+const PLUGIN_EXTRA_ROOTS = [
+  { rel: 'addons/sourcemod/data', label: 'addons/sourcemod/data' },
+  { rel: 'addons/sourcemod/configs', label: 'addons/sourcemod/configs' },
+  { rel: 'cfg', label: 'cfg' },
+];
+
+const PREVIEW_MAX_CHARS = 20000;
+const PREVIEW_MAX_LINES = 400;
+const DEFAULT_BROWSE_LIMIT = 400;
+
+function isAllowedPluginExtraRel(gameRel) {
+  let parts;
+  try {
+    parts = normalizeRelative(gameRel);
+  } catch {
+    return false;
+  }
+  if (parts.length === 0) return false;
+  const lower = parts.join('/').toLowerCase();
+  return PLUGIN_EXTRA_ROOTS.some((root) => {
+    const prefix = root.rel.toLowerCase();
+    return lower === prefix || lower.startsWith(`${prefix}/`);
+  });
+}
 
 const SKIP_ASSET_PREFIXES = [
   'models/',
@@ -157,6 +181,7 @@ function createPluginFilesStore({ file, gameDir }) {
         gameRel: entry.gameRel,
         addedAt: entry.addedAt,
         addedBy: entry.addedBy,
+        outOfScope: !isAllowedPluginExtraRel(entry.gameRel),
       }));
     });
   }
@@ -175,6 +200,9 @@ function createPluginFilesStore({ file, gameDir }) {
     }
     if (!st.isFile()) {
       throw new PanelError('只能連結一般檔案，不能連結目錄。', 'NOT_FILE', 400);
+    }
+    if (!isAllowedPluginExtraRel(gameRel)) {
+      throw new PanelError('只能連結 data、configs 或 cfg 目錄下的檔案。', 'PATH_DENIED', 400);
     }
 
     return exclusive(async () => {
@@ -448,7 +476,7 @@ async function scanFolderCandidates(gameDir, folderRel, pluginBase, visitedDirs,
       const childRel = `${curRel}/${ent.name}`;
       const childAbs = path.join(curAbs, ent.name);
       if (ent.isDirectory()) {
-        if (depth < 1) {
+        if (depth < 2) {
           await walk(childAbs, childRel, depth + 1);
         }
         continue;
@@ -493,6 +521,7 @@ async function findPluginFileSuggestions({
     }
     const normRel = parts.join('/');
     const lower = normRel.toLowerCase();
+    if (!isAllowedPluginExtraRel(normRel)) return false;
     if (excludeLower.has(lower) || seenLower.has(lower)) return false;
 
     let resolved;
@@ -542,10 +571,195 @@ async function findPluginFileSuggestions({
   return suggestions;
 }
 
+
+async function listPluginExtraBrowse(gameDir, rel, { maxListEntries = DEFAULT_BROWSE_LIMIT } = {}) {
+  const raw = typeof rel === 'string' ? rel.trim() : '';
+  const cap = Number.isInteger(maxListEntries) && maxListEntries > 0 ? maxListEntries : DEFAULT_BROWSE_LIMIT;
+
+  if (!raw) {
+    const dirs = [];
+    for (const root of PLUGIN_EXTRA_ROOTS) {
+      let exists = false;
+      try {
+        const resolved = await resolveInside(gameDir, root.rel);
+        if (resolved.exists) {
+          const st = await fs.lstat(resolved.abs);
+          exists = !st.isSymbolicLink() && st.isDirectory();
+        }
+      } catch {
+        exists = false;
+      }
+      dirs.push({
+        name: root.label,
+        path: root.rel,
+        exists,
+      });
+    }
+    return {
+      path: '',
+      dirs,
+      files: [],
+      truncated: false,
+      virtualRoot: true,
+    };
+  }
+
+  if (!isAllowedPluginExtraRel(raw)) {
+    throw new PanelError('此目錄不在其他設定檔的允許範圍內。', 'PATH_DENIED', 400);
+  }
+
+  const parts = normalizeRelative(raw);
+  const dirRel = parts.join('/');
+  const resolved = await resolveInside(gameDir, dirRel);
+  if (!resolved.exists) throw new PanelError('找不到這個資料夾。', 'NOT_FOUND', 404);
+  const st = await fs.lstat(resolved.abs);
+  if (st.isSymbolicLink()) throw pathEscape('不允許透過符號連結存取。');
+  if (!st.isDirectory()) throw new PanelError('這不是資料夾。', 'NOT_DIR', 400);
+
+  const entries = await fs.readdir(resolved.abs, { withFileTypes: true });
+  const candDirs = [];
+  const candFiles = [];
+  for (const ent of entries) {
+    if (ent.name === '.' || ent.name === '..') continue;
+    if (ent.name.toLowerCase() === '.git') continue;
+    if (ent.isSymbolicLink() || ent.name.startsWith('.') || ent.name.startsWith('-')) continue;
+    if (ent.isDirectory()) candDirs.push(ent);
+    else if (ent.isFile()) candFiles.push(ent);
+  }
+  candDirs.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+  candFiles.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+
+  const dirs = [];
+  const files = [];
+  let truncated = false;
+
+  for (const ent of candDirs) {
+    const childRel = `${dirRel}/${ent.name}`;
+    if (!isAllowedPluginExtraRel(childRel)) continue;
+    try {
+      await resolveInside(gameDir, childRel);
+    } catch (err) {
+      if (err.code === 'PATH_ESCAPE' || err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EPERM') continue;
+      throw err;
+    }
+    if (dirs.length + files.length >= cap) {
+      truncated = true;
+      break;
+    }
+    dirs.push({ name: ent.name, path: childRel });
+  }
+
+  if (!truncated) {
+    for (const ent of candFiles) {
+      const childRel = `${dirRel}/${ent.name}`;
+      if (!isAllowedPluginExtraRel(childRel)) continue;
+      let child;
+      try {
+        child = await resolveInside(gameDir, childRel);
+      } catch (err) {
+        if (err.code === 'PATH_ESCAPE' || err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EPERM') continue;
+        throw err;
+      }
+      let cst;
+      try {
+        cst = await fs.lstat(child.abs);
+      } catch {
+        continue;
+      }
+      if (cst.isSymbolicLink() || !cst.isFile()) continue;
+      if (dirs.length + files.length >= cap) {
+        truncated = true;
+        break;
+      }
+      files.push({
+        name: ent.name,
+        path: childRel,
+        size: cst.size,
+        mtime: Math.round(cst.mtimeMs),
+      });
+    }
+  }
+
+  return {
+    path: dirRel,
+    dirs,
+    files,
+    truncated,
+    virtualRoot: false,
+    ...(truncated ? { truncatedNote: `此目錄項目過多，僅顯示前 ${cap} 筆。` } : {}),
+  };
+}
+
+function truncatePreviewText(text) {
+  const lines = String(text || '').split('\n');
+  let truncated = false;
+  let sliced = lines;
+  if (sliced.length > PREVIEW_MAX_LINES) {
+    sliced = sliced.slice(0, PREVIEW_MAX_LINES);
+    truncated = true;
+  }
+  let out = sliced.join('\n');
+  if (out.length > PREVIEW_MAX_CHARS) {
+    out = out.slice(0, PREVIEW_MAX_CHARS);
+    truncated = true;
+  }
+  return { text: out, truncated };
+}
+
+async function previewPluginExtraFile(gameDir, rel, { maxBytes = 1500000 } = {}) {
+  if (!isAllowedPluginExtraRel(rel)) {
+    throw new PanelError('此檔案不在其他設定檔的允許範圍內。', 'PATH_DENIED', 400);
+  }
+  const parts = normalizeRelative(rel);
+  const normPath = parts.join('/');
+  const resolved = await resolveInside(gameDir, rel);
+  if (!resolved.exists) throw new PanelError('找不到檔案。', 'NOT_FOUND', 404);
+  const st = await fs.lstat(resolved.abs);
+  if (st.isSymbolicLink()) throw pathEscape('不允許透過符號連結存取。');
+  if (!st.isFile()) throw new PanelError('這不是檔案。', 'NOT_FILE', 400);
+  const mtime = Math.round(st.mtimeMs);
+  const size = st.size;
+  const base = {
+    path: normPath,
+    size,
+    mtime,
+  };
+
+  if (!isTextLikeName(normPath)) {
+    return { ...base, readable: false, reason: 'BINARY' };
+  }
+  if (size > maxBytes) {
+    return { ...base, readable: false, reason: 'TOO_LARGE' };
+  }
+  const buf = await fs.readFile(resolved.abs);
+  const noExt = !extensionOf(normPath);
+  if (looksLikeBinary(buf, { strict: noExt })) {
+    return { ...base, readable: false, reason: 'BINARY' };
+  }
+  if (!isValidUtf8(buf)) {
+    return { ...base, readable: false, reason: 'INVALID_UTF8' };
+  }
+  let text = buf.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const cut = truncatePreviewText(text);
+  return {
+    ...base,
+    readable: true,
+    text: cut.text,
+    truncated: cut.truncated,
+    ...(cut.truncated ? { truncatedNote: '內容過長，僅顯示前面部分。' } : {}),
+  };
+}
+
 module.exports = {
   createPluginFilesStore,
   isCvarCfgContent,
   extractSourceFilePathCandidates,
   matchesPluginBaseName,
   findPluginFileSuggestions,
+  PLUGIN_EXTRA_ROOTS,
+  isAllowedPluginExtraRel,
+  listPluginExtraBrowse,
+  previewPluginExtraFile,
 };

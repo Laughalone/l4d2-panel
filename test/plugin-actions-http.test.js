@@ -914,3 +914,88 @@ test('HTTP plugin extra files: suggestions, link/unlink, role permissions (opera
     await env.close();
   }
 });
+
+test('HTTP plugin extra files browse/preview stay inside allowed roots; operators can preview; existing out-of-scope links remain', async () => {
+  const env = await createPanel();
+  try {
+    const smData = path.join(env.game, 'addons', 'sourcemod', 'data');
+    const gamedata = path.join(env.game, 'addons', 'sourcemod', 'gamedata');
+    await fs.mkdir(smData, { recursive: true });
+    await fs.mkdir(gamedata, { recursive: true });
+    await fs.writeFile(path.join(env.plugins, 'shop.smx'), 'SMX');
+    await fs.writeFile(path.join(smData, 'shop.ini'), '[Shop]\npoints=1\n');
+    await fs.writeFile(path.join(gamedata, 'shop.txt'), '"Games"\n{\n}\n');
+    await fs.writeFile(path.join(env.game, 'cfg', 'server.cfg'), 'hostname "test"\n', { flag: 'w' });
+
+    const storeFile = path.join(env.root, 'panel', 'data', 'plugin-files.json');
+    await fs.writeFile(storeFile, `${JSON.stringify({
+      version: 1,
+      plugins: {
+        'shop.smx': [
+          { gameRel: 'addons/sourcemod/gamedata/shop.txt', addedAt: 1, addedBy: 'admin' },
+        ],
+      },
+    }, null, 2)}\n`);
+    await env.ctx.pluginFiles.load();
+
+    const createdOp = await env.ctx.users.createOperator({ username: 'op2', createdBy: 'admin' });
+    await env.ctx.users.changeOwnPassword('op2', createdOp.password, 'operatorpass1234');
+    const ownerAuth = await env.loginAdmin();
+    const opAuth = await env.loginAs('op2', 'operatorpass1234');
+
+    const roots = await request(env.port, {
+      path: '/api/plugins/files/browse',
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(roots.status, 200);
+    assert.equal(roots.json.virtualRoot, true);
+    assert.deepEqual((roots.json.dirs || []).map((d) => d.path), [
+      'addons/sourcemod/data',
+      'addons/sourcemod/configs',
+      'cfg',
+    ]);
+
+    const deniedBrowse = await request(env.port, {
+      path: `/api/plugins/files/browse?path=${encodeURIComponent('addons/sourcemod/gamedata')}`,
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(deniedBrowse.status, 400);
+    assert.equal(deniedBrowse.json.code, 'PATH_DENIED');
+
+    const preview = await request(env.port, {
+      path: `/api/plugins/files/preview?path=${encodeURIComponent('addons/sourcemod/data/shop.ini')}`,
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(preview.status, 200);
+    assert.equal(preview.json.readable, true);
+    assert.ok(String(preview.json.text).includes('points=1'));
+
+    const deniedPreview = await request(env.port, {
+      path: `/api/plugins/files/preview?path=${encodeURIComponent('addons/sourcemod/gamedata/shop.txt')}`,
+      headers: ownerAuth.getHeaders(),
+    });
+    assert.equal(deniedPreview.status, 400);
+    assert.equal(deniedPreview.json.code, 'PATH_DENIED');
+
+    const deniedLink = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link',
+      headers: ownerAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', path: 'addons/sourcemod/gamedata/shop.txt', confirm: true }),
+    });
+    assert.equal(deniedLink.status, 400);
+    assert.equal(deniedLink.json.code, 'PATH_DENIED');
+
+    const listed = await request(env.port, {
+      path: '/api/plugins/files?plugin=shop.smx',
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(listed.status, 200);
+    const legacy = (listed.json.files || []).find((f) => f.gameRel === 'addons/sourcemod/gamedata/shop.txt');
+    assert.ok(legacy);
+    assert.equal(legacy.outOfScope, true);
+    assert.equal(legacy.exists, true);
+  } finally {
+    await env.close();
+  }
+});

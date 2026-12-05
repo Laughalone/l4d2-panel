@@ -9,9 +9,12 @@ const { analyzeNewlines } = require('./textutil');
 
 const CFG_EXT = new Set(['.cfg']);
 const MAX_VALUE_LENGTH = 512;
-const MAX_HELP_LINES = 10;
+const MAX_HELP_LENGTH = 4000;
+const MAX_HELP_LINES = 40;
+const MAX_ATTACHED_COMMENT_LINES = 50;
 const CVAR_NAME_RE = /^[A-Za-z0-9_.-]+$/;
 const HEADER_COMMENT_RE = /^\/\/\s*(?:This file was (?:auto-generated|created) by |ConVars for plugin )/i;
+const META_COMMENT_RE = /^(?:Default|Minimum|Maximum)\s*:/i;
 
 function unescapeStringLiteral(raw) {
   return raw.replace(/\\(.)/g, (_m, ch) => {
@@ -373,6 +376,45 @@ function splitValueAndComment(rest) {
   };
 }
 
+function isHeaderCommentLine(raw) {
+  return HEADER_COMMENT_RE.test(String(raw || '').trim());
+}
+
+function isMetaCommentText(commentText) {
+  return commentText === '-' || META_COMMENT_RE.test(commentText);
+}
+
+function formatMetaSummary(metaLines) {
+  if (!Array.isArray(metaLines) || metaLines.length === 0) return '';
+  const parts = [];
+  for (const raw of metaLines) {
+    const text = String(raw || '').trim().replace(/^\/\//, '').trim();
+    if (!text || text === '-') continue;
+    parts.push(text);
+  }
+  return parts.join(' · ');
+}
+
+function serializeCfgEntry(entry) {
+  return {
+    index: entry.index,
+    name: entry.name,
+    value: entry.value,
+    quoted: entry.quoted,
+    editable: entry.editable,
+    trailingComment: entry.trailingComment,
+    help: entry.help,
+    metaLines: entry.metaLines,
+    meta: formatMetaSummary(entry.metaLines),
+  };
+}
+
+// Each parsed entry includes:
+// - help: editable description text only (lines before the AutoExecConfig meta suffix)
+// - metaLines: full raw comment lines (without EOL) of the meta suffix (`// -`,
+//   `// Default: ...`, `// Minimum: ...`, `// Maximum: ...`), preserved verbatim on save
+// - commentStart: line index of the first attached comment line, or null if none
+// - metaStart: line index where metaLines start (equals entry.index if no metaLines)
 function parseCfg(text) {
   const input = String(text || '');
   const bom = input.charCodeAt(0) === 0xfeff;
@@ -390,14 +432,39 @@ function parseCfg(text) {
       continue;
     }
     if (trimmed.startsWith('//')) {
-      pendingComments.push(trimmed.slice(2).trim());
+      if (isHeaderCommentLine(raw)) {
+        pendingComments = [];
+        continue;
+      }
+      pendingComments.push({
+        index,
+        raw,
+        text: trimmed.slice(2).trim(),
+      });
       continue;
     }
-    const help = pendingComments.slice(-MAX_HELP_LINES).join('\n');
+    const attached = pendingComments.length > MAX_ATTACHED_COMMENT_LINES
+      ? pendingComments.slice(-MAX_ATTACHED_COMMENT_LINES)
+      : pendingComments;
     pendingComments = [];
 
     const match = raw.match(/^([ \t]*)(\S+)([ \t]*)(.*)$/);
     if (!match) continue;
+
+    let metaIdx = -1;
+    for (let i = 0; i < attached.length; i += 1) {
+      if (isMetaCommentText(attached[i].text)) {
+        metaIdx = i;
+        break;
+      }
+    }
+    const helpItems = metaIdx === -1 ? attached : attached.slice(0, metaIdx);
+    const metaItems = metaIdx === -1 ? [] : attached.slice(metaIdx);
+    const help = helpItems.map((item) => item.text).join('\n');
+    const metaLines = metaItems.map((item) => item.raw);
+    const commentStart = attached.length > 0 ? attached[0].index : null;
+    const metaStart = metaItems.length > 0 ? metaItems[0].index : index;
+
     const leadingWhitespace = match[1];
     const name = match[2];
     const separator = match[3];
@@ -415,6 +482,9 @@ function parseCfg(text) {
       editable,
       trailingComment,
       help,
+      metaLines,
+      commentStart,
+      metaStart,
       leadingWhitespace,
       separator,
     });
@@ -441,6 +511,30 @@ function assertValidCfgValue(value) {
   }
 }
 
+function normalizeCfgHelp(help) {
+  return help.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function assertValidCfgHelp(help) {
+  if (typeof help !== 'string') {
+    throw new PanelError('說明文字必須是字串。', 'BAD_VALUE', 400);
+  }
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(help)) {
+    throw new PanelError('說明文字含有不允許的控制字元。', 'BAD_VALUE', 400);
+  }
+  const normalized = normalizeCfgHelp(help);
+  if (normalized.length > MAX_HELP_LENGTH) {
+    throw new PanelError(`說明文字不可超過 ${MAX_HELP_LENGTH} 字。`, 'BAD_VALUE', 400);
+  }
+  if (normalized !== '') {
+    const lineCount = normalized.split('\n').length;
+    if (lineCount > MAX_HELP_LINES) {
+      throw new PanelError(`說明文字不可超過 ${MAX_HELP_LINES} 行。`, 'BAD_VALUE', 400);
+    }
+  }
+  return normalized;
+}
+
 function applyCfgChanges(text, changes) {
   if (typeof text !== 'string') {
     throw new PanelError('設定檔內容無效。', 'BAD_TEXT', 400);
@@ -455,6 +549,7 @@ function applyCfgChanges(text, changes) {
   const byIndex = new Map(parsed.entries.map((entry) => [entry.index, entry]));
   const seen = new Set();
   const changed = [];
+  const ops = [];
 
   for (const change of changes) {
     if (!change || !Number.isInteger(change.index) || typeof change.name !== 'string') {
@@ -468,20 +563,74 @@ function applyCfgChanges(text, changes) {
     if (!entry || entry.name !== change.name) {
       throw new PanelError('設定檔已被修改（行號與設定名稱不符），請重新載入後再儲存。', 'CONFLICT', 409);
     }
-    if (change.value === entry.value) continue;
+
+    const hasValue = change.value !== undefined;
+    const hasHelp = change.help !== undefined;
+    if (hasHelp && typeof change.help !== 'string') {
+      throw new PanelError('說明文字必須是字串。', 'BAD_VALUE', 400);
+    }
+
+    const valueChanged = hasValue && change.value !== entry.value;
+    const normalizedHelp = hasHelp ? normalizeCfgHelp(change.help) : entry.help;
+    const helpChanged = hasHelp && normalizedHelp !== entry.help;
+
+    if (!valueChanged && !helpChanged) continue;
+
     if (!entry.editable) {
       throw new PanelError(`「${entry.name}」這一行不是一般的 cvar 設定，無法在面板修改。`, 'NOT_EDITABLE', 400);
     }
-    assertValidCfgValue(change.value);
+    if (valueChanged) {
+      assertValidCfgValue(change.value);
+    }
+    if (helpChanged) {
+      assertValidCfgHelp(change.help);
+    }
 
-    const sep = entry.separator || ' ';
-    parsed.lines[entry.index].raw = `${entry.leadingWhitespace}${entry.name}${sep}"${change.value}"${entry.trailingComment}`;
+    const nextValue = valueChanged ? change.value : entry.value;
+    const nextHelp = helpChanged ? normalizedHelp : entry.help;
+    ops.push({
+      entry,
+      valueChanged,
+      nextValue,
+      helpChanged,
+      nextHelp,
+    });
     changed.push({
       index: entry.index,
       name: entry.name,
       oldValue: entry.value,
-      value: change.value,
+      value: nextValue,
+      oldHelp: entry.help,
+      help: nextHelp,
+      valueChanged,
+      helpChanged,
     });
+  }
+
+  if (ops.length === 0) {
+    return { text, changed };
+  }
+
+  // Apply from bottom of file upward so earlier line indices remain valid when
+  // comment lines are inserted or removed.
+  ops.sort((a, b) => b.entry.index - a.entry.index);
+  for (const op of ops) {
+    const { entry } = op;
+    if (op.valueChanged) {
+      const sep = entry.separator || ' ';
+      parsed.lines[entry.index].raw = `${entry.leadingWhitespace}${entry.name}${sep}"${op.nextValue}"${entry.trailingComment}`;
+    }
+    if (op.helpChanged) {
+      const helpStart = entry.commentStart !== null ? entry.commentStart : entry.index;
+      const helpEnd = entry.metaStart;
+      const newHelpLines = op.nextHelp === ''
+        ? []
+        : op.nextHelp.split('\n').map((descLine) => ({
+            raw: descLine === '' ? '//' : `// ${descLine}`,
+            eol: parsed.eol,
+          }));
+      parsed.lines.splice(helpStart, helpEnd - helpStart, ...newHelpLines);
+    }
   }
 
   const nextText = (parsed.bom ? '\uFEFF' : '') + parsed.lines.map((line) => line.raw + line.eol).join('');
@@ -592,10 +741,6 @@ function appendCvarsToCfg(text, cvars, options = {}) {
   }
 
   return (bom ? '\uFEFF' : '') + outLines.map((line) => line.raw + line.eol).join('');
-}
-
-function isHeaderCommentLine(raw) {
-  return HEADER_COMMENT_RE.test(String(raw || '').trim());
 }
 
 function removeCvarsFromCfg(text, names) {
@@ -879,15 +1024,7 @@ async function readCfgFile(abs, maxBytes) {
     invalidUtf8,
     bom: parsed.bom,
     newline: parsed.newline,
-    entries: parsed.entries.map((entry) => ({
-      index: entry.index,
-      name: entry.name,
-      value: entry.value,
-      quoted: entry.quoted,
-      editable: entry.editable,
-      trailingComment: entry.trailingComment,
-      help: entry.help,
-    })),
+    entries: parsed.entries.map(serializeCfgEntry),
   };
 }
 
@@ -932,9 +1069,11 @@ async function saveCfgFile({ abs, rootReal, gameRel, changes, expectedHash, maxB
     throw err;
   }
   const newSt = await fs.stat(abs);
+  const nextParsed = parseCfg(nextText);
   return {
     unchanged: false,
     changed,
+    entries: nextParsed.entries.map(serializeCfgEntry),
     hash: sha256Hex(nextBuf),
     mtime: Math.round(newSt.mtimeMs),
     backup,
@@ -956,6 +1095,9 @@ module.exports = {
   isValidCfgName,
   isValidCfgFolder,
   assertValidCfgValue,
+  assertValidCfgHelp,
+  formatMetaSummary,
+  serializeCfgEntry,
   stripCommentsPreserveLines,
   unescapeStringLiteral,
   collectStringDefines,
