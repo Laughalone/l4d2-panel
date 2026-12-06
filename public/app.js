@@ -1789,17 +1789,25 @@
     metaTitle.textContent = '插件基本資訊';
     metaSec.appendChild(metaTitle);
 
-    if (!data.hasSource) {
+    if (!data.info || !data.info.found) {
       const p = document.createElement('p');
       p.className = 'muted';
-      p.textContent = '無源碼，無法讀取 Plugin myinfo。';
-      metaSec.appendChild(p);
-    } else if (!data.info || !data.info.found) {
-      const p = document.createElement('p');
-      p.className = 'muted';
-      p.textContent = '此原始碼未定義 Plugin myinfo。';
+      if (!data.hasSource) {
+        const isEnabled = data.binary && (data.binary.where === 'enabled' || data.binary.where === 'both');
+        p.textContent = isEnabled
+          ? `無源碼，且無法透過 RCON 讀取 sm plugins info${data.rconInfoError ? `（${data.rconInfoError}）` : ''}。`
+          : '無源碼且插件已停用，無法讀取基本資訊。';
+      } else {
+        p.textContent = '此原始碼未定義 Plugin myinfo。';
+      }
       metaSec.appendChild(p);
     } else {
+      if (data.info.source === 'rcon') {
+        const note = document.createElement('p');
+        note.className = 'muted small';
+        note.textContent = '無源碼，以下資訊透過 RCON sm plugins info 即時取得。';
+        metaSec.appendChild(note);
+      }
       const dl = document.createElement('dl');
       dl.className = 'file-info-grid plugin-info-grid';
       const resolved = data.info.resolved || {};
@@ -1810,6 +1818,11 @@
         ['說明', 'description'],
         ['網址', 'url'],
       ];
+      if (data.info.source === 'rcon') {
+        if (data.info.status) fields.push(['執行狀態', 'status']);
+        if (data.info.loadError) fields.push(['載入錯誤', 'loadError']);
+        if (data.info.timestamp) fields.push(['編譯時間', 'timestamp']);
+      }
       for (const [label, key] of fields) {
         const dt = document.createElement('dt');
         dt.textContent = label;
@@ -7536,8 +7549,11 @@
   if ($('pluginUpdateFromSourceBtn')) {
     $('pluginUpdateFromSourceBtn').addEventListener('click', () => {
       const item = (state.plugins || []).find((p) => p.binaryName === state.selectedPlugin);
-      const url = item && item.myinfo && typeof item.myinfo.url === 'string' && /^https:\/\/(github\.com|forums\.alliedmods\.net)\//i.test(item.myinfo.url)
-        ? item.myinfo.url
+      const candidateUrl = (item && item.myinfo && item.myinfo.url)
+        || (state.pluginInfo && state.pluginInfo.info && state.pluginInfo.info.url)
+        || '';
+      const url = typeof candidateUrl === 'string' && /^https?:\/\/(github\.com|forums\.alliedmods\.net)\//i.test(candidateUrl)
+        ? candidateUrl.replace(/^http:\/\//i, 'https://')
         : '';
       openPluginInstallDialog(url);
     });

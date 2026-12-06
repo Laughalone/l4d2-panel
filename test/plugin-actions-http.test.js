@@ -1085,3 +1085,57 @@ test('HTTP plugin extra files batch link: validates paths, deduplicates, skips e
     await env.close();
   }
 });
+
+test('HTTP GET /api/plugins/info uses RCON sm plugins info for enabled source-less plugins', async () => {
+  const rconCalls = [];
+  const env = await createPanel({
+    rcon: {
+      async exec(cmd) {
+        rconCalls.push(cmd);
+        if (cmd === 'sm plugins info binonly') {
+          return [
+            '  Filename: binonly.smx',
+            '  Title: Binary Only Plugin (Runs without source)',
+            '  Author: Silvers',
+            '  Version: 1.9',
+            '  URL: https://github.com/Silvers/binonly',
+            '  Status: running',
+            '  Timestamp: 01/02/2026 10:00:00',
+          ].join('\n');
+        }
+        return 'Plugin not found.';
+      },
+    },
+  });
+  try {
+    await fs.writeFile(path.join(env.plugins, 'binonly.smx'), 'SMX');
+    await fs.writeFile(path.join(env.disabled, 'binonly_off.smx'), 'SMX');
+    const auth = await env.loginAs('admin', 'correcthorsebattery');
+
+    const resOn = await request(env.port, {
+      path: '/api/plugins/info?plugin=binonly.smx',
+      headers: auth.getHeaders(),
+    });
+    assert.equal(resOn.status, 200);
+    assert.equal(resOn.json.hasSource, false);
+    assert.equal(resOn.json.infoSource, 'rcon');
+    assert.equal(resOn.json.info.name, 'Binary Only Plugin');
+    assert.equal(resOn.json.info.description, 'Runs without source');
+    assert.equal(resOn.json.info.author, 'Silvers');
+    assert.equal(resOn.json.info.version, '1.9');
+    assert.equal(resOn.json.info.url, 'https://github.com/Silvers/binonly');
+    assert.equal(resOn.json.info.status, 'running');
+    assert.deepEqual(rconCalls, ['sm plugins info binonly']);
+
+    // Disabled source-less plugin should NOT query RCON
+    const resOff = await request(env.port, {
+      path: '/api/plugins/info?plugin=binonly_off.smx',
+      headers: auth.getHeaders(),
+    });
+    assert.equal(resOff.status, 200);
+    assert.equal(resOff.json.info, null);
+    assert.deepEqual(rconCalls, ['sm plugins info binonly']);
+  } finally {
+    await env.close();
+  }
+});

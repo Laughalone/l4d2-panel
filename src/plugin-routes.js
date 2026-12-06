@@ -9,6 +9,7 @@ const { clientIp } = require('./http-util');
 const { analyzeNewlines, applyNewline } = require('./textutil');
 const { isGitAuthError } = require('./gitops');
 const { isTextLikeName, looksLikeBinary, isValidUtf8 } = require('./files');
+const { buildPluginCommand, parseSmPluginInfo } = require('./plugin-actions');
 const { isCvarCfgContent, findPluginFileSuggestions, listPluginExtraBrowse, previewPluginExtraFile } = require('./plugin-files');
 const {
   isCoreTranslationFile,
@@ -633,10 +634,23 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
           reason: cfgInfo.reason,
           message: cfgInfo.message,
         };
+      let info = null;
+      let rconInfoError = null;
+      if (binary && (binary.where === 'enabled' || binary.where === 'both')) {
+        const rconRes = await tryRcon(buildPluginCommand('info', plugin));
+        if (rconRes && rconRes.ok) {
+          info = parseSmPluginInfo(rconRes.output);
+          if (!info) rconInfoError = '伺服器目前未載入此插件或無回傳資訊。';
+        } else if (rconRes && rconRes.error) {
+          rconInfoError = rconRes.error;
+        }
+      }
       res.json({
         ok: true,
         plugin,
-        info: null,
+        info,
+        infoSource: info ? 'rcon' : null,
+        rconInfoError,
         binary,
         source: null,
         hasSource: false,
