@@ -68,6 +68,46 @@ function registerPlatformRoutes(api, ctx, { record, wrap }) {
     const result = await mgr.unlinkExtensionSource({ key, user: req.user.username });
     res.json({ ok: true, ...result });
   }));
+
+  function ensureServerInstall() {
+    if (!ctx.serverInstall) {
+      throw new PanelError('伺服器本體安裝服務未啟用。', 'UNAVAILABLE', 503);
+    }
+    return ctx.serverInstall;
+  }
+
+  api.get('/server-install/status', requireOwner, wrap(async (_req, res) => {
+    const svc = ensureServerInstall();
+    const data = await svc.getStatus();
+    res.json({ ok: true, ...data });
+  }));
+
+  api.get('/server-install/jobs/:id', requireOwner, wrap(async (req, res) => {
+    const svc = ensureServerInstall();
+    const job = svc.getJob(req.params.id);
+    res.json({ ok: true, job });
+  }));
+
+  api.post('/server-install/start', requireOwner, wrap(async (req, res) => {
+    const svc = ensureServerInstall();
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!password) {
+      throw new PanelError('安裝或更新伺服器本體需要輸入面板密碼確認。', 'BAD_PASSWORD', 401);
+    }
+    const verified = await ctx.users.verify(req.user.username, password);
+    if (!verified) {
+      await record(req, 'server_install.bad_password', false, {});
+      throw new PanelError('面板密碼錯誤。', 'BAD_PASSWORD', 401);
+    }
+    const validate = Boolean(req.body?.validate);
+    const backupFirst = Boolean(req.body?.backupFirst);
+    const job = await svc.startInstallOrUpdate({
+      validate,
+      backupFirst,
+      user: req.user.username,
+    });
+    res.json({ ok: true, job });
+  }));
 }
 
 module.exports = { registerPlatformRoutes };

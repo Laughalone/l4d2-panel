@@ -16,6 +16,7 @@ const { createPluginFilesStore } = require('./plugin-files');
 const { createPluginInstaller } = require('./plugin-installer');
 const { createServerBackupService } = require('./server-backup');
 const { createPlatformManager } = require('./platform-manager');
+const { createServerInstallService } = require('./server-install');
 const { createEditLockStore } = require('./edit-locks');
 const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
@@ -198,6 +199,15 @@ async function buildContext(config, extras = {}) {
     fetchImpl: extras.platformFetch || extras.fetchImpl,
     now: extras.platformNow,
   });
+  const serverInstall = extras.serverInstall || createServerInstallService({
+    paths,
+    launch,
+    workshop,
+    serverBackup,
+    audit,
+    runner: extras.serverInstallRunner,
+    now: extras.serverInstallNow,
+  });
   const runtime = extras.runtime || createServerRuntime({
     launch,
     killer,
@@ -236,6 +246,7 @@ async function buildContext(config, extras = {}) {
     pluginInstaller,
     serverBackup,
     platformManager,
+    serverInstall,
     editLocks,
     files,
     logs,

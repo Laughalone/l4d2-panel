@@ -1106,7 +1106,7 @@
       loadFileRoots();
     }
     if (view === 'logs') loadLogList();
-    if (view === 'maintenance') { loadPlatformStatus(); loadServerBackups(); }
+    if (view === 'maintenance') { loadServerInstallStatus(); loadPlatformStatus(); loadServerBackups(); }
     if (view === 'tls') loadTls();
     if (view === 'accounts') loadAccounts();
     if (view === 'audit') loadAudit();
@@ -8991,6 +8991,146 @@
       } finally {
         btn.disabled = false;
         btn.textContent = prev;
+      }
+    });
+  }
+
+
+  // --- L4D2 Server Core Install / Update via SteamCMD (Phase 3) ---
+  const serverInstallState = {
+    status: null,
+    pollTimer: null,
+  };
+
+  function renderServerInstallJob(job) {
+    const logEl = $('serverInstallLog');
+    const btn = $('serverInstallOpenBtn');
+    if (!logEl) return;
+    if (!job) {
+      if (btn) btn.disabled = false;
+      return;
+    }
+    logEl.hidden = false;
+    logEl.textContent = (job.logs || []).join('\n') || '等待 SteamCMD 輸出…';
+    logEl.scrollTop = logEl.scrollHeight;
+    if (btn) btn.disabled = job.status === 'running';
+  }
+
+  function startServerInstallPoll(jobId) {
+    if (serverInstallState.pollTimer) clearInterval(serverInstallState.pollTimer);
+    serverInstallState.pollTimer = setInterval(async () => {
+      try {
+        const res = await api(`/api/server-install/jobs/${encodeURIComponent(jobId)}`);
+        const job = res && res.job;
+        renderServerInstallJob(job);
+        if (!job || job.status !== 'running') {
+          clearInterval(serverInstallState.pollTimer);
+          serverInstallState.pollTimer = null;
+          if (job && job.status === 'done') {
+            toast('L4D2 伺服器本體安裝／更新完成。', 'ok');
+            loadServerInstallStatus();
+            loadServerBackups();
+          } else if (job && job.status === 'failed') {
+            toast(job.error || '伺服器本體更新失敗', 'bad');
+          }
+        }
+      } catch {
+        clearInterval(serverInstallState.pollTimer);
+        serverInstallState.pollTimer = null;
+      }
+    }, 1500);
+  }
+
+  async function loadServerInstallStatus() {
+    if (!canEditFiles()) return;
+    try {
+      const data = await api('/api/server-install/status');
+      serverInstallState.status = data;
+      const badge = $('serverInstallBadge');
+      if (badge) {
+        if (data.activeJob && data.activeJob.status === 'running') {
+          badge.className = 'badge warn';
+          badge.textContent = '執行中';
+        } else if (data.srcdsInstalled) {
+          badge.className = 'badge ok';
+          badge.textContent = '已安裝 srcds';
+        } else {
+          badge.className = 'badge warn';
+          badge.textContent = '尚未安裝本體';
+        }
+      }
+      if ($('serverInstallSummary')) {
+        const scTxt = data.steamcmd && data.steamcmd.exists
+          ? `steamcmd 就緒（${data.steamcmd.path}）`
+          : '尚未設定有效的 steamcmd.exe（請先至「工作坊地圖」設定）';
+        $('serverInstallSummary').textContent = `目標目錄：${data.serverRoot || '—'} · ${scTxt}`;
+      }
+      if ($('serverInstallValidate') && !data.srcdsInstalled) {
+        $('serverInstallValidate').checked = true;
+      }
+      if (data.activeJob) {
+        renderServerInstallJob(data.activeJob);
+        if (data.activeJob.status === 'running') startServerInstallPoll(data.activeJob.id);
+      }
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'bad');
+    }
+  }
+
+  if ($('serverInstallOpenBtn')) {
+    $('serverInstallOpenBtn').addEventListener('click', () => {
+      if (!canEditFiles()) return;
+      const st = serverInstallState.status || {};
+      const val = Boolean($('serverInstallValidate') && $('serverInstallValidate').checked);
+      const bk = Boolean($('serverInstallBackupFirst') && $('serverInstallBackupFirst').checked);
+      $('serverInstallDlgDesc').textContent = `即將執行 steamcmd app_update 222860${val ? ' validate' : ''}${bk ? '（更新前自動建立完整備份）' : ''}。`;
+      const warn = $('serverInstallDlgWarn');
+      const warns = [];
+      if (st.serverRunning) warns.push('伺服器正在運行中，請先停服。');
+      if (!st.steamcmd || !st.steamcmd.exists) warns.push('尚未設定有效的 steamcmd.exe 路徑，請先至「工作坊地圖」設定。');
+      if (warns.length > 0) {
+        warn.hidden = false;
+        warn.textContent = warns.join(' ');
+      } else {
+        warn.hidden = true;
+        warn.textContent = '';
+      }
+      $('serverInstallPwd').value = '';
+      $('serverInstallDlgError').hidden = true;
+      $('serverInstallSubmit').disabled = warns.length > 0;
+      const dlg = $('serverInstallDialog');
+      if (dlg && !dlg.open) dlg.showModal();
+    });
+  }
+  if ($('serverInstallCancel')) {
+    $('serverInstallCancel').addEventListener('click', () => $('serverInstallDialog').close());
+  }
+  if ($('serverInstallForm')) {
+    $('serverInstallForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!canEditFiles()) return;
+      const errEl = $('serverInstallDlgError');
+      errEl.hidden = true;
+      const btn = $('serverInstallSubmit');
+      btn.disabled = true;
+      try {
+        const res = await api('/api/server-install/start', {
+          method: 'POST',
+          body: {
+            validate: Boolean($('serverInstallValidate') && $('serverInstallValidate').checked),
+            backupFirst: Boolean($('serverInstallBackupFirst') && $('serverInstallBackupFirst').checked),
+            password: $('serverInstallPwd').value,
+          },
+        });
+        $('serverInstallDialog').close();
+        renderServerInstallJob(res.job);
+        startServerInstallPoll(res.job.id);
+        toast('已開始安裝／更新 L4D2 伺服器本體。', 'ok');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
       }
     });
   }

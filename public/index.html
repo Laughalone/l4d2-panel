@@ -651,6 +651,22 @@
 
           <div class="card stack">
             <div class="section-head">
+              <h3>L4D2 伺服器本體安裝／更新（SteamCMD）</h3>
+              <span id="serverInstallBadge" class="badge">—</span>
+            </div>
+            <p id="serverInstallSummary" class="muted small">透過本機 steamcmd 執行 <code>app_update 222860</code>，支援全新電腦空目錄一鍵安裝或既有伺服器更新（須停服）。</p>
+            <div class="row wrap">
+              <label class="check"><input id="serverInstallValidate" type="checkbox">驗證檔案完整性（validate，會還原修改過的官方檔）</label>
+              <label class="check"><input id="serverInstallBackupFirst" type="checkbox" checked>更新前先建立完整備份（若有既有檔案）</label>
+            </div>
+            <div class="row wrap">
+              <button id="serverInstallOpenBtn" class="primary small-btn" type="button">安裝／更新伺服器本體</button>
+            </div>
+            <pre id="serverInstallLog" class="console-out" hidden></pre>
+          </div>
+
+          <div class="card stack">
+            <div class="section-head">
               <h3>SourceMod／Metamod／Extensions 平台管理</h3>
               <button id="platformCheckBtn" class="ghost small-btn" type="button">檢查平台更新</button>
             </div>
@@ -1208,6 +1224,21 @@
       <p id="pluginSourceReposEmpty" class="muted small" hidden>尚未加入任何更新來源庫。</p>
       <div id="pluginSourceReposList" class="stack"></div>
     </div>
+  </dialog>
+
+  <dialog id="serverInstallDialog" class="narrow-dialog">
+    <form id="serverInstallForm" class="stack">
+      <h3>確認安裝／更新 L4D2 伺服器本體</h3>
+      <p id="serverInstallDlgDesc" class="muted small"></p>
+      <p id="serverInstallDlgWarn" class="banner warn" hidden></p>
+      <label for="serverInstallPwd">請輸入面板密碼確認</label>
+      <input id="serverInstallPwd" type="password" autocomplete="current-password" required>
+      <p id="serverInstallDlgError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="serverInstallCancel" class="ghost" type="button">取消</button>
+        <button id="serverInstallSubmit" class="primary" type="submit">開始執行</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="platformUpgradeDialog" class="narrow-dialog">

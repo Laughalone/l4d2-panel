@@ -6,6 +6,7 @@
 ## Unreleased
 
 ### 新增
+- **L4D2 伺服器本體一鍵安裝／更新（階段 3）**：在「系統與備份」新增 SteamCMD 本體管理卡片（`src/server-install.js`，限擁有者、須停服＋密碼確認），支援以 `app_update 222860` 於新電腦空目錄一鍵安裝或更新既有伺服器（可選 `validate` 完整性驗證與更新前自動完整備份），並於畫面即時顯示 SteamCMD 輸出日誌。
 - **SourceMod／Metamod／Extensions 平台管理與安全升級（階段 2）**：在「系統與備份」新增平台管理區塊（`src/platform-manager.js`、`src/platform-routes.js`，限擁有者），自動偵測本機 SourceMod／Metamod 版本（支援 RCON 與停服讀取 `version.inc`）與官方 `smdrop`／`mmsdrop` 最新 Windows Build（免 API 額度）；升級時強制停服、重新驗證密碼、預設先自動建立階段 1 完整遷移備份，並保護既有 `addons/sourcemod/configs/`、`cfg/sourcemod/` 與 `metaplugins.ini` 不被覆寫；同步顯示 Extensions 擴充套件載入狀態（含失敗偵測）與 GitHub Release 來源綁定檢查。
 - **可攜式伺服器完整遷移備份與還原（階段 1）**：新增擁有者限定的「系統與備份」分頁（`src/zip-writer.js`、`src/server-backup.js`、`src/server-backup-routes.js`），支援打包 `addons/sourcemod`、`addons/metamod`、`cfg`、`scripts/vscripts`、`ems` 與去敏面板關聯資料為 `.zip` 快照；自動略過可從 Steam 工作坊重新下載的 `.vpk` 地圖（改記於 `manifest.json`）與帳號密碼／憑證／本機 `steamcmdPath`。新電腦安裝好伺服器本體後匯入還原（須停服＋密碼確認）不會覆蓋新電腦的 `steamcmd` 設定，並提供「一鍵從 Steam 工作坊補下載缺少地圖」功能。
 
