@@ -218,12 +218,25 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
   ]);
 
   const rconCommands = [];
+  let remoteSha = 'aaaa111122223333444455556666777788889999';
+  let amAttId = '557';
   const mockFetch = async (url) => {
     if (url.includes('codeload.github.com/author/repo/zip/main')) {
       return { ok: true, status: 200, headers: new Map([['content-type', 'application/zip']]), arrayBuffer: async () => ghZip };
     }
     if (url.includes('codeload.github.com/author/missing/zip/main')) {
       return { ok: true, status: 200, headers: new Map([['content-type', 'application/zip']]), arrayBuffer: async () => missingDepZip };
+    }
+    if (url.includes('api.github.com/repos/author/repo/commits')) {
+      const payload = Buffer.from(JSON.stringify([{
+        sha: remoteSha,
+        commit: { committer: { date: '2026-12-06T12:00:00Z' } },
+      }]));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => payload };
+    }
+    if (url.includes('forums.alliedmods.net/showthread.php?t=109797')) {
+      const html = Buffer.from(`<title>Test AM</title><div id="post_message_1"><a href="attachment.php?attachmentid=${amAttId}&amp;d=1800000000">demo.sp</a></div>`);
+      return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
     }
     return { ok: false, status: 404, headers: new Map(), arrayBuffer: async () => Buffer.alloc(0) };
   };
@@ -422,6 +435,72 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(uploadRes.status, 200);
     assert.equal(uploadRes.json.canDeploy, true);
     assert.equal(uploadRes.json.compileResults[0].smxName, 'uploaded_demo.smx');
+
+    // 5. Phase 2: source registry & one-click update check
+    const srcListRes = await request(port, {
+      path: '/api/plugins/sources',
+      headers: { cookie: cookieHeader(jar) },
+    });
+    assert.equal(srcListRes.status, 200);
+    assert.ok(srcListRes.json.sources['shared_lib.smx']);
+    assert.equal(srcListRes.json.sources['shared_lib.smx'].installedFingerprint, `sha:${remoteSha}`);
+
+    // Operator can read /api/plugins/sources but gets 403 on link/check
+    const opSrcRead = await request(port, {
+      path: '/api/plugins/sources',
+      headers: { cookie: cookieHeader(opJar) },
+    });
+    assert.equal(opSrcRead.status, 200);
+    const opCheckDenied = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(opJar), 'x-csrf-token': opCsrf },
+      body: JSON.stringify({}),
+    });
+    assert.equal(opCheckDenied.status, 403);
+
+    // Manual link with http:// AlliedModders URL auto-upgrades to https://
+    const linkRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/link',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugin: 'dep_ok.smx', url: 'http://forums.alliedmods.net/showthread.php?t=109797' }),
+    });
+    assert.equal(linkRes.status, 200);
+    assert.equal(linkRes.json.entry.url, 'https://forums.alliedmods.net/showthread.php?t=109797');
+
+    // Check updates when remote SHA unchanged -> shared_lib.smx is up_to_date
+    const chk1 = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({}),
+    });
+    assert.equal(chk1.status, 200);
+    assert.equal(chk1.json.checked, 2);
+    assert.equal(chk1.json.sources['shared_lib.smx'].lastCheck.status, 'up_to_date');
+
+    // Advance remote SHA -> shared_lib.smx reports update_available
+    remoteSha = 'bbbb999988887777666655554444333322221111';
+    const chk2 = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['shared_lib.smx'] }),
+    });
+    assert.equal(chk2.status, 200);
+    assert.equal(chk2.json.updatesAvailable, 1);
+    assert.equal(chk2.json.sources['shared_lib.smx'].lastCheck.status, 'update_available');
+
+    // Unlink dep_ok.smx
+    const unlinkRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/unlink',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugin: 'dep_ok.smx' }),
+    });
+    assert.equal(unlinkRes.status, 200);
+    assert.equal(unlinkRes.json.removed, true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });

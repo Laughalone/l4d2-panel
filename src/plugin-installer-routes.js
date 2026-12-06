@@ -68,6 +68,34 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     const data = await installer.recompileBatch(list, { user: req.user.username });
     res.json(data);
   }));
+
+  api.get('/plugins/sources', wrap(async (_req, res) => {
+    const installer = ensureInstaller();
+    const data = await installer.getSourcesState();
+    res.json({ ok: true, ...data });
+  }));
+
+  api.post('/plugins/sources/link', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const plugin = req.body?.plugin;
+    const url = req.body?.url;
+    const entry = await installer.linkSource(plugin, url, { user: req.user.username });
+    res.json({ ok: true, entry });
+  }));
+
+  api.post('/plugins/sources/unlink', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const plugin = req.body?.plugin;
+    const result = await installer.unlinkSource(plugin, { user: req.user.username });
+    res.json({ ok: true, ...result });
+  }));
+
+  api.post('/plugins/sources/check', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const pluginsFilter = req.body?.plugins;
+    const result = await installer.checkUpdates({ pluginsFilter, user: req.user.username });
+    res.json(result);
+  }));
 }
 
 module.exports = { registerPluginInstallerRoutes };

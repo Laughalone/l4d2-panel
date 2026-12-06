@@ -850,6 +850,8 @@
     applyPluginFileEditorPermissions();
     const installOpenBtn = $('pluginInstallOpenBtn');
     if (installOpenBtn) installOpenBtn.hidden = !owner;
+    const checkUpdatesBtn = $('pluginCheckUpdatesBtn');
+    if (checkUpdatesBtn) checkUpdatesBtn.hidden = !owner;
   }
 
   function clearSessionState() {
@@ -1604,6 +1606,11 @@
     } else if (item.cfgSync && item.cfgSync.status === 'uncertain') {
       flags.push(['比對不確定', 'muted', formatCfgSyncTooltip(item.cfgSync)]);
     }
+    const srcRec = state.pluginSources && state.pluginSources[item.binaryName];
+    if (srcRec && srcRec.lastCheck && srcRec.lastCheck.status === 'update_available') {
+      const tip = srcRec.lastCheck.remoteLabel ? `遠端版本：${srcRec.lastCheck.remoteLabel}` : '偵測到新版本';
+      flags.push(['有更新', 'warn', tip]);
+    }
     return flags;
   }
 
@@ -1902,7 +1909,99 @@
       fileDl.append(dt, dd);
     }
     fileSec.appendChild(fileDl);
-    pane.append(metaSec, fileSec);
+
+    const srcSec = document.createElement('div');
+    srcSec.className = 'plugin-info-section';
+    const srcTitle = document.createElement('h4');
+    srcTitle.textContent = '更新來源';
+    srcSec.appendChild(srcTitle);
+    const linkedSrc = state.pluginSources && state.pluginSources[data.plugin];
+    if (linkedSrc) {
+      const srcDl = document.createElement('dl');
+      srcDl.className = 'file-info-grid plugin-info-grid';
+      const dtUrl = document.createElement('dt');
+      dtUrl.textContent = '來源網址';
+      const ddUrl = document.createElement('dd');
+      const a = document.createElement('a');
+      a.href = linkedSrc.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = linkedSrc.url;
+      ddUrl.appendChild(a);
+      srcDl.append(dtUrl, ddUrl);
+
+      const dtSt = document.createElement('dt');
+      dtSt.textContent = '更新狀態';
+      const ddSt = document.createElement('dd');
+      const lc = linkedSrc.lastCheck;
+      if (!lc) {
+        ddSt.textContent = '尚未檢查';
+        ddSt.className = 'muted';
+      } else if (lc.status === 'update_available') {
+        ddSt.textContent = `有可用更新${lc.remoteLabel ? `（${lc.remoteLabel}）` : ''} · 檢查於 ${formatTime(lc.checkedAt)}`;
+      } else if (lc.status === 'error') {
+        ddSt.textContent = `檢查失敗（${lc.error || '未知錯誤'}）`;
+      } else {
+        ddSt.textContent = `已是最新${lc.remoteLabel ? `（${lc.remoteLabel}）` : ''} · 檢查於 ${formatTime(lc.checkedAt)}`;
+      }
+      srcDl.append(dtSt, ddSt);
+      srcSec.appendChild(srcDl);
+
+      if (canEditFiles()) {
+        const btnRow = document.createElement('div');
+        btnRow.className = 'row wrap';
+        const updBtn = document.createElement('button');
+        updBtn.type = 'button';
+        updBtn.className = lc && lc.status === 'update_available' ? 'primary small-btn' : 'ghost small-btn';
+        updBtn.textContent = '立即更新';
+        updBtn.addEventListener('click', () => {
+          openPluginInstallDialog(linkedSrc.url);
+          runInstallStageUrl(linkedSrc.url);
+        });
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'ghost small-btn';
+        editBtn.textContent = '修改來源';
+        editBtn.addEventListener('click', () => openPluginSourceLinkDialog(data.plugin, linkedSrc.url));
+        const unlinkBtn = document.createElement('button');
+        unlinkBtn.type = 'button';
+        unlinkBtn.className = 'ghost small-btn';
+        unlinkBtn.textContent = '解除連結';
+        unlinkBtn.addEventListener('click', () => unlinkPluginSource(data.plugin));
+        btnRow.append(updBtn, editBtn, unlinkBtn);
+        srcSec.appendChild(btnRow);
+      }
+    } else {
+      const pNone = document.createElement('p');
+      pNone.className = 'muted small';
+      pNone.textContent = '尚未連結 GitHub 或 AlliedModders 更新來源。';
+      srcSec.appendChild(pNone);
+      if (canEditFiles()) {
+        const btnRow = document.createElement('div');
+        btnRow.className = 'row wrap';
+        const detectedUrl = (data.info && typeof data.info.url === 'string' && /^https?:\/\/(github\.com|forums\.alliedmods\.net)\//i.test(data.info.url))
+          ? data.info.url.replace(/^http:\/\//i, 'https://')
+          : '';
+        if (detectedUrl) {
+          const quickBind = document.createElement('button');
+          quickBind.type = 'button';
+          quickBind.className = 'primary small-btn';
+          quickBind.textContent = '一鍵綁定偵測到的網址';
+          quickBind.title = detectedUrl;
+          quickBind.addEventListener('click', () => linkPluginSourceDirect(data.plugin, detectedUrl));
+          btnRow.appendChild(quickBind);
+        }
+        const bindBtn = document.createElement('button');
+        bindBtn.type = 'button';
+        bindBtn.className = 'ghost small-btn';
+        bindBtn.textContent = '手動連結來源網址';
+        bindBtn.addEventListener('click', () => openPluginSourceLinkDialog(data.plugin, detectedUrl));
+        btnRow.appendChild(bindBtn);
+        srcSec.appendChild(btnRow);
+      }
+    }
+
+    pane.append(metaSec, fileSec, srcSec);
   }
 
   async function loadPluginInfo(item) {
@@ -4236,11 +4335,16 @@
   function renderPlugins() {
     const q = $('pluginFilter').value.trim().toLowerCase();
     const onlyUnsynced = Boolean($('pluginSyncFilter') && $('pluginSyncFilter').checked);
+    const onlyUpdates = Boolean($('pluginUpdateFilter') && $('pluginUpdateFilter').checked);
     const body = $('pluginRows');
     body.replaceChildren();
     let shown = 0;
     for (const item of state.plugins) {
       if (onlyUnsynced && (!item.cfgSync || item.cfgSync.status !== 'out_of_sync')) continue;
+      if (onlyUpdates) {
+        const rec = state.pluginSources && state.pluginSources[item.binaryName];
+        if (!rec || !rec.lastCheck || rec.lastCheck.status !== 'update_available') continue;
+      }
       const infoName = (item.info && item.info.name) || '';
       const infoAuthor = (item.info && item.info.author) || '';
       const infoVersion = (item.info && item.info.version) || '';
@@ -4353,9 +4457,14 @@
 
   async function loadPlugins() {
     try {
-      const data = await api('/api/plugins');
+      const [data, srcData] = await Promise.all([
+        api('/api/plugins'),
+        api('/api/plugins/sources').catch(() => ({ sources: {}, suggestions: [] })),
+      ]);
       state.plugins = data.items || [];
       state.unmatchedSources = data.unmatchedSources || [];
+      state.pluginSources = (srcData && srcData.sources) || {};
+      state.pluginSourceSuggestions = (srcData && srcData.suggestions) || [];
       const box = $('pluginWarnings');
       box.replaceChildren();
       for (const warning of data.warnings || []) {
@@ -7546,10 +7655,120 @@
   if ($('pluginInstallOpenBtn')) {
     $('pluginInstallOpenBtn').addEventListener('click', () => openPluginInstallDialog(''));
   }
+  let pluginSourceLinkTarget = '';
+
+  function openPluginSourceLinkDialog(pluginRel, prefillUrl = '') {
+    pluginSourceLinkTarget = pluginRel;
+    $('pluginSourceLinkFile').textContent = pluginRel;
+    $('pluginSourceLinkInput').value = prefillUrl || '';
+    $('pluginSourceLinkError').hidden = true;
+    $('pluginSourceLinkError').textContent = '';
+    const dlg = $('pluginSourceLinkDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+  }
+
+  async function linkPluginSourceDirect(pluginRel, url) {
+    try {
+      const res = await api('/api/plugins/sources/link', { method: 'POST', body: { plugin: pluginRel, url } });
+      state.pluginSources = state.pluginSources || {};
+      state.pluginSources[pluginRel] = res.entry;
+      renderPlugins();
+      if (state.pluginInfo && state.pluginInfo.plugin === pluginRel) renderPluginInfo(state.pluginInfo);
+      toast('已連結插件更新來源。', 'ok');
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function unlinkPluginSource(pluginRel) {
+    try {
+      await api('/api/plugins/sources/unlink', { method: 'POST', body: { plugin: pluginRel } });
+      if (state.pluginSources) delete state.pluginSources[pluginRel];
+      renderPlugins();
+      if (state.pluginInfo && state.pluginInfo.plugin === pluginRel) renderPluginInfo(state.pluginInfo);
+      toast('已解除插件更新來源連結。', 'ok');
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function checkAllPluginUpdates() {
+    const btn = $('pluginCheckUpdatesBtn');
+    if (!btn || btn.disabled) return;
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '檢查更新中…';
+    try {
+      const res = await api('/api/plugins/sources/check', { method: 'POST', body: {} });
+      state.pluginSources = res.sources || {};
+      renderPlugins();
+      if (state.pluginInfo) renderPluginInfo(state.pluginInfo);
+      if (res.checked === 0) {
+        toast('目前尚未連結任何插件更新來源，請先於插件「基本資訊」連結來源或透過安裝精靈安裝。', 'warn');
+      } else if (res.updatesAvailable > 0) {
+        toast(`已檢查 ${res.checked} 個插件，發現 ${res.updatesAvailable} 個可用更新。`, 'warn');
+      } else if (res.errors > 0) {
+        toast(`已檢查 ${res.checked} 個插件，其中 ${res.errors} 個檢查失敗。`, 'warn');
+      } else {
+        toast(`已檢查 ${res.checked} 個插件，目前皆為最新版本。`, 'ok');
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  if ($('pluginCheckUpdatesBtn')) {
+    $('pluginCheckUpdatesBtn').addEventListener('click', checkAllPluginUpdates);
+  }
+  if ($('pluginUpdateFilter')) {
+    $('pluginUpdateFilter').addEventListener('change', renderPlugins);
+  }
+  if ($('pluginSourceLinkCancel')) {
+    $('pluginSourceLinkCancel').addEventListener('click', () => $('pluginSourceLinkDialog').close());
+  }
+  if ($('pluginSourceLinkForm')) {
+    $('pluginSourceLinkForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = $('pluginSourceLinkError');
+      errEl.hidden = true;
+      const submitBtn = $('pluginSourceLinkSubmit');
+      submitBtn.disabled = true;
+      try {
+        const url = $('pluginSourceLinkInput').value.trim();
+        const res = await api('/api/plugins/sources/link', {
+          method: 'POST',
+          body: { plugin: pluginSourceLinkTarget, url },
+        });
+        state.pluginSources = state.pluginSources || {};
+        state.pluginSources[pluginSourceLinkTarget] = res.entry;
+        $('pluginSourceLinkDialog').close();
+        renderPlugins();
+        if (state.pluginInfo && state.pluginInfo.plugin === pluginSourceLinkTarget) {
+          renderPluginInfo(state.pluginInfo);
+        }
+        toast('已連結插件更新來源。', 'ok');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  }
+
   if ($('pluginUpdateFromSourceBtn')) {
     $('pluginUpdateFromSourceBtn').addEventListener('click', () => {
+      const linked = state.pluginSources && state.pluginSources[state.selectedPlugin];
+      if (linked && linked.url) {
+        openPluginInstallDialog(linked.url);
+        runInstallStageUrl(linked.url);
+        return;
+      }
       const item = (state.plugins || []).find((p) => p.binaryName === state.selectedPlugin);
-      const candidateUrl = (item && item.myinfo && item.myinfo.url)
+      const candidateUrl = (item && item.info && item.info.url)
         || (state.pluginInfo && state.pluginInfo.info && state.pluginInfo.info.url)
         || '';
       const url = typeof candidateUrl === 'string' && /^https?:\/\/(github\.com|forums\.alliedmods\.net)\//i.test(candidateUrl)

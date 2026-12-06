@@ -223,6 +223,7 @@
           <div class="section-head">
             <h2>插件</h2>
             <div class="row">
+              <button id="pluginCheckUpdatesBtn" class="ghost" type="button" hidden>檢查插件更新</button>
               <button id="pluginInstallOpenBtn" class="primary" type="button" hidden>新增／更新插件</button>
               <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
             </div>
@@ -231,6 +232,7 @@
           <div class="row filters">
             <input id="pluginFilter" placeholder="篩選插件、名稱、作者、版本或原始碼（可搭配只顯示設定檔未同步）" autocomplete="off">
             <label class="check plugin-sync-filter"><input id="pluginSyncFilter" type="checkbox">只顯示設定檔未同步</label>
+            <label class="check plugin-sync-filter"><input id="pluginUpdateFilter" type="checkbox">只顯示有更新</label>
           </div>
           <div id="pluginWarnings"></div>
           <div class="card plugin-list-card">
@@ -1018,6 +1020,21 @@
         </div>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="pluginSourceLinkDialog" class="narrow-dialog">
+    <form id="pluginSourceLinkForm">
+      <h3>連結插件更新來源</h3>
+      <p id="pluginSourceLinkFile" class="muted small mono-input"></p>
+      <label for="pluginSourceLinkInput">GitHub 或 AlliedModders 網址</label>
+      <input id="pluginSourceLinkInput" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo/tree/main/plugin 或 https://forums.alliedmods.net/showthread.php?t=..." required>
+      <p class="muted small">連結後可使用「檢查插件更新」自動比對最新版本，並一鍵開啟安裝精靈進行差異檢視與試編譯更新。</p>
+      <p id="pluginSourceLinkError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="pluginSourceLinkCancel" class="ghost" type="button">取消</button>
+        <button id="pluginSourceLinkSubmit" class="primary" type="submit">確認連結</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="workshopLinkDialog" class="narrow-dialog">

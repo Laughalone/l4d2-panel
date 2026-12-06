@@ -4,7 +4,8 @@ const crypto = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
 const { PanelError } = require('./errors');
-const { isInside, normalizeRelative } = require('./safe-path');
+const { isInside, normalizeRelative, assertPluginRel } = require('./safe-path');
+const { createMutex } = require('./mutex');
 const { atomicWrite } = require('./atomic');
 const { formatDiff, diffLines } = require('./diffutil');
 const { extractZipSafe } = require('./update/zip-safe');
@@ -432,7 +433,9 @@ function parseAlliedModdersHtml(html, { postId } = {}) {
       continue;
     }
     seenIds.add(attId);
-    attachments.push({ id: attId, name: label, url });
+    let dParam = '';
+    try { dParam = new URL(url).searchParams.get('d') || ''; } catch {}
+    attachments.push({ id: attId, name: label, url, d: dParam });
   }
 
   const githubLinks = [];
@@ -453,7 +456,98 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
   const fetchFn = fetchImpl || global.fetch;
   const nowFn = now || (() => Date.now());
   const stagingRoot = path.join(paths.dataDir, 'plugin-install-staging');
+  const sourcesFile = path.join(paths.dataDir, 'plugin-sources.json');
+  const sourcesMutex = createMutex();
   const sessions = new Map();
+  let sourcesData = null;
+
+  async function loadSourcesStore() {
+    if (sourcesData) return sourcesData;
+    try {
+      const raw = await fs.readFile(sourcesFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && parsed.sources && typeof parsed.sources === 'object') {
+        sourcesData = { version: 1, sources: parsed.sources, lastCheckedAt: parsed.lastCheckedAt || null };
+        return sourcesData;
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        // Fall back to empty if unreadable
+      }
+    }
+    sourcesData = { version: 1, sources: {}, lastCheckedAt: null };
+    return sourcesData;
+  }
+
+  async function saveSourcesStore() {
+    const store = await loadSourcesStore();
+    await atomicWrite(sourcesFile, `${JSON.stringify(store, null, 2)}\n`);
+  }
+
+  function normalizeLinkUrl(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (/^http:\/\/(github\.com|forums\.alliedmods\.net)\//i.test(trimmed)) {
+      return trimmed.replace(/^http:\/\//i, 'https://');
+    }
+    return trimmed;
+  }
+
+  async function probeRemoteSource(parsed) {
+    if (parsed.kind === 'github_release') {
+      const apiUrl = parsed.tag
+        ? `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/tags/${encodeURIComponent(parsed.tag)}`
+        : `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/latest`;
+      const rel = await safeFetchJson(apiUrl);
+      const tag = rel && rel.tag_name ? String(rel.tag_name) : '';
+      if (!tag) throw new PanelError('GitHub Release 未包含版本標籤。', 'CHECK_REMOTE', 502);
+      const remoteDate = rel.published_at ? Date.parse(rel.published_at) : null;
+      return {
+        fingerprint: `tag:${tag}`,
+        remoteLabel: tag,
+        remoteDate: Number.isFinite(remoteDate) ? remoteDate : null,
+      };
+    }
+
+    if (parsed.kind === 'github_repo' || parsed.kind === 'github_tree' || parsed.kind === 'github_blob' || parsed.kind === 'github_raw') {
+      const qs = new URLSearchParams({ per_page: '1' });
+      if (parsed.ref) qs.set('sha', parsed.ref);
+      const pathFilter = parsed.subpath || parsed.filePath || '';
+      if (pathFilter) qs.set('path', pathFilter);
+      const apiUrl = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits?${qs.toString()}`;
+      const commits = await safeFetchJson(apiUrl);
+      const top = Array.isArray(commits) ? commits[0] : null;
+      if (!top || !top.sha) throw new PanelError('找不到對應的 GitHub 提交紀錄。', 'CHECK_REMOTE', 502);
+      const sha = String(top.sha);
+      const dateStr = (top.commit && ((top.commit.committer && top.commit.committer.date) || (top.commit.author && top.commit.author.date))) || null;
+      const remoteDate = dateStr ? Date.parse(dateStr) : null;
+      const shortDate = dateStr ? dateStr.slice(0, 10) : '';
+      return {
+        fingerprint: `sha:${sha}`,
+        remoteLabel: shortDate ? `${sha.slice(0, 7)} (${shortDate})` : sha.slice(0, 7),
+        remoteDate: Number.isFinite(remoteDate) ? remoteDate : null,
+      };
+    }
+
+    if (parsed.kind === 'alliedmodders') {
+      const { buf } = await safeFetchBuffer(parsed.url, { maxBytes: 4 * 1024 * 1024 });
+      const info = parseAlliedModdersHtml(buf.toString('utf8'), { postId: parsed.postId });
+      if (info.attachments.length === 0) {
+        throw new PanelError('AlliedModders 貼文未找到附件。', 'CHECK_REMOTE', 404);
+      }
+      const fp = `att:${info.attachments.map((a) => `${a.id}:${a.d || a.name}`).sort().join(',')}`;
+      const maxD = info.attachments.reduce((acc, a) => {
+        const n = Number(a.d);
+        return Number.isFinite(n) && n > acc ? n : acc;
+      }, 0);
+      return {
+        fingerprint: fp,
+        remoteLabel: `${info.attachments.length} 個附件`,
+        remoteDate: maxD > 0 ? maxD * 1000 : null,
+      };
+    }
+
+    throw new PanelError('不支援的更新來源類型。', 'CHECK_REMOTE', 400);
+  }
 
   async function safeFetchBuffer(rawUrl, { accept, maxBytes = MAX_DOWNLOAD_BYTES, maxRedirects = 5 } = {}) {
     let current = rawUrl;
@@ -575,7 +669,15 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       const rawFiles = await extractZipToRawFiles(buf, { stripTopDir: !zipAsset });
       return {
         sourceTitle: `${parsed.owner}/${parsed.repo} ${rel.tag_name || ''}`.trim(),
-        sourceMeta: { kind: 'github_release', url: parsed.url, owner: parsed.owner, repo: parsed.repo, tag: rel.tag_name || null },
+        sourceMeta: {
+          kind: 'github_release',
+          url: parsed.url,
+          owner: parsed.owner,
+          repo: parsed.repo,
+          tag: rel.tag_name || null,
+          fingerprint: rel.tag_name ? `tag:${rel.tag_name}` : null,
+          remoteLabel: rel.tag_name || null,
+        },
         githubLinks: [],
         rawFiles,
       };
@@ -627,9 +729,17 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
           });
         }
       }
+      const amFp = `att:${info.attachments.map((a) => `${a.id}:${a.d || a.name}`).sort().join(',')}`;
       return {
         sourceTitle: info.title || `AlliedModders #${parsed.threadId || parsed.postId}`,
-        sourceMeta: { kind: 'alliedmodders', url: parsed.url, threadId: parsed.threadId, postId: parsed.postId },
+        sourceMeta: {
+          kind: 'alliedmodders',
+          url: parsed.url,
+          threadId: parsed.threadId,
+          postId: parsed.postId,
+          fingerprint: amFp,
+          remoteLabel: `${info.attachments.length} 個附件`,
+        },
         githubLinks: info.githubLinks,
         rawFiles,
       };
@@ -1276,6 +1386,49 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     sessions.delete(sessionId);
     await fs.rm(session.dir, { recursive: true, force: true }).catch(() => {});
 
+    if (sourceSummary.url && deployedPlugins.length > 0) {
+      try {
+        let installedFp = (session.sourceMeta && session.sourceMeta.fingerprint) || null;
+        let remoteLabel = (session.sourceMeta && session.sourceMeta.remoteLabel) || null;
+        if (!installedFp && sourceSummary.kind && sourceSummary.kind.startsWith('github_')) {
+          try {
+            const probed = await probeRemoteSource(parseSourceUrl(sourceSummary.url));
+            installedFp = probed.fingerprint;
+            remoteLabel = probed.remoteLabel;
+          } catch {
+            // Non-fatal: still save the URL link
+          }
+        }
+        await sourcesMutex(async () => {
+          const store = await loadSourcesStore();
+          const nowIso = new Date(nowFn()).toISOString();
+          for (const smx of deployedPlugins) {
+            const matchedSp = session.items.find((it) => it.category === 'sp' && it.baseName.replace(/\.sp$/i, '').toLowerCase() === smx.replace(/\.smx$/i, '').toLowerCase());
+            store.sources[smx] = {
+              plugin: smx,
+              url: sourceSummary.url,
+              kind: sourceSummary.kind || 'unknown',
+              title: sourceSummary.title || smx,
+              installedFingerprint: installedFp,
+              installedVersion: (matchedSp && matchedSp.myinfo && matchedSp.myinfo.version) || null,
+              installedAt: nowIso,
+              linkedBy: user || '',
+              lastCheck: installedFp ? {
+                checkedAt: nowFn(),
+                status: 'up_to_date',
+                remoteFingerprint: installedFp,
+                remoteLabel,
+                error: null,
+              } : null,
+            };
+          }
+          await saveSourcesStore();
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
     if (audit) {
       await audit.write({
         user,
@@ -1359,6 +1512,181 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     return { ok: true, results };
   }
 
+  async function getSourcesState() {
+    const store = await loadSourcesStore();
+    const list = await plugins.list();
+    const suggestions = [];
+    for (const item of list.items || []) {
+      if (store.sources[item.binaryName]) continue;
+      const rawUrl = item.myinfo && typeof item.myinfo.url === 'string' ? item.myinfo.url.trim() : '';
+      if (!rawUrl) continue;
+      const normUrl = normalizeLinkUrl(rawUrl);
+      try {
+        const parsed = parseSourceUrl(normUrl);
+        suggestions.push({
+          plugin: item.binaryName,
+          url: parsed.url,
+          kind: parsed.kind,
+        });
+      } catch {
+        // Not a supported GitHub/AlliedModders URL
+      }
+    }
+    return {
+      sources: store.sources,
+      suggestions,
+      lastCheckedAt: store.lastCheckedAt || null,
+    };
+  }
+
+  async function linkSource(pluginRel, rawUrl, { user }) {
+    const rel = assertPluginRel(pluginRel);
+    const normUrl = normalizeLinkUrl(rawUrl);
+    const parsed = parseSourceUrl(normUrl);
+    const entry = await sourcesMutex(async () => {
+      const store = await loadSourcesStore();
+      const prev = store.sources[rel];
+      const sameUrl = prev && prev.url === parsed.url;
+      const rec = {
+        plugin: rel,
+        url: parsed.url,
+        kind: parsed.kind,
+        title: (sameUrl && prev.title) || rel,
+        installedFingerprint: sameUrl ? (prev.installedFingerprint || null) : null,
+        installedVersion: sameUrl ? (prev.installedVersion || null) : null,
+        installedAt: sameUrl ? (prev.installedAt || null) : null,
+        linkedBy: user || '',
+        lastCheck: sameUrl ? (prev.lastCheck || null) : null,
+      };
+      store.sources[rel] = rec;
+      await saveSourcesStore();
+      return rec;
+    });
+    if (audit) {
+      await audit.write({
+        user,
+        action: 'plugin.source.link',
+        ok: true,
+        detail: { plugin: rel, url: parsed.url, kind: parsed.kind },
+      });
+    }
+    return entry;
+  }
+
+  async function unlinkSource(pluginRel, { user }) {
+    const rel = assertPluginRel(pluginRel);
+    const removed = await sourcesMutex(async () => {
+      const store = await loadSourcesStore();
+      if (!store.sources[rel]) return false;
+      delete store.sources[rel];
+      await saveSourcesStore();
+      return true;
+    });
+    if (audit && removed) {
+      await audit.write({
+        user,
+        action: 'plugin.source.unlink',
+        ok: true,
+        detail: { plugin: rel },
+      });
+    }
+    return { removed };
+  }
+
+  async function checkUpdates({ pluginsFilter, user } = {}) {
+    const store = await loadSourcesStore();
+    const list = await plugins.list();
+    const byName = new Map((list.items || []).map((it) => [it.binaryName, it]));
+    const filterSet = Array.isArray(pluginsFilter) && pluginsFilter.length > 0
+      ? new Set(pluginsFilter.map((p) => String(p || '').trim()))
+      : null;
+
+    const targets = Object.values(store.sources).filter((rec) => {
+      if (!rec || !rec.plugin || !rec.url) return false;
+      if (filterSet && !filterSet.has(rec.plugin)) return false;
+      return byName.has(rec.plugin);
+    });
+
+    const probeCache = new Map();
+    const checkedAt = nowFn();
+    let updatesAvailable = 0;
+    let errors = 0;
+
+    for (const rec of targets) {
+      let probeRes = probeCache.get(rec.url);
+      if (!probeRes) {
+        try {
+          const parsed = parseSourceUrl(normalizeLinkUrl(rec.url));
+          const data = await probeRemoteSource(parsed);
+          probeRes = { ok: true, data };
+        } catch (err) {
+          probeRes = { ok: false, error: err.message || '檢查失敗' };
+        }
+        probeCache.set(rec.url, probeRes);
+      }
+
+      if (!probeRes.ok) {
+        errors += 1;
+        rec.lastCheck = {
+          checkedAt,
+          status: 'error',
+          remoteFingerprint: null,
+          remoteLabel: null,
+          error: probeRes.error,
+        };
+        continue;
+      }
+
+      const { fingerprint, remoteLabel, remoteDate } = probeRes.data;
+      let status = 'up_to_date';
+      if (rec.installedFingerprint) {
+        status = rec.installedFingerprint !== fingerprint ? 'update_available' : 'up_to_date';
+      } else {
+        const localItem = byName.get(rec.plugin);
+        const localMtime = Math.max(
+          (localItem && localItem.mtime) || 0,
+          (localItem && localItem.sourceMtime) || 0,
+        );
+        if (remoteDate && localMtime > 0 && remoteDate > localMtime + 60000) {
+          status = 'update_available';
+        } else {
+          status = 'up_to_date';
+        }
+      }
+      if (status === 'update_available') updatesAvailable += 1;
+      rec.lastCheck = {
+        checkedAt,
+        status,
+        remoteFingerprint: fingerprint,
+        remoteLabel,
+        error: null,
+      };
+    }
+
+    await sourcesMutex(async () => {
+      store.lastCheckedAt = checkedAt;
+      await saveSourcesStore();
+    });
+
+    if (audit) {
+      await audit.write({
+        user: user || '',
+        action: 'plugin.updates.check',
+        ok: errors === 0,
+        detail: { checked: targets.length, updatesAvailable, errors },
+      });
+    }
+
+    return {
+      ok: true,
+      checked: targets.length,
+      updatesAvailable,
+      errors,
+      lastCheckedAt: checkedAt,
+      sources: store.sources,
+    };
+  }
+
   return {
     stageUrl,
     stageUpload,
@@ -1367,6 +1695,10 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     applySession,
     discardSession,
     recompileBatch,
+    getSourcesState,
+    linkSource,
+    unlinkSource,
+    checkUpdates,
   };
 }
 
