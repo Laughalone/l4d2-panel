@@ -451,6 +451,14 @@ test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled wor
           "DisplayName" "2. 森林"
         }
       }
+      "survival"
+      {
+        "1"
+        {
+          "Map" "l4d2_sv_yama"
+          "DisplayName" "Survival"
+        }
+      }
     }
   }`;
   const parsedMission = parseMissionKv(missionText);
@@ -459,6 +467,7 @@ test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled wor
     { map: 'l4d2_yama_1', label: '1. 清水寺' },
     { map: 'l4d2_yama_2', label: '2. 森林' },
   ]);
+  assert.deepEqual(parsedMission.survivalMaps, ['l4d2_sv_yama']);
 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-maps-vpk-'));
   try {
@@ -477,6 +486,7 @@ test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled wor
       { ext: 'txt', dir: 'missions', name: 'yama', data: missionText },
       { ext: 'bsp', dir: 'maps', name: 'l4d2_yama_1', data: 'bsp1' },
       { ext: 'bsp', dir: 'maps', name: 'l4d2_yama_2', data: 'bsp2' },
+      { ext: 'bsp', dir: 'maps', name: 'l4d2_sv_yama', data: 'bsp_sv' },
     ]));
 
     // Disabled VPK must be ignored by getMapIndex
@@ -488,7 +498,7 @@ test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled wor
     const meta = await readVpkCatalogMeta(vpkPath);
     assert.ok(meta);
     assert.equal(meta.addonInfo.title, 'Yama');
-    assert.deepEqual(meta.maps, ['l4d2_yama_1', 'l4d2_yama_2']);
+    assert.deepEqual(meta.maps, ['l4d2_yama_1', 'l4d2_yama_2', 'l4d2_sv_yama']);
     assert.equal(meta.missions.length, 1);
 
     const config = loadConfig({
@@ -508,7 +518,7 @@ test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled wor
       },
     });
     const ctx = await buildContext(config, {
-      rconExecImpl: async () => 'PENDING: (fs) c1m1_hotel.bsp\nPENDING: (fs) l4d2_yama_2.bsp\nPENDING: (fs) l4d2_yama_1.bsp\nPENDING: (fs) loose_map.bsp\n',
+      rconExecImpl: async () => 'PENDING: (fs) c1m1_hotel.bsp\nPENDING: (fs) l4d2_yama_2.bsp\nPENDING: (fs) l4d2_yama_1.bsp\nPENDING: (fs) l4d2_sv_yama.bsp\nPENDING: (fs) loose_map.bsp\n',
     });
     await ctx.users.setPassword('admin', 'correcthorsebattery');
     const { server } = await listen(ctx);

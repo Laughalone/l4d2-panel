@@ -339,12 +339,18 @@ function parseMissionKv(text) {
   }
 
   let chapters = [];
+  const campaignSet = new Set();
+  const survivalMaps = [];
   if (modesNode) {
     const coopNode = modesNode.find((m) => m.children && m.key.toLowerCase() === 'coop');
+    const versusNode = modesNode.find((m) => m.children && m.key.toLowerCase() === 'versus');
     if (coopNode) chapters = extractMissionChapters(coopNode.children);
+    if (chapters.length === 0 && versusNode) {
+      chapters = extractMissionChapters(versusNode.children);
+    }
     if (chapters.length === 0) {
       for (const m of modesNode) {
-        if (!m.children) continue;
+        if (!m.children || m.key.toLowerCase() === 'survival') continue;
         const found = extractMissionChapters(m.children);
         if (found.length > 0) {
           chapters = found;
@@ -352,11 +358,24 @@ function parseMissionKv(text) {
         }
       }
     }
+    for (const ch of chapters) campaignSet.add(ch.map.toLowerCase());
+    if (versusNode) {
+      for (const ch of extractMissionChapters(versusNode.children)) {
+        campaignSet.add(ch.map.toLowerCase());
+      }
+    }
+    const survivalNode = modesNode.find((m) => m.children && m.key.toLowerCase() === 'survival');
+    if (survivalNode) {
+      for (const ch of extractMissionChapters(survivalNode.children)) {
+        const lower = ch.map.toLowerCase();
+        if (!campaignSet.has(lower)) survivalMaps.push(lower);
+      }
+    }
   }
 
   const title = displayTitle || fallbackName || null;
-  if (!title && chapters.length === 0) return null;
-  return { title, chapters };
+  if (!title && chapters.length === 0 && survivalMaps.length === 0) return null;
+  return { title, chapters, survivalMaps };
 }
 
 async function readVpkEntryBytes(fh, st, headerSize, treeSize, tree, pos, preloadBytes, archiveIndex, entryOffset, entryLength, maxBytes) {
@@ -2099,6 +2118,7 @@ function createWorkshopService({
     enabled.sort((a, b) => a.file.localeCompare(b.file, 'en', { sensitivity: 'base' }));
     const entries = [];
     const globalChapterMap = new Map();
+    const globalSurvivalSet = new Set();
     let globalOrder = 0;
 
     for (const item of enabled) {
@@ -2118,10 +2138,16 @@ function createWorkshopService({
             globalOrder += 1;
           }
         }
+        for (const sv of m.survivalMaps || []) {
+          globalSurvivalSet.add(sv.toLowerCase());
+        }
       }
       if (Array.isArray(meta.maps) && meta.maps.length > 0) {
         entries.push({ item, meta, localChapterMap });
       }
+    }
+    for (const campaignMap of globalChapterMap.keys()) {
+      globalSurvivalSet.delete(campaignMap);
     }
 
     const byMap = new Map();
@@ -2144,6 +2170,11 @@ function createWorkshopService({
         const lower = mapName.toLowerCase();
         if (byMap.has(lower)) continue;
         const ch = localChapterMap.get(lower) || globalChapterMap.get(lower);
+        const survivalOnly = !ch && (
+          globalSurvivalSet.has(lower)
+          || /^(?:l4d2?_)?sv_/i.test(mapName)
+          || /_survival$/i.test(mapName)
+        );
         byMap.set(lower, {
           file: item.file,
           title,
@@ -2152,6 +2183,7 @@ function createWorkshopService({
           label: ch ? ch.label : null,
           order: ch ? ch.order : Number.MAX_SAFE_INTEGER,
           pendingRestart: Boolean(mapped && mapped.pendingRestart),
+          survivalOnly,
         });
       }
     }

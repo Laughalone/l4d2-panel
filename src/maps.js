@@ -107,6 +107,9 @@ function groupMaps(names, vpkIndex = null) {
       continue;
     }
     const vpkInfo = vpkIndex && typeof vpkIndex.get === 'function' ? vpkIndex.get(key) : null;
+    if (vpkInfo && vpkInfo.survivalOnly) {
+      continue;
+    }
     if (vpkInfo && vpkInfo.file) {
       const gKey = vpkInfo.file.toLowerCase();
       let bucket = vpkGroups.get(gKey);
