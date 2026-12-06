@@ -769,6 +769,30 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(afterGuidedSrc.json.sources['left4dhooks.smx'].lastCheck.status, 'up_to_date');
     assert.ok(afterGuidedSrc.json.sources['left4dhooks.smx'].lastCheck.checkedAt > 0);
 
+    // Locally modified .sp hash detection: CRLF-only change is NOT locallyModified, real edit IS locallyModified
+    const liveDhooksPath = path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'left4dhooks.sp');
+    await fs.writeFile(liveDhooksPath, dhooksSp.replace(/\n/g, '\r\n'));
+    const nextDhooksSp = dhooksSp.replace('1.174', '1.175');
+    const crlfStage = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-upload',
+      headers: authHeaders(),
+      body: JSON.stringify({ files: [{ name: 'left4dhooks.sp', base64: Buffer.from(nextDhooksSp).toString('base64') }] }),
+    });
+    assert.equal(crlfStage.status, 200);
+    assert.deepEqual(crlfStage.json.locallyModifiedFiles, []);
+
+    await fs.writeFile(liveDhooksPath, `${dhooksSp}\n// [CUSTOM] local tweak\n`);
+    const modStage = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-upload',
+      headers: authHeaders(),
+      body: JSON.stringify({ files: [{ name: 'left4dhooks.sp', base64: Buffer.from(nextDhooksSp).toString('base64') }] }),
+    });
+    assert.equal(modStage.status, 200);
+    assert.deepEqual(modStage.json.locallyModifiedFiles, ['addons/sourcemod/scripting/left4dhooks.sp']);
+    assert.equal(modStage.json.items.find((i) => i.baseName === 'left4dhooks.sp').locallyModified, true);
+
     // 11. Update check falls back to sourcemod.net/newstats.php by plugin name and detects 1.175 > 1.174
     const nsChk = await request(port, {
       method: 'POST',

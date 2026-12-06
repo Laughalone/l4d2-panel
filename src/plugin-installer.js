@@ -171,6 +171,10 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
+function normalizedTextHash(text) {
+  return sha256(Buffer.from(normalizeDiffText(text), 'utf8'));
+}
+
 function normalizePosix(rel) {
   return String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
 }
@@ -827,6 +831,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
           version: 1,
           sources: parsed.sources,
           catalogMatches: parsed.catalogMatches && typeof parsed.catalogMatches === 'object' ? parsed.catalogMatches : {},
+          fileBaselines: parsed.fileBaselines && typeof parsed.fileBaselines === 'object' ? parsed.fileBaselines : {},
           lastCheckedAt: parsed.lastCheckedAt || null,
         };
         return sourcesData;
@@ -836,7 +841,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         // Fall back to empty if unreadable
       }
     }
-    sourcesData = { version: 1, sources: {}, catalogMatches: {}, lastCheckedAt: null };
+    sourcesData = { version: 1, sources: {}, catalogMatches: {}, fileBaselines: {}, lastCheckedAt: null };
     return sourcesData;
   }
 
@@ -1400,6 +1405,8 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
   }
 
   async function buildSessionItems(rawFiles) {
+    const srcStore = await loadSourcesStore();
+    const baselines = (srcStore && srcStore.fileBaselines) || {};
     const spFiles = rawFiles.filter((f) => /\.sp$/i.test(f.sourceRel));
     const refs = extractSpReferences(spFiles);
     const items = [];
@@ -1436,8 +1443,17 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         }
       }
 
+      let locallyModified = false;
+      if (status === 'overwrite' && cls.category === 'sp' && cls.targetRel && existingText != null) {
+        const baseHash = baselines[cls.targetRel.toLowerCase()];
+        if (baseHash && normalizedTextHash(existingText) !== baseHash) {
+          locallyModified = true;
+        }
+      }
+
       const myinfo = cls.category === 'sp' && f.text ? parseMyInfo(f.text) : null;
       items.push({
+        locallyModified,
         id,
         sourceRel: normalizePosix(f.sourceRel),
         baseName: path.posix.basename(normalizePosix(f.sourceRel)),
@@ -1750,10 +1766,12 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         size: it.size,
         isText: it.isText,
         hasDiff: it.hasDiff,
+        locallyModified: Boolean(it.locallyModified),
         myinfo: it.myinfo,
       })),
       dependencies: session.dependencies,
       incImpact: session.incImpact,
+      locallyModifiedFiles: session.items.filter((it) => it.locallyModified && it.targetRel).map((it) => it.targetRel),
       compileResults: compileResults.map((r) => ({
         id: r.id,
         sourceRel: r.sourceRel,
@@ -2133,6 +2151,15 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
           const nowMs = nowFn();
           const nowIso = new Date(nowMs).toISOString();
           let dirty = false;
+          if (!store.fileBaselines || typeof store.fileBaselines !== 'object') {
+            store.fileBaselines = {};
+          }
+          for (const it of selectedItems) {
+            if (it.category === 'sp' && it.targetRel && it.text != null) {
+              store.fileBaselines[it.targetRel.toLowerCase()] = normalizedTextHash(it.text);
+              dirty = true;
+            }
+          }
           for (const smx of deployedPlugins) {
             const matchedSp = session.items.find((it) => it.category === 'sp' && it.baseName.replace(/\.sp$/i, '').toLowerCase() === smx.replace(/\.smx$/i, '').toLowerCase());
             const spName = (matchedSp && matchedSp.myinfo && matchedSp.myinfo.name) || null;

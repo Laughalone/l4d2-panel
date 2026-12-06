@@ -5,6 +5,9 @@
 
 ## Unreleased
 
+### 新增
+- **「本機已自改」輕量雜湊偵測提醒**：透過面板部署 `.sp` 原始碼時自動記錄正規化內容的 SHA-256 雜湊基準（忽略 CRLF／LF 與 BOM 差異）；下次更新若偵測到本機 `.sp` 與上次部署的原版不同，安裝預覽畫面會主動顯示警告橫幅與「本機已自改」標籤，提醒先檢視 Diff 再覆寫。
+
 ### 修正
 - **依賴檢查正確區分可選依賴（`#undef REQUIRE_PLUGIN` 與 `#tryinclude`）**：解析 `.sp` 時追蹤 `#undef REQUIRE_PLUGIN`／`#define REQUIRE_PLUGIN` 區塊與 `#tryinclude`，將標記為可選的執行期插件（例如 `mapchooser`、`updater`）分類為可選依賴而非缺少必要依賴，並在安裝預覽畫面明確標示「可選・非必要」與說明提示。
 - 修正透過安裝精靈部署／更新插件後，插件列表「上次檢查」時間未即時更新的問題：無論來源為 GitHub、AlliedModders 引導上傳或手動上傳，部署完成皆會同步寫入最新的 `lastCheck.checkedAt` 與 `up_to_date` 狀態並清除過期的來源庫「有更新」快取。

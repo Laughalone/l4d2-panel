@@ -7455,6 +7455,18 @@
     }
 
     // 3. Files table
+    const localModBox = $('pluginInstallLocalModBox');
+    if (localModBox) {
+      const modFiles = Array.isArray(sess.locallyModifiedFiles) ? sess.locallyModifiedFiles : [];
+      if (modFiles.length > 0) {
+        localModBox.hidden = false;
+        localModBox.textContent = `偵測到本機原始碼曾手動修改（${modFiles.join('、')}）。覆寫前建議先點「檢視 Diff」確認自改內容（部署前系統仍會自動備份舊檔）。`;
+      } else {
+        localModBox.hidden = true;
+        localModBox.textContent = '';
+      }
+    }
+
     const tbody = $('pluginInstallFilesBody');
     tbody.replaceChildren();
     const dirOptions = sess.targetDirOptions || [];
@@ -7540,6 +7552,13 @@
       badge.className = `badge ${kind}`;
       badge.textContent = label;
       tdStatus.appendChild(badge);
+      if (item.locallyModified) {
+        const modBadge = document.createElement('span');
+        modBadge.className = 'badge warn';
+        modBadge.textContent = '本機已自改';
+        modBadge.title = '此檔案與上次透過面板部署的原版內容不同';
+        tdStatus.appendChild(modBadge);
+      }
       tr.appendChild(tdStatus);
 
       const tdDiff = document.createElement('td');
