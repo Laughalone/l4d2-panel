@@ -27,6 +27,7 @@ const {
   parseSourceRepoUrl,
   parseGitHubAuthorReposHtml,
   matchAuthorRepoNamesForPlugin,
+  isCollectionRepoName,
 } = require('../src/plugin-installer');
 
 function makeZipBuffer(entries) {
@@ -1053,4 +1054,17 @@ test('parseSpIncludes distinguishes #undef REQUIRE_PLUGIN and #tryinclude as opt
   assert.equal(tryEntry.runtimeRequired, false);
   assert.equal(tryEntry.incRequired, false);
   assert.equal(tryEntry.optionalReason, 'tryinclude');
+});
+
+test('isCollectionRepoName and leading-hyphen L4D2 repo matching handle LuxLuma-style repos', () => {
+  assert.equal(isCollectionRepoName('Left-4-fix'), true);
+  assert.equal(isCollectionRepoName('L4D-small-plugins'), true);
+  assert.equal(isCollectionRepoName('L4D2-Plugins'), true);
+  assert.equal(isCollectionRepoName('spin-prompts'), false);
+
+  const matched = matchAuthorRepoNamesForPlugin(
+    ['spin-prompts', '-L4D2-Survivor_Legs', '-L4D2-M60_GrenadeLauncher_patches'],
+    { pluginRel: 'l4d2_survivor_legs.smx', myinfoName: '[L4D2] Survivor Legs' },
+  );
+  assert.deepEqual(matched, ['-L4D2-Survivor_Legs']);
 });

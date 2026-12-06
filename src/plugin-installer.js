@@ -498,7 +498,7 @@ function normalizePluginMatchName(raw) {
   s = s.replace(/\([^)]*\d[^)]*\)/g, ' ');
   s = s.replace(/\bv?\d+(?:\.\d+){1,3}[a-z]?\b/gi, ' ');
   s = s.replace(/\.smx$/i, '').replace(/\.sp$/i, '');
-  s = s.replace(/^(?:l4d2?|sm)[_-]+/i, '');
+  s = s.replace(/^[-_\s]+/, '').replace(/^(?:(?:l4d1?|l4d2|any|sm)[-_\s]+)+/i, '');
   s = s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   return s;
 }
@@ -805,6 +805,10 @@ function matchAuthorRepoNamesForPlugin(repoNames, { pluginRel = '', myinfoName =
   }
   scored.sort((a, b) => b.score - a.score || a.repoName.length - b.repoName.length);
   return scored.slice(0, 2).map((x) => x.repoName);
+}
+
+function isCollectionRepoName(repoName) {
+  return /(?:plugins?|pack|collection|left[-_]?4[-_]?fix|small[-_]?plugins|fixes|rework|stuff|addons|scripts)/i.test(String(repoName || ''));
 }
 
 function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups, rcon, audit, fetchImpl, now }) {
@@ -2722,10 +2726,13 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
             repoRec.repoCount = authorRepos.length;
             repoRec.lastError = null;
             let targetsToIndex = [];
-            if (authorRepos.length <= 8) {
+            if (authorRepos.length <= 20) {
               targetsToIndex = authorRepos;
             } else {
               const candSet = new Set();
+              for (const rName of authorRepos) {
+                if (isCollectionRepoName(rName)) candSet.add(rName);
+              }
               for (const { localItem, localMyInfo } of unlinkedItems) {
                 const matchedNames = matchAuthorRepoNamesForPlugin(authorRepos, {
                   pluginRel: localItem.binaryName,
@@ -2733,25 +2740,36 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
                 });
                 for (const name of matchedNames) candSet.add(name);
               }
-              targetsToIndex = Array.from(candSet).slice(0, 25);
+              targetsToIndex = Array.from(candSet).slice(0, 35);
             }
-            let totalSpFound = 0;
+            const uniqueTargets = [];
             for (const rName of targetsToIndex) {
               const rKey = `${repoRec.owner.toLowerCase()}/${rName.toLowerCase()}`;
               if (seenRepoKey.has(rKey)) continue;
               seenRepoKey.add(rKey);
-              try {
-                const subIdx = await indexSourceRepo({
-                  id: `${repoRec.id}/${rName.toLowerCase()}`,
-                  owner: repoRec.owner,
-                  repo: rName,
-                  ref: '',
-                  subpath: '',
-                });
+              uniqueTargets.push(rName);
+            }
+            let totalSpFound = 0;
+            const concurrency = 5;
+            for (let off = 0; off < uniqueTargets.length; off += concurrency) {
+              const batch = uniqueTargets.slice(off, off + concurrency);
+              const results = await Promise.all(batch.map(async (rName) => {
+                try {
+                  return await indexSourceRepo({
+                    id: `${repoRec.id}/${rName.toLowerCase()}`,
+                    owner: repoRec.owner,
+                    repo: rName,
+                    ref: '',
+                    subpath: '',
+                  });
+                } catch {
+                  return null;
+                }
+              }));
+              for (const subIdx of results) {
+                if (!subIdx) continue;
                 totalSpFound += subIdx.totalSp;
                 repoIndexes.push(subIdx);
-              } catch {
-                // Skip non-plugin or inaccessible individual repos under author
               }
             }
             repoRec.pluginCount = totalSpFound;
@@ -2889,4 +2907,5 @@ module.exports = {
   parseSourceRepoUrl,
   parseGitHubAuthorReposHtml,
   matchAuthorRepoNamesForPlugin,
+  isCollectionRepoName,
 };
