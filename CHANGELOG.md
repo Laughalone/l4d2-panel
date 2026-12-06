@@ -6,6 +6,7 @@
 ## Unreleased
 
 ### 修正
+- **依賴檢查正確區分可選依賴（`#undef REQUIRE_PLUGIN` 與 `#tryinclude`）**：解析 `.sp` 時追蹤 `#undef REQUIRE_PLUGIN`／`#define REQUIRE_PLUGIN` 區塊與 `#tryinclude`，將標記為可選的執行期插件（例如 `mapchooser`、`updater`）分類為可選依賴而非缺少必要依賴，並在安裝預覽畫面明確標示「可選・非必要」與說明提示。
 - 修正透過安裝精靈部署／更新插件後，插件列表「上次檢查」時間未即時更新的問題：無論來源為 GitHub、AlliedModders 引導上傳或手動上傳，部署完成皆會同步寫入最新的 `lastCheck.checkedAt` 與 `up_to_date` 狀態並清除過期的來源庫「有更新」快取。
 
 ## 1.0.41 - 2026-12-07

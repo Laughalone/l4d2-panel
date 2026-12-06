@@ -7394,7 +7394,7 @@
         }
         depsBox.appendChild(row);
       }
-      const okDeps = depItems.filter((d) => d.status === 'ok' || d.status === 'optional_missing');
+      const okDeps = depItems.filter((d) => d.status === 'ok' || d.status === 'optional_missing' || d.status === 'optional_missing_runtime');
       if (okDeps.length > 0) {
         const badgeRow = document.createElement('div');
         badgeRow.className = 'row wrap';
@@ -7402,15 +7402,29 @@
         label.className = 'muted small';
         label.textContent = '偵測到的依賴：';
         badgeRow.appendChild(label);
+        const optionalMissingNames = [];
         for (const d of okDeps) {
           const b = document.createElement('span');
-          b.className = d.status === 'ok' ? 'badge ok' : 'badge muted';
-          b.textContent = d.status === 'ok'
-            ? `${d.name}（${d.source === 'staged' ? '本次附帶' : '已安裝'}）`
-            : `${d.name}（可選未裝）`;
+          const isOpt = d.required === false || Boolean(d.optionalReason);
+          if (d.status === 'ok') {
+            b.className = 'badge ok';
+            const srcTxt = d.source === 'staged' ? '本次附帶' : '已安裝';
+            b.textContent = isOpt ? `${d.name}（可選・${srcTxt}）` : `${d.name}（${srcTxt}）`;
+          } else {
+            b.className = 'badge muted';
+            b.textContent = `${d.name}（可選・非必要）`;
+            optionalMissingNames.push(d.name);
+          }
+          if (d.message) b.title = d.message;
           badgeRow.appendChild(b);
         }
         depsBox.appendChild(badgeRow);
+        if (optionalMissingNames.length > 0) {
+          const optNote = document.createElement('p');
+          optNote.className = 'muted small';
+          optNote.textContent = `可選依賴（非必要）：${optionalMissingNames.join('、')} — 原始碼標記為 #undef REQUIRE_PLUGIN 或 #tryinclude，未安裝不影響使用。`;
+          depsBox.appendChild(optNote);
+        }
       }
     } else {
       depsBox.hidden = true;

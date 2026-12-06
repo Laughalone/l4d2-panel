@@ -334,25 +334,51 @@ function classifySingleFile(file, refs) {
 }
 
 function parseSpIncludes(text) {
-  const required = new Set();
-  const optional = new Set();
+  const required = new Map();
+  const optional = new Map();
   const stripped = String(text || '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\r\n]*/g, '');
-  const re = /^\s*#(include|tryinclude)\s*(?:<([^>\r\n]+)>|"([^"\r\n]+)")/gm;
-  let m;
-  while ((m = re.exec(stripped)) !== null) {
+  const lines = stripped.split(/\r?\n/);
+  let requirePlugin = true;
+
+  for (const line of lines) {
+    if (/^\s*#undef\s+REQUIRE_PLUGIN\b/.test(line)) {
+      requirePlugin = false;
+      continue;
+    }
+    if (/^\s*#define\s+REQUIRE_PLUGIN\b/.test(line)) {
+      requirePlugin = true;
+      continue;
+    }
+    const m = /^\s*#(include|tryinclude)\s*(?:<([^>\r\n]+)>|"([^"\r\n]+)")/.exec(line);
+    if (!m) continue;
     const directive = m[1];
     const raw = (m[2] || m[3] || '').trim().replace(/\\/g, '/');
     if (!raw) continue;
     const isAngle = Boolean(m[2]);
     const key = raw.replace(/\.inc$/i, '');
-    if (directive === 'tryinclude') optional.add(JSON.stringify({ name: key, isAngle }));
-    else required.add(JSON.stringify({ name: key, isAngle }));
+    const norm = key.toLowerCase();
+    const isTry = directive === 'tryinclude';
+    const entry = {
+      name: key,
+      isAngle,
+      incRequired: !isTry,
+      runtimeRequired: !isTry && requirePlugin,
+      optionalReason: isTry ? 'tryinclude' : (!requirePlugin ? 'undef_require_plugin' : null),
+    };
+    if (isTry || !requirePlugin) {
+      if (!required.has(norm) && !optional.has(norm)) {
+        optional.set(norm, entry);
+      }
+    } else {
+      optional.delete(norm);
+      required.set(norm, entry);
+    }
   }
   return {
-    required: [...required].map((s) => JSON.parse(s)),
-    optional: [...optional].map((s) => JSON.parse(s)),
+    required: [...required.values()],
+    optional: [...optional.values()],
   };
 }
 
@@ -1489,6 +1515,8 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       ];
       for (const entry of entries) {
         const normKey = entry.name.toLowerCase();
+        const incReq = entry.incRequired !== false;
+        const rtReq = entry.runtimeRequired !== false;
         if (seen.has(normKey)) {
           if (entry.required) seen.get(normKey).required = true;
           continue;
@@ -1501,12 +1529,15 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
           seen.set(normKey, {
             name: entry.name,
             required: entry.required,
-            status: entry.required ? 'missing_inc' : 'optional_missing',
+            optionalReason: entry.optionalReason || null,
+            status: incReq ? 'missing_inc' : 'optional_missing',
             source: null,
             runtimePlugin: null,
-            message: entry.required
-              ? `缺少必要標頭檔 ${entry.name}.inc（若此依賴本身為插件，請先導入該依賴插件與其 .sp/.smx）`
-              : `可選標頭檔 ${entry.name}.inc 未安裝（#tryinclude）`,
+            message: !incReq
+              ? `${entry.name} 為可選依賴（#tryinclude），未安裝不影響編譯與執行`
+              : (entry.optionalReason === 'undef_require_plugin'
+                ? `缺少編譯用標頭檔 ${entry.name}.inc（來源標記為 #undef REQUIRE_PLUGIN 可選執行期依賴，編譯仍需此 .inc，執行期不需安裝對應插件）`
+                : `缺少必要標頭檔 ${entry.name}.inc（若此依賴本身為插件，請先導入該依賴插件與其 .sp/.smx）`),
           });
           continue;
         }
@@ -1515,15 +1546,19 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         if (sharedSmx) {
           const rt = await checkPluginRuntimeStatus(sharedSmx, selectedSpBases);
           if (!rt.installed || !rt.enabled) {
+            const reasonTag = entry.optionalReason === 'tryinclude' ? '#tryinclude' : '#undef REQUIRE_PLUGIN';
             seen.set(normKey, {
               name: entry.name,
-              required: entry.required,
-              status: entry.required ? 'missing_runtime_plugin' : 'optional_missing_runtime',
+              required: rtReq,
+              optionalReason: entry.optionalReason || null,
+              status: rtReq ? 'missing_runtime_plugin' : 'optional_missing_runtime',
               source: stagedHit ? 'staged' : 'local',
               runtimePlugin: sharedSmx,
-              message: rt.installed
-                ? `${entry.name}.inc 需要執行期插件 ${sharedSmx}（目前已停用），建議先啟用或更新該依賴插件`
-                : `${entry.name}.inc 需要執行期插件 ${sharedSmx}，但伺服器尚未安裝，建議先導入該依賴插件`,
+              message: !rtReq
+                ? `${entry.name} 為可選依賴（${reasonTag}，非必要），執行期插件 ${sharedSmx} ${rt.installed ? '目前已停用' : '尚未安裝'}，可略過`
+                : (rt.installed
+                  ? `${entry.name}.inc 需要執行期插件 ${sharedSmx}（目前已停用），建議先啟用或更新該依賴插件`
+                  : `${entry.name}.inc 需要執行期插件 ${sharedSmx}，但伺服器尚未安裝，建議先導入該依賴插件`),
             });
             continue;
           }
@@ -1532,6 +1567,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         seen.set(normKey, {
           name: entry.name,
           required: entry.required,
+          optionalReason: entry.optionalReason || null,
           status: 'ok',
           source: stagedHit ? 'staged' : 'local',
           runtimePlugin: sharedSmx || null,

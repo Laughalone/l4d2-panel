@@ -15,6 +15,7 @@ const {
   parseSourceUrl,
   parseAlliedModdersHtml,
   classifySingleFile,
+  parseSpIncludes,
   extractSharedPluginFile,
   classifyIncDiff,
   normalizePluginMatchName,
@@ -1005,4 +1006,27 @@ test('formatDiff supports myers, patience, and lcs algorithms including large he
   assert.equal(patRes.algorithm, 'patience');
   assert.equal(patRes.lines.filter((l) => l.type === 'del').length, 2);
   assert.equal(patRes.lines.filter((l) => l.type === 'add').length, 2);
+});
+
+test('parseSpIncludes distinguishes #undef REQUIRE_PLUGIN and #tryinclude as optional dependencies', () => {
+  const sp = [
+    '#include <sourcemod>',
+    '#undef REQUIRE_PLUGIN',
+    '#include <mapchooser>',
+    '#include <updater>',
+    '#define REQUIRE_PLUGIN',
+    '#include <left4dhooks>',
+    '#tryinclude <optional_ext>',
+  ].join('\n');
+  const parsed = parseSpIncludes(sp);
+  assert.deepEqual(parsed.required.map((e) => e.name), ['sourcemod', 'left4dhooks']);
+  assert.deepEqual(parsed.optional.map((e) => e.name), ['mapchooser', 'updater', 'optional_ext']);
+  const mapEntry = parsed.optional.find((e) => e.name === 'mapchooser');
+  assert.equal(mapEntry.runtimeRequired, false);
+  assert.equal(mapEntry.incRequired, true);
+  assert.equal(mapEntry.optionalReason, 'undef_require_plugin');
+  const tryEntry = parsed.optional.find((e) => e.name === 'optional_ext');
+  assert.equal(tryEntry.runtimeRequired, false);
+  assert.equal(tryEntry.incRequired, false);
+  assert.equal(tryEntry.optionalReason, 'tryinclude');
 });
