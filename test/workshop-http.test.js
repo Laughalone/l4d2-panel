@@ -658,7 +658,7 @@ test('HTTP workshop jobs: new download while running, update blocked while runni
     const onDisk2 = await fs.readFile(path.join(env.addons, '3001.vpk'));
     assert.deepEqual(onDisk2, vpkV2);
     assert.equal(env.ctx.workshop.mapping.get('3001.vpk').timeUpdated, 1700000999);
-    assert.equal(env.getMapInvalidateCount(), 2);
+    assert.equal(env.getMapInvalidateCount(), 3);
 
     // 4. steamcmd failure -> falls back to file_url (method: 'file_url')
     runnerMode = 'fail';

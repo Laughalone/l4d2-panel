@@ -1508,6 +1508,7 @@ function createWorkshopService({
       }
     }
     lastCheck = checkedAt;
+    invalidateMapCache();
     const updatedItems = await listItems();
     const updatesAvailable = updatedItems.filter((item) => item.update && item.update.available).length;
     return {
@@ -2096,33 +2097,53 @@ function createWorkshopService({
   async function getMapIndex() {
     const enabled = await listVpkDir(addonsDir);
     enabled.sort((a, b) => a.file.localeCompare(b.file, 'en', { sensitivity: 'base' }));
-    const byMap = new Map();
+    const entries = [];
+    const globalChapterMap = new Map();
+    let globalOrder = 0;
+
     for (const item of enabled) {
       const meta = await catalogMetaCache.get(item.abs, item.size, item.mtimeMs);
-      if (!meta || !Array.isArray(meta.maps) || meta.maps.length === 0) continue;
+      if (!meta) continue;
+      const localChapterMap = new Map();
+      let localOrder = 0;
+      for (const m of meta.missions || []) {
+        for (const ch of m.chapters || []) {
+          const lower = ch.map.toLowerCase();
+          if (!localChapterMap.has(lower)) {
+            localChapterMap.set(lower, { label: ch.label || null, order: localOrder });
+            localOrder += 1;
+          }
+          if (!globalChapterMap.has(lower)) {
+            globalChapterMap.set(lower, { label: ch.label || null, order: globalOrder });
+            globalOrder += 1;
+          }
+        }
+      }
+      if (Array.isArray(meta.maps) && meta.maps.length > 0) {
+        entries.push({ item, meta, localChapterMap });
+      }
+    }
+
+    const byMap = new Map();
+    for (const { item, meta, localChapterMap } of entries) {
       const mapped = mapping.get(item.file);
       const inferredId = inferWorkshopId(item.file);
       const workshopId = (mapped && mapped.publishedfileid) || inferredId || null;
       const workshopUrl = workshopId
         ? `https://steamcommunity.com/sharedfiles/filedetails/?id=${workshopId}`
         : null;
+      const cachedRemote = workshopId ? checkCache.get(workshopId) : null;
+      const workshopTitle = (mapped && mapped.title)
+        || (cachedRemote && !cachedRemote.removed && cachedRemote.title)
+        || null;
+      const addonTitle = (meta.addonInfo && meta.addonInfo.title) || null;
       const missionTitle = meta.missions && meta.missions.length > 0 ? meta.missions[0].title : null;
-      const title = (meta.addonInfo && meta.addonInfo.title) || missionTitle || item.file;
-      const chapterMap = new Map();
-      let orderCounter = 0;
-      for (const m of meta.missions || []) {
-        for (const ch of m.chapters || []) {
-          const lower = ch.map.toLowerCase();
-          if (!chapterMap.has(lower)) {
-            chapterMap.set(lower, { label: ch.label || null, order: orderCounter });
-            orderCounter += 1;
-          }
-        }
-      }
+      const title = workshopTitle || addonTitle || missionTitle || item.file;
+
       for (const mapName of meta.maps) {
         const lower = mapName.toLowerCase();
         if (byMap.has(lower)) continue;
-        const ch = chapterMap.get(lower);
+        const ch = localChapterMap.get(lower) || globalChapterMap.get(lower);
         byMap.set(lower, {
           file: item.file,
           title,

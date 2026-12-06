@@ -550,3 +550,94 @@ test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled wor
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('multi-part workshop VPKs prefer workshop title (with part label) and share missions chapter labels across parts', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-maps-multipart-'));
+  try {
+    const game = path.join(root, 'game');
+    const panel = path.join(root, 'panel');
+    await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+    await fs.mkdir(path.join(panel, 'data'), { recursive: true });
+
+    // Part 1 holds missions/earlydays.txt, Part 3 holds maps/earlydays1.bsp without missions/*.txt
+    await fs.writeFile(path.join(game, 'addons', '3560880001.vpk'), buildTestVpk([
+      {
+        ext: 'txt',
+        dir: 'missions',
+        name: 'earlydays',
+        data: '"mission" { "DisplayTitle" "Early Days" "modes" { "coop" { "1" { "Map" "earlydays1" "DisplayName" "第一章：序幕" } } } }',
+      },
+    ]));
+    await fs.writeFile(path.join(game, 'addons', '3560886975.vpk'), buildTestVpk([
+      { ext: 'txt', dir: ' ', name: 'addoninfo', data: '"AddonInfo"\n{\n  "addontitle" "Early Days"\n}\n' },
+      { ext: 'bsp', dir: 'maps', name: 'earlydays1', data: 'bsp1' },
+    ]));
+
+    await fs.writeFile(path.join(panel, 'data', 'workshop-maps.json'), JSON.stringify({
+      version: 1,
+      items: {
+        '3560886975.vpk': {
+          file: '3560886975.vpk',
+          publishedfileid: '3560886975',
+          title: 'Early Days PART 3/6',
+          timeUpdated: 100,
+          installedAt: '2026-12-06T00:00:00Z',
+          installedBy: 'admin',
+        },
+      },
+    }));
+
+    const config = loadConfig({
+      panelRoot: panel,
+      skipEnv: true,
+      quiet: true,
+      overrides: {
+        host: '127.0.0.1',
+        port: 0,
+        server: {
+          root: game,
+          gameDir: game,
+          rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+        },
+        dataDir: path.join(panel, 'data'),
+        stagingDir: path.join(panel, 'staging'),
+      },
+    });
+    const ctx = await buildContext(config, {
+      rconExecImpl: async () => 'PENDING: (fs) earlydays1.bsp\n',
+    });
+    await ctx.users.setPassword('admin', 'correcthorsebattery');
+    const { server } = await listen(ctx);
+    const port = server.address().port;
+    const jar = {};
+    try {
+      const setup = await request(port, { path: '/api/setup-status' });
+      cookieJar(setup, jar);
+      const login = await request(port, {
+        method: 'POST',
+        path: '/api/login',
+        headers: {
+          'content-type': 'application/json',
+          cookie: cookieHeader(jar),
+          'x-csrf-token': jar.l4d2_csrf,
+        },
+        body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+      });
+      cookieJar(login, jar);
+      const res = await request(port, { path: '/api/maps', headers: { cookie: cookieHeader(jar) } });
+      assert.equal(res.status, 200);
+      assert.equal(res.json.groups.length, 1);
+      assert.equal(res.json.groups[0].title, 'Early Days PART 3/6');
+      assert.deepEqual(res.json.groups[0].maps, [{ name: 'earlydays1', label: '第一章：序幕' }]);
+    } finally {
+      ctx.publicStatus.stop();
+      ctx.tls.stop();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
