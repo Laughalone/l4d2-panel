@@ -527,7 +527,7 @@
             </div>
             <label for="workshopSteamcmdPath">steamcmd 執行檔路徑</label>
             <div class="row workshop-input-row">
-              <input id="workshopSteamcmdPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="D:\l4d2_new_server\steamcmd.exe">
+              <input id="workshopSteamcmdPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="C:\steamcmd\steamcmd.exe">
               <button id="workshopSteamcmdSaveBtn" class="ghost" type="submit">儲存</button>
             </div>
             <p class="muted small">下載與更新工作坊地圖時優先呼叫此 steamcmd；若失敗且項目提供 Steam 檔案網址，會自動改用備援下載。</p>
@@ -541,6 +541,25 @@
             </div>
             <p class="muted small">新地圖可在伺服器執行中下載，但需重新啟動伺服器才會載入（換圖不會載入新的 VPK）；更新、啟用、停用、刪除需要先停止伺服器。</p>
           </form>
+
+          <div class="card workshop-card stack">
+            <h3>匯入工作坊合集（批次下載）</h3>
+            <form id="workshopCollectionForm" class="row workshop-input-row">
+              <input id="workshopCollectionInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊合集（Collection）網址或 ID">
+              <button id="workshopCollectionInspectBtn" class="ghost" type="submit">解析合集</button>
+            </form>
+            <p id="workshopCollectionError" class="form-error" hidden></p>
+            <div id="workshopCollectionPreview" class="stack" hidden>
+              <div class="section-head">
+                <strong id="workshopCollectionTitle"></strong>
+                <div class="row wrap">
+                  <button id="workshopCollectionSelectUninstalled" class="ghost small-btn" type="button">勾選全部未安裝</button>
+                  <button id="workshopCollectionDownloadBtn" class="primary small-btn" type="button">批次下載已勾選項目</button>
+                </div>
+              </div>
+              <div id="workshopCollectionList" class="stack"></div>
+            </div>
+          </div>
 
           <div id="workshopJobCard" class="card workshop-card" hidden>
             <div class="section-head">
@@ -737,6 +756,21 @@
               </div>
             </form>
             <p id="serverBackupError" class="form-error" hidden></p>
+          </div>
+
+          <div class="card stack">
+            <div class="section-head">
+              <h3>視覺化 server.cfg 常用設定</h3>
+              <button id="serverCfgReloadBtn" class="ghost small-btn" type="button">重新讀取</button>
+            </div>
+            <p class="muted small">無損更新 <code>cfg/server.cfg</code> 內的常用參數（自動保留原檔註解、空行與其他自訂指令，儲存前自動備份）。如需編輯進階指令，可至「檔案」分頁開啟純文字編輯。</p>
+            <form id="serverCfgForm" class="stack">
+              <div id="serverCfgFields" class="launch-grid"></div>
+              <p id="serverCfgError" class="form-error" hidden></p>
+              <div class="row wrap">
+                <button id="serverCfgSaveBtn" class="primary" type="submit">備份並儲存 server.cfg</button>
+              </div>
+            </form>
           </div>
 
           <div class="card stack">

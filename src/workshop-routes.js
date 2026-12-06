@@ -42,6 +42,28 @@ function registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requir
     }
   }));
 
+  api.post('/workshop/collection/inspect', wrap(async (req, res) => {
+    const input = req.body?.input;
+    const data = await ctx.workshop.inspectCollection(input);
+    res.json({ ok: true, ...data });
+  }));
+
+  api.post('/workshop/collection/download', wrap(async (req, res) => {
+    const ids = req.body?.ids;
+    try {
+      requireConfirm(req.body);
+      const started = await ctx.workshop.startDownloadBatch({
+        ids,
+        user: req.user.username,
+        ip: clientIp(req),
+      });
+      res.json({ ok: true, ...started });
+    } catch (err) {
+      await record(req, 'workshop.download', false, { batch: true, code: err.code || 'DOWNLOAD' });
+      throw err;
+    }
+  }));
+
   api.post('/workshop/download', wrap(async (req, res) => {
     const input = req.body?.input;
     try {

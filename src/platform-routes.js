@@ -108,6 +108,27 @@ function registerPlatformRoutes(api, ctx, { record, wrap }) {
     });
     res.json({ ok: true, job });
   }));
+
+  function ensureServerCfg() {
+    if (!ctx.serverCfg) {
+      throw new PanelError('server.cfg 管理服務未啟用。', 'UNAVAILABLE', 503);
+    }
+    return ctx.serverCfg;
+  }
+
+  api.get('/server-cfg', wrap(async (req, res) => {
+    const svc = ensureServerCfg();
+    const isOwner = Boolean(req.user && req.user.role === 'owner');
+    const data = await svc.read({ includeSecrets: isOwner });
+    res.json({ ok: true, ...data });
+  }));
+
+  api.post('/server-cfg', requireOwner, wrap(async (req, res) => {
+    const svc = ensureServerCfg();
+    const values = req.body?.values;
+    const data = await svc.save(values, { user: req.user.username });
+    res.json(data);
+  }));
 }
 
 module.exports = { registerPlatformRoutes };

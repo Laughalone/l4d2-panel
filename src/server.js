@@ -17,6 +17,7 @@ const { createPluginInstaller } = require('./plugin-installer');
 const { createServerBackupService } = require('./server-backup');
 const { createPlatformManager } = require('./platform-manager');
 const { createServerInstallService } = require('./server-install');
+const { createServerCfgService } = require('./server-cfg');
 const { createEditLockStore } = require('./edit-locks');
 const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
@@ -208,6 +209,11 @@ async function buildContext(config, extras = {}) {
     runner: extras.serverInstallRunner,
     now: extras.serverInstallNow,
   });
+  const serverCfg = extras.serverCfg || createServerCfgService({
+    paths,
+    backups,
+    audit,
+  });
   const runtime = extras.runtime || createServerRuntime({
     launch,
     killer,
@@ -247,6 +253,7 @@ async function buildContext(config, extras = {}) {
     serverBackup,
     platformManager,
     serverInstall,
+    serverCfg,
     editLocks,
     files,
     logs,

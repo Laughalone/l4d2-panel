@@ -1106,7 +1106,7 @@
       loadFileRoots();
     }
     if (view === 'logs') loadLogList();
-    if (view === 'maintenance') { loadServerInstallStatus(); loadPlatformStatus(); loadServerBackups(); }
+    if (view === 'maintenance') { loadServerInstallStatus(); loadPlatformStatus(); loadServerCfg(); loadServerBackups(); }
     if (view === 'tls') loadTls();
     if (view === 'accounts') loadAccounts();
     if (view === 'audit') loadAudit();
@@ -8726,27 +8726,25 @@
           const item = queue[i];
           if (prog) prog.textContent = `正在補下載（${i + 1} / ${queue.length}）：${item.title || item.publishedfileid}…`;
           try {
-            const started = await api('/api/workshop/download', {
+            await api('/api/workshop/download', {
               method: 'POST',
-              body: { input: String(item.publishedfileid) },
+              body: { input: String(item.publishedfileid), confirm: true },
             });
-            const jobId = started && started.job && started.job.id;
-            if (jobId) {
-              for (let poll = 0; poll < 360; poll += 1) {
-                await new Promise((r) => setTimeout(r, 1500));
-                const st = await api(`/api/workshop/jobs/${encodeURIComponent(jobId)}`);
-                const job = st && st.job;
-                if (!job || job.status === 'done') {
-                  okCount += 1;
-                  if (item.enabled === false && job && job.file) {
-                    await api('/api/workshop/disable', { method: 'POST', body: { file: job.file } }).catch(() => {});
-                  }
-                  break;
+            for (let poll = 0; poll < 360; poll += 1) {
+              await new Promise((r) => setTimeout(r, 1500));
+              const st = await api('/api/workshop/job');
+              const job = st && st.job;
+              if (!job || job.state === 'done') {
+                okCount += 1;
+                const dlFile = job && job.result && job.result.file;
+                if (item.enabled === false && dlFile) {
+                  await api('/api/workshop/disable', { method: 'POST', body: { file: dlFile, confirm: true } }).catch(() => {});
                 }
-                if (job.status === 'failed') {
-                  failCount += 1;
-                  break;
-                }
+                break;
+              }
+              if (job.state === 'failed') {
+                failCount += 1;
+                break;
               }
             }
           } catch {
@@ -9131,6 +9129,200 @@
         errEl.hidden = false;
       } finally {
         btn.disabled = false;
+      }
+    });
+  }
+
+
+  // --- Workshop Collection Batch Download (Phase 4) ---
+  let workshopCollectionItems = [];
+
+  function renderWorkshopCollection(data) {
+    workshopCollectionItems = Array.isArray(data && data.items) ? data.items : [];
+    const preview = $('workshopCollectionPreview');
+    const titleEl = $('workshopCollectionTitle');
+    const listEl = $('workshopCollectionList');
+    if (!preview || !titleEl || !listEl) return;
+    if (workshopCollectionItems.length === 0) {
+      preview.hidden = true;
+      return;
+    }
+    preview.hidden = false;
+    const installedCount = workshopCollectionItems.filter((i) => i.installed).length;
+    titleEl.textContent = `${data.title || '工作坊合集'}（共 ${workshopCollectionItems.length} 項，已安裝 ${installedCount} 項）`;
+    listEl.replaceChildren();
+    for (const item of workshopCollectionItems) {
+      const label = document.createElement('label');
+      label.className = 'check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'ws-coll-cb';
+      cb.value = item.publishedfileid;
+      cb.checked = !item.installed;
+      const text = document.createElement('span');
+      const sz = item.fileSize ? ` · ${formatBytesCompact(item.fileSize)}` : '';
+      text.textContent = `${item.title} (${item.publishedfileid}${sz})`;
+      label.append(cb, text);
+      if (item.installed) {
+        const b = document.createElement('span');
+        b.className = 'badge ok';
+        b.textContent = '已安裝';
+        label.appendChild(b);
+      }
+      listEl.appendChild(label);
+    }
+  }
+
+  if ($('workshopCollectionForm')) {
+    $('workshopCollectionForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('workshopCollectionInput').value.trim();
+      const errEl = $('workshopCollectionError');
+      errEl.hidden = true;
+      if (!input) return;
+      const btn = $('workshopCollectionInspectBtn');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '解析中…';
+      try {
+        const data = await api('/api/workshop/collection/inspect', { method: 'POST', body: { input } });
+        renderWorkshopCollection(data);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($('workshopCollectionSelectUninstalled')) {
+    $('workshopCollectionSelectUninstalled').addEventListener('click', () => {
+      const byId = new Map(workshopCollectionItems.map((i) => [i.publishedfileid, i]));
+      document.querySelectorAll('.ws-coll-cb').forEach((cb) => {
+        const it = byId.get(cb.value);
+        cb.checked = Boolean(it && !it.installed);
+      });
+    });
+  }
+  if ($('workshopCollectionDownloadBtn')) {
+    $('workshopCollectionDownloadBtn').addEventListener('click', async () => {
+      const ids = Array.from(document.querySelectorAll('.ws-coll-cb:checked')).map((cb) => cb.value);
+      if (ids.length === 0) {
+        toast('請先勾選至少一個工作坊項目。', 'warn');
+        return;
+      }
+      const btn = $('workshopCollectionDownloadBtn');
+      btn.disabled = true;
+      try {
+        const data = await api('/api/workshop/collection/download', {
+          method: 'POST',
+          body: { ids, confirm: true },
+        });
+        if (data && data.job && typeof renderWorkshopJob === 'function') {
+          renderWorkshopJob(data.job);
+          if (typeof startWorkshopJobPoll === 'function') startWorkshopJobPoll();
+        }
+        toast(`已排入批次下載（共 ${ids.length} 項）。`, 'ok');
+      } catch (err) {
+        toast(err.message, 'bad');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+
+  // --- Visual server.cfg Editor (Phase 5) ---
+  let serverCfgFieldsMeta = [];
+
+  function renderServerCfgForm(data) {
+    const box = $('serverCfgFields');
+    if (!box) return;
+    serverCfgFieldsMeta = Array.isArray(data && data.fields) ? data.fields : [];
+    const values = (data && data.values) || {};
+    box.replaceChildren();
+    for (const f of serverCfgFieldsMeta) {
+      const wrap = document.createElement('div');
+      wrap.className = 'stack';
+      const label = document.createElement('label');
+      const inputId = `srvCfg_${f.key}`;
+      label.setAttribute('for', inputId);
+      label.textContent = `${f.label} (${f.key})`;
+      wrap.appendChild(label);
+
+      if (f.type === 'bool') {
+        const sel = document.createElement('select');
+        sel.id = inputId;
+        sel.dataset.cfgKey = f.key;
+        const opts = [
+          ['', '（維持未設定）'],
+          ['0', '0（關閉）'],
+          ['1', '1（開啟）'],
+        ];
+        for (const [val, txt] of opts) {
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = txt;
+          sel.appendChild(opt);
+        }
+        sel.value = values[f.key] === '0' || values[f.key] === '1' ? values[f.key] : '';
+        wrap.appendChild(sel);
+      } else {
+        const inp = document.createElement('input');
+        inp.id = inputId;
+        inp.dataset.cfgKey = f.key;
+        inp.type = f.type === 'password' ? 'password' : 'text';
+        inp.autocomplete = 'off';
+        inp.spellcheck = false;
+        inp.value = values[f.key] || '';
+        if (f.key === 'rcon_password' && data.hasRconPassword) {
+          inp.placeholder = '已設定（留空表示不變更）';
+        }
+        wrap.appendChild(inp);
+      }
+      box.appendChild(wrap);
+    }
+  }
+
+  async function loadServerCfg() {
+    if (!canEditFiles()) return;
+    try {
+      const data = await api('/api/server-cfg');
+      renderServerCfgForm(data);
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'bad');
+    }
+  }
+
+  if ($('serverCfgReloadBtn')) {
+    $('serverCfgReloadBtn').addEventListener('click', loadServerCfg);
+  }
+  if ($('serverCfgForm')) {
+    $('serverCfgForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!canEditFiles()) return;
+      const errEl = $('serverCfgError');
+      errEl.hidden = true;
+      const values = {};
+      document.querySelectorAll('#serverCfgFields [data-cfg-key]').forEach((el) => {
+        const key = el.dataset.cfgKey;
+        if (key) values[key] = el.value;
+      });
+      const btn = $('serverCfgSaveBtn');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '儲存中…';
+      try {
+        const data = await api('/api/server-cfg', { method: 'POST', body: { values } });
+        renderServerCfgForm(data);
+        toast('已備份並儲存 cfg/server.cfg。', 'ok');
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
       }
     });
   }

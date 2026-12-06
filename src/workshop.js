@@ -14,6 +14,7 @@ const DEFAULT_STEAMCMD_PATH = '';
 const L4D2_APP_ID = 550;
 const VPK_MAGIC = 0x55aa1234;
 const STEAM_API_URL = 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/';
+const STEAM_COLLECTION_API_URL = 'https://api.steampowered.com/ISteamRemoteStorage/GetCollectionDetails/v1/';
 const STEAM_API_TIMEOUT_MS = 15000;
 const STEAM_API_MAX_BYTES = 4 * 1024 * 1024;
 const STEAM_API_BATCH_SIZE = 100;
@@ -654,6 +655,63 @@ function normalizeRawDetail(raw) {
     fileType: raw.file_type != null ? Number(raw.file_type) : 0,
     hcontentFile: typeof raw.hcontent_file === 'string' ? raw.hcontent_file.trim() : '',
   };
+}
+
+
+async function fetchCollectionChildren(collectionId, { fetchImpl = global.fetch, timeoutMs = STEAM_API_TIMEOUT_MS } = {}) {
+  const cid = String(collectionId || '').trim();
+  if (!/^\d{1,20}$/.test(cid)) {
+    throw new PanelError('請輸入有效的工作坊合集網址或 ID。', 'WORKSHOP_ID', 400);
+  }
+  const params = new URLSearchParams();
+  params.set('collectioncount', '1');
+  params.set('publishedfileids[0]', cid);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetchImpl(STEAM_COLLECTION_API_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    throw new PanelError(`無法連線至 Steam 合集 API（${err.message || '網路錯誤'}）。`, 'STEAM_API', 502);
+  }
+  clearTimeout(timer);
+  if (!res.ok) {
+    throw new PanelError(`Steam 合集 API 回應失敗（HTTP ${res.status}）。`, 'STEAM_API', 502);
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw new PanelError('Steam 合集 API 回傳格式無效。', 'STEAM_API', 502);
+  }
+  const list = data && data.response && Array.isArray(data.response.collectiondetails)
+    ? data.response.collectiondetails
+    : [];
+  const col = list[0];
+  if (!col || Number(col.result) !== 1 || !Array.isArray(col.children) || col.children.length === 0) {
+    throw new PanelError('找不到公開的 Steam 工作坊合集，或該合集內沒有任何項目。', 'COLLECTION_EMPTY', 404);
+  }
+  const seen = new Set();
+  const childIds = [];
+  for (const ch of col.children) {
+    const pid = ch && ch.publishedfileid != null ? String(ch.publishedfileid).trim() : '';
+    if (!/^\d{1,20}$/.test(pid) || seen.has(pid)) continue;
+    if (ch.filetype != null && Number(ch.filetype) !== 0) continue;
+    seen.add(pid);
+    childIds.push(pid);
+    if (childIds.length >= 200) break;
+  }
+  if (childIds.length === 0) {
+    throw new PanelError('此合集內沒有可下載的工作坊項目。', 'COLLECTION_EMPTY', 404);
+  }
+  return childIds;
 }
 
 function validateWorkshopDetail(detail) {
@@ -2317,6 +2375,146 @@ function createWorkshopService({
     return getJobSnapshot();
   }
 
+
+  async function inspectCollection(input) {
+    const collectionId = parseWorkshopId(input);
+    const childIds = await fetchCollectionChildren(collectionId, { fetchImpl, timeoutMs: apiTimeoutMs });
+    const detailsMap = await fetchWorkshopDetails([collectionId, ...childIds], { fetchImpl, timeoutMs: apiTimeoutMs });
+    const colDetail = detailsMap.get(collectionId);
+    const existing = await listItems();
+    const installedPids = new Set(existing.map((it) => it.publishedfileid).filter(Boolean));
+
+    const items = [];
+    for (const pid of childIds) {
+      const d = detailsMap.get(pid);
+      if (!d || Number(d.result) !== 1) continue;
+      const appId = Number(d.consumerAppId != null ? d.consumerAppId : d.consumer_app_id) || 0;
+      if (appId !== L4D2_APP_ID) continue;
+      items.push({
+        publishedfileid: pid,
+        title: typeof d.title === 'string' && d.title.trim() ? d.title.trim() : `工作坊項目 ${pid}`,
+        fileSize: Number(d.fileSize != null ? d.fileSize : d.file_size) || 0,
+        timeUpdated: Number(d.timeUpdated != null ? d.timeUpdated : d.time_updated) || 0,
+        installed: installedPids.has(pid),
+      });
+    }
+    if (items.length === 0) {
+      throw new PanelError('此合集內沒有可用的 Left 4 Dead 2 工作坊項目。', 'COLLECTION_EMPTY', 404);
+    }
+    return {
+      collectionId,
+      title: (colDetail && typeof colDetail.title === 'string' && colDetail.title.trim()) || `合集 ${collectionId}`,
+      totalChildren: childIds.length,
+      items,
+    };
+  }
+
+  async function startDownloadBatch({ ids, user, ip }) {
+    if (isJobActive()) {
+      throw new PanelError('目前已有工作坊下載或更新任務正在執行，請稍候完成。', 'JOB_RUNNING', 409);
+    }
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new PanelError('請選擇至少一個要下載的工作坊項目。', 'WORKSHOP_BATCH_EMPTY', 400);
+    }
+    const cleanIds = [];
+    const seen = new Set();
+    for (const raw of ids) {
+      const pid = parseWorkshopId(String(raw || ''));
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      cleanIds.push(pid);
+      if (cleanIds.length >= 50) break;
+    }
+
+    const jobId = crypto.randomBytes(8).toString('hex');
+    const job = {
+      id: jobId,
+      kind: 'download',
+      publishedfileid: cleanIds[0],
+      title: `批次下載（共 ${cleanIds.length} 項）`,
+      state: 'queued',
+      step: `準備下載 ${cleanIds.length} 個工作坊項目…`,
+      log: [],
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      result: null,
+      error: null,
+      errorCode: null,
+    };
+    currentJob = job;
+
+    currentJobPromise = Promise.resolve().then(async () => {
+      job.state = 'running';
+      const downloaded = [];
+      const failed = [];
+      try {
+        const detailsMap = await fetchWorkshopDetails(cleanIds, { fetchImpl, timeoutMs: apiTimeoutMs });
+        for (let idx = 0; idx < cleanIds.length; idx += 1) {
+          const pid = cleanIds[idx];
+          const rawDet = detailsMap.get(pid);
+          const title = (rawDet && rawDet.title) || pid;
+          job.publishedfileid = pid;
+          job.step = `正在下載第 ${idx + 1} / ${cleanIds.length} 項：${title}`;
+          appendJobLog(job, `=== 下載 (${idx + 1}/${cleanIds.length}) ${title} (${pid}) ===`);
+          try {
+            const details = validateWorkshopDetail(rawDet);
+            const targetFile = `${pid}.vpk`;
+            const res = await executeSingleDownload({
+              job,
+              details,
+              targetFile,
+              targetDir: addonsDir,
+              isUpdate: false,
+              user,
+            });
+            downloaded.push({ file: res.file, method: res.method, publishedfileid: pid });
+            await writeAuditSafe({
+              user,
+              ip,
+              action: 'workshop.download',
+              ok: true,
+              detail: { publishedfileid: pid, file: res.file, method: res.method, batch: true },
+            });
+          } catch (err) {
+            failed.push({ publishedfileid: pid, error: err.message, code: err.code || 'DOWNLOAD_FAILED' });
+            appendJobLog(job, `下載 ${pid} 失敗：${err.message}`);
+            await writeAuditSafe({
+              user,
+              ip,
+              action: 'workshop.download',
+              ok: false,
+              detail: { publishedfileid: pid, code: err.code || 'DOWNLOAD_FAILED', batch: true },
+            });
+          }
+        }
+        job.finishedAt = new Date().toISOString();
+        job.result = {
+          file: downloaded.length === 1 ? downloaded[0].file : null,
+          method: downloaded.length > 0 ? downloaded[downloaded.length - 1].method : null,
+          downloaded,
+          failed,
+        };
+        if (failed.length > 0) {
+          job.state = 'failed';
+          job.step = `完成 ${downloaded.length} 項，失敗 ${failed.length} 項。`;
+          job.error = `部分項目下載失敗（成功 ${downloaded.length}，失敗 ${failed.length}）。`;
+          job.errorCode = failed[0].code || 'DOWNLOAD_FAILED';
+        } else {
+          job.state = 'done';
+          job.step = `批次下載完成（共 ${downloaded.length} 項），需重新啟動伺服器才會載入新地圖。`;
+        }
+      } catch (err) {
+        job.finishedAt = new Date().toISOString();
+        job.state = 'failed';
+        job.error = err.message || '批次下載失敗。';
+        job.errorCode = err.code || 'DOWNLOAD_FAILED';
+        job.step = `批次下載失敗：${job.error}`;
+      }
+    });
+
+    return { job: getJobSnapshot() };
+  }
+
   return {
     load,
     getState,
@@ -2326,6 +2524,8 @@ function createWorkshopService({
     startDownload,
     startUpdate,
     startUpdateAll,
+    inspectCollection,
+    startDownloadBatch,
     disableVpk,
     enableVpk,
     deleteVpk,
@@ -2363,6 +2563,7 @@ module.exports = {
   normalizeRawDetail,
   validateWorkshopDetail,
   fetchWorkshopDetails,
+  fetchCollectionChildren,
   computeManualLinkTimeUpdated,
   computeUpdateStatus,
   validateSteamcmdPath,
