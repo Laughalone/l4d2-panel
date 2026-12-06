@@ -51,6 +51,7 @@
     pickerChecked: new Map(),
     pickerCurrentFiles: [],
     file: null,
+    editLocks: {},
     root: '',
     rootLabel: 'left4dead2',
     dir: '',
@@ -111,6 +112,7 @@
     'update.check': '檢查更新',
     'update.apply': '更新面板',
     'update.rollback': '回復面板更新',
+    'update.denied': '拒絕面板更新操作',
     'logs.purge': '自動清除日誌',
     'tls.settings': '儲存 HTTPS 設定',
     'tls.issue': '申請 HTTPS 憑證',
@@ -204,6 +206,7 @@
   }
 
   function stopUpdatePoll() {
+    releaseAllSoftLocks();
     if (state.updateTimer) clearInterval(state.updateTimer);
     state.updateTimer = null;
   }
@@ -479,6 +482,89 @@
     $('username').focus();
   }
 
+  const SURFACE_LABELS = {
+    'plugin-source': '插件原始碼',
+    'plugin-cfg': '插件設定檔',
+    'plugin-extra': '其他設定檔',
+    'plugin-trans': '插件翻譯檔',
+    files: '檔案編輯器',
+  };
+
+  function clearEditLockBanner(bannerEl) {
+    if (!bannerEl) return;
+    bannerEl.hidden = true;
+    bannerEl.textContent = '';
+  }
+
+  function renderEditLockBanner(bannerEl, otherEditors) {
+    if (!bannerEl) return;
+    if (!Array.isArray(otherEditors) || otherEditors.length === 0) {
+      clearEditLockBanner(bannerEl);
+      return;
+    }
+    const text = otherEditors
+      .map((ed) => {
+        const where = SURFACE_LABELS[ed.surface] || ed.surface;
+        return `${ed.username}（${where}，${formatTime(ed.acquiredAt)} 開始）`;
+      })
+      .join('、');
+    bannerEl.hidden = false;
+    bannerEl.textContent = `提醒：${text} 目前也在編輯此檔案，儲存前請留意是否可能覆蓋彼此的變更。`;
+  }
+
+  async function releaseSoftLock(surface) {
+    const slot = state.editLocks[surface];
+    if (!slot) return;
+    if (slot.timer) clearInterval(slot.timer);
+    const prevPath = slot.gameRel;
+    delete state.editLocks[surface];
+    if (slot.bannerEl) clearEditLockBanner(slot.bannerEl);
+    if (!prevPath || !state.csrf) return;
+    try {
+      await api('/api/edit-locks/release', {
+        method: 'POST',
+        body: { path: prevPath },
+      });
+    } catch {
+      // Ignore release errors when closing or switching files.
+    }
+  }
+
+  function releaseAllSoftLocks() {
+    for (const surface of Object.keys(state.editLocks)) {
+      const slot = state.editLocks[surface];
+      if (slot && slot.timer) clearInterval(slot.timer);
+      if (slot && slot.bannerEl) clearEditLockBanner(slot.bannerEl);
+      delete state.editLocks[surface];
+    }
+    if (!state.csrf) return;
+    api('/api/edit-locks/release', { method: 'POST', body: {} }).catch(() => {});
+  }
+
+  async function acquireSoftLock(surface, gameRel, bannerEl, { readonly = false } = {}) {
+    await releaseSoftLock(surface);
+    if (!gameRel) return;
+    const slot = { gameRel, bannerEl, readonly, timer: null };
+    state.editLocks[surface] = slot;
+    const ping = async () => {
+      if (state.editLocks[surface] !== slot) return;
+      try {
+        const data = await api('/api/edit-locks/touch', {
+          method: 'POST',
+          body: { path: gameRel, surface, readonly },
+        });
+        if (state.editLocks[surface] !== slot) return;
+        renderEditLockBanner(bannerEl, data.otherEditors || []);
+      } catch {
+        // Keep editor usable if lock heartbeat fails.
+      }
+    };
+    await ping();
+    if (state.editLocks[surface] === slot) {
+      slot.timer = setInterval(ping, 30 * 1000);
+    }
+  }
+
   function roleLabel(role) {
     if (role === 'owner') return '擁有者';
     if (role === 'operator') return '操作員';
@@ -587,6 +673,29 @@
     return Boolean(state.me.user && state.me.user.role === 'owner');
   }
 
+  function canManageUpdates() {
+    if (!state.me) return false;
+    if (typeof state.me.canManageUpdates === 'boolean') return state.me.canManageUpdates;
+    return Boolean(state.me.user && state.me.user.role === 'owner');
+  }
+
+  function applyUpdatePermissions() {
+    const canManage = canManageUpdates();
+    const checkBtn = $('updateCheckBtn');
+    const rollbackBtn = $('updateRollbackBtn');
+    const nowBtn = $('updateNowBtn');
+    const banner = $('updateBanner');
+    if (checkBtn) {
+      checkBtn.hidden = !canManage;
+      checkBtn.disabled = !canManage;
+    }
+    if (!canManage) {
+      if (rollbackBtn) rollbackBtn.hidden = true;
+      if (nowBtn) nowBtn.hidden = true;
+      if (banner) banner.hidden = true;
+    }
+  }
+
   function applyWorkshopPermissions() {
     const canManage = canManageWorkshop();
     const canSettings = canManageWorkshopSettings();
@@ -693,6 +802,7 @@
     applyFilePermissions();
     applyLaunchPermissions();
     applyWorkshopPermissions();
+    applyUpdatePermissions();
     if ($('workshopLinkDialog') && $('workshopLinkDialog').open) $('workshopLinkDialog').close();
     if ($('tlsAuthDialog') && $('tlsAuthDialog').open) $('tlsAuthDialog').close();
     if ($('pluginDeployDialog') && $('pluginDeployDialog').open) $('pluginDeployDialog').close();
@@ -756,8 +866,10 @@
       return;
     }
     route();
-    refreshUpdate().catch(() => {});
-    startUpdatePoll();
+    if (canManageUpdates()) {
+      refreshUpdate().catch(() => {});
+      startUpdatePoll();
+    }
     if (!state.mapsLoaded) {
       state.mapsLoaded = true;
       loadMaps().catch((err) => {
@@ -1416,6 +1528,10 @@
   }
 
   async function selectPlugin(item) {
+    releaseSoftLock('plugin-source');
+    releaseSoftLock('plugin-cfg');
+    releaseSoftLock('plugin-extra');
+    releaseSoftLock('plugin-trans');
     state.selectedPlugin = item.binaryName;
     state.pluginInfo = null;
     state.pluginSource = null;
@@ -1646,6 +1762,7 @@
       $('pluginSourceDirty').hidden = true;
       updateSourceGutter();
       updateSourceDirtyState();
+      acquireSoftLock('plugin-source', `addons/sourcemod/scripting/${data.sourceRel}`, $('pluginSourceLockBanner'), { readonly: Boolean(data.invalidUtf8) });
     } catch (err) {
       if (state.selectedPlugin !== pluginName) return;
       $('pluginSourceBody').hidden = true;
@@ -2340,6 +2457,7 @@
       }
       $('pluginCfgMeta').hidden = false;
       $('pluginCfgMeta').textContent = formatPluginCfgMeta(data);
+      acquireSoftLock('plugin-cfg', `cfg/${data.cfgRel}`, $('pluginCfgLockBanner'), { readonly: Boolean(data.invalidUtf8) });
       if (data.matchedByName && data.matchNote) {
         $('pluginCfgMatchNote').hidden = false;
         $('pluginCfgMatchNote').textContent = data.matchNote;
@@ -2454,6 +2572,7 @@
   }
 
   function closePluginFileEditor() {
+    releaseSoftLock('plugin-extra');
     state.pluginFileOpen = null;
     if ($('pluginFilesEditorCard')) $('pluginFilesEditorCard').hidden = true;
     if ($('pluginFilesEditorTitle')) {
@@ -2732,6 +2851,9 @@
       $('pluginFilesEditorTitle').title = data.gameRel || gameRel;
       updateActivePluginFileRow();
 
+      acquireSoftLock('plugin-extra', data.gameRel || gameRel, $('pluginFilesLockBanner'), {
+        readonly: !canEditFiles() || Boolean(data.invalidUtf8) || data.readable === false,
+      });
       if (data.readable === false) {
         renderPluginFileInfoBox(data);
         applyPluginFileEditorPermissions();
@@ -3188,6 +3310,7 @@
   }
 
   function resetPluginTranslationsState() {
+    releaseSoftLock('plugin-trans');
     state.pluginTransList = null;
     state.pluginTransFile = null;
     state.pluginTransSelectedFile = null;
@@ -3586,6 +3709,12 @@
     fileData._phraseMap = new Map((fileData.phrases || []).map((p) => [p.key, p]));
     state.pluginTransFile = fileData;
     editor.hidden = false;
+    const transName = fileData.file || state.pluginTransSelectedFile;
+    if (transName) {
+      acquireSoftLock('plugin-trans', `addons/sourcemod/translations/${transName}`, $('pluginTransLockBanner'), {
+        readonly: Boolean(fileData.readOnlyReason) || !isOwner(),
+      });
+    }
 
     if (fileData.readOnlyReason) {
       roBanner.hidden = false;
@@ -3971,6 +4100,12 @@
       sourceEl.textContent = sourceText;
       if (item.hasSource && item.sourceRel) sourceEl.title = item.sourceRel;
       source.appendChild(sourceEl);
+      if (item.hasSource && item.sourceMtime) {
+        const sourceTimeEl = document.createElement('div');
+        sourceTimeEl.className = 'muted small';
+        sourceTimeEl.textContent = formatTime(item.sourceMtime);
+        source.appendChild(sourceTimeEl);
+      }
 
       const status = document.createElement('td');
       for (const [label, kind, title] of pluginBadges(item)) {
@@ -4334,6 +4469,9 @@
       applyFilePermissions();
       updateActiveFileRow();
       banner('');
+      acquireSoftLock('files', data.gameRel || data.path, $('fileLockBanner'), {
+        readonly: !canEditFiles() || Boolean(data.invalidUtf8) || data.readable === false,
+      });
     } catch (err) {
       toast(err.message, 'bad');
     }
@@ -6365,6 +6503,7 @@
     }
   });
   $('updateCheckBtn').addEventListener('click', async () => {
+    if (!canManageUpdates()) return;
     $('updateCheckBtn').disabled = true;
     try {
       const data = await api('/api/update/check', { method: 'POST', body: {} });
@@ -6380,6 +6519,7 @@
     }
   });
   function openUpdateDialog(mode) {
+    if (!canManageUpdates()) return;
     const data = state.update || {};
     const isRollback = mode === 'rollback';
     state.updateDialogMode = isRollback ? 'rollback' : 'apply';
@@ -6391,7 +6531,12 @@
       ? '這只會重開面板本身，不會停止 srcds。系統會從本機備份還原程式碼；若退回的版本沒有正常啟動，會自動回復目前版本。請再輸入面板密碼。'
       : '這只會重開面板本身，不會停止 srcds。下載的更新包會先核對 SHA-256。若新版本沒有正常啟動，會自動回復備份。請再輸入面板密碼。';
     $('updateConfirm').textContent = isRollback ? '確認退回' : '立即更新';
+    $('updateConfirm').disabled = false;
+    $('updateCancel').disabled = false;
+    $('updatePassword').disabled = false;
     $('updatePassword').value = '';
+    $('updateProgress').hidden = true;
+    $('updateProgress').textContent = '';
     $('updateError').hidden = true;
     $('updateDialog').showModal();
   }
@@ -6410,11 +6555,26 @@
       : (state.update && state.update.latestVersion);
     const endpoint = isRollback ? '/api/update/rollback' : '/api/update/apply';
     $('updateConfirm').disabled = true;
+    $('updateCancel').disabled = true;
+    $('updatePassword').disabled = true;
+    $('updateConfirm').textContent = isRollback ? '準備還原中…' : '下載與驗證中…';
+    $('updateProgress').hidden = false;
+    $('updateProgress').textContent = isRollback
+      ? '正在準備本機備份並啟動還原程序，請稍候…'
+      : '正在下載更新包並核對 SHA-256，請稍候…';
     $('updateError').hidden = true;
     try {
       await api(endpoint, { method: 'POST', body: { confirm: true, password } });
       $('updatePassword').value = '';
       $('updateDialog').close();
+      $('updateBanner').hidden = false;
+      $('updateBanner').className = 'banner info update-banner';
+      $('updateText').textContent = isRollback
+        ? '正在退回上一個版本並重啟面板，請稍候（srcds 會繼續跑，完成後將自動重新整理）…'
+        : '正在更新並重啟面板，請稍候（srcds 會繼續跑，完成後將自動重新整理）…';
+      $('updateNowBtn').hidden = true;
+      if ($('updateRollbackBtn')) $('updateRollbackBtn').disabled = true;
+      if ($('updateCheckBtn')) $('updateCheckBtn').disabled = true;
       toast(isRollback ? '正在退回上一個版本並重啟面板。srcds 會繼續跑。' : '正在更新並重啟面板。srcds 會繼續跑。', 'ok');
       const outcome = await waitForRestart(target);
       if (outcome === 'updated') {
@@ -6433,6 +6593,12 @@
     } finally {
       $('updatePassword').value = '';
       $('updateConfirm').disabled = false;
+      $('updateCancel').disabled = false;
+      $('updatePassword').disabled = false;
+      $('updateConfirm').textContent = isRollback ? '確認退回' : '立即更新';
+      $('updateProgress').hidden = true;
+      $('updateProgress').textContent = '';
+      if ($('updateCheckBtn') && canManageUpdates()) $('updateCheckBtn').disabled = false;
     }
   });
 
@@ -6461,6 +6627,10 @@
   function renderUpdate(data) {
     state.update = data;
     if (data && data.currentVersion) $('versionPill').textContent = `版本 ${data.currentVersion}`;
+    if (!canManageUpdates()) {
+      applyUpdatePermissions();
+      return;
+    }
     const rollbackBtn = $('updateRollbackBtn');
     if (rollbackBtn) {
       const canRollback = Boolean(data && data.rollbackAvailable && data.rollbackVersion);

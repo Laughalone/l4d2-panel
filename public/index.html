@@ -280,6 +280,7 @@
                   <span id="pluginSourceMeta" class="muted small"></span>
                   <span id="pluginSourceDirty" class="badge warn" hidden>尚未儲存</span>
                 </div>
+                <p id="pluginSourceLockBanner" class="banner warn" hidden></p>
                 <div class="code-editor-wrap">
                   <div id="pluginSourceGutter" class="code-gutter" aria-hidden="true">1</div>
                   <textarea id="pluginSourceEditor" class="code-textarea" spellcheck="false" wrap="off"></textarea>
@@ -299,6 +300,7 @@
             <div id="pluginCfgPane" class="plugin-pane" hidden>
               <p id="pluginCfgMeta" class="muted small" hidden></p>
               <p id="pluginCfgMatchNote" class="muted small cfg-match-note" hidden></p>
+              <p id="pluginCfgLockBanner" class="banner warn" hidden></p>
               <p id="pluginCfgStatus" class="banner warn" hidden></p>
               <div id="pluginCfgTableWrap" class="table-wrap" hidden>
                 <table class="cfg-table">
@@ -370,6 +372,7 @@
                   <button id="pluginFilesEditorClose" class="ghost small-btn" type="button">關閉編輯</button>
                 </div>
                 <p id="pluginFilesReadOnlyNote" class="muted small" hidden>此帳號為唯讀，無法修改檔案。</p>
+                <p id="pluginFilesLockBanner" class="banner warn" hidden></p>
                 <p id="pluginFilesEditorStatus" class="banner warn" hidden></p>
                 <div id="pluginFilesInfoBox" class="file-info-box" hidden></div>
                 <div id="pluginFilesCfgWrap" class="table-wrap" hidden>
@@ -415,6 +418,7 @@
                 <p id="pluginTransMissingBanner" class="banner warn" hidden></p>
                 <p id="pluginTransFileLoading" class="muted" hidden>正在讀取翻譯內容…</p>
                 <div id="pluginTransEditor" hidden>
+                  <p id="pluginTransLockBanner" class="banner warn" hidden></p>
                   <p id="pluginTransReadOnlyBanner" class="banner warn" hidden></p>
                   <div id="pluginTransWarnings" class="stack trans-notices" hidden></div>
                   <div id="pluginTransNotes" class="stack trans-notices" hidden></div>
@@ -554,6 +558,7 @@
                 <h3 id="editorTitle">尚未開啟檔案</h3>
                 <button id="diffBtn" class="primary" type="button" disabled>預覽並儲存</button>
               </div>
+              <p id="fileLockBanner" class="banner warn" hidden></p>
               <p id="fileEncodingNote" class="banner warn" hidden></p>
               <div id="fileInfoBox" class="file-info-box" hidden></div>
               <textarea id="editor" spellcheck="false" disabled></textarea>
@@ -826,6 +831,7 @@
       <p id="updateHint">這只會重開面板本身，不會停止 srcds。下載的更新包會先核對 SHA-256。若新版本沒有正常啟動，會自動回復備份。請再輸入面板密碼。</p>
       <label for="updatePassword">面板密碼</label>
       <input id="updatePassword" type="password" autocomplete="current-password">
+      <p id="updateProgress" class="banner info" hidden></p>
       <p id="updateError" class="form-error" hidden></p>
       <div class="row end">
         <button id="updateCancel" class="ghost" type="button">取消</button>

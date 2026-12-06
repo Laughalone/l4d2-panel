@@ -1182,3 +1182,95 @@ test('HTTP POST /api/update/rollback checks backup availability, password, CSRF,
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('update check, apply, and rollback are owner-only and denied for operators', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-up-op-'));
+  const game = path.join(root, 'game');
+  const panel = path.join(root, 'panel');
+  await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+  await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+  await fs.mkdir(path.join(panel, 'scripts'), { recursive: true });
+
+  const bakDir = path.join(panel, 'data', 'update', 'backups', '20261205T010000Z-1.0.14');
+  await fs.mkdir(path.join(bakDir, 'src'), { recursive: true });
+  await fs.writeFile(path.join(bakDir, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.14' }));
+  await fs.writeFile(path.join(bakDir, 'src', 'index.js'), 'previous\n');
+
+  const config = loadConfig({
+    panelRoot: panel,
+    skipEnv: true,
+    quiet: true,
+    overrides: {
+      host: '127.0.0.1',
+      port: 0,
+      server: {
+        root: game,
+        gameDir: game,
+        rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+      },
+      dataDir: path.join(panel, 'data'),
+      stagingDir: path.join(panel, 'staging'),
+    },
+  });
+  const ctx = await buildContext(config);
+  await ctx.users.setPassword('admin', 'correcthorsebattery');
+  const createdOp = await ctx.users.createOperator({ username: 'op1', createdBy: 'admin' });
+  await ctx.users.changeOwnPassword('op1', createdOp.password, 'operatorpass1234');
+
+  const { server } = await listen(ctx);
+  const port = server.address().port;
+  const jar = {};
+  try {
+    const setup = await request(port, { path: '/api/setup-status' });
+    cookieJar(setup, jar);
+    const login = await request(port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: {
+        'content-type': 'application/json',
+        cookie: cookieHeader(jar),
+        'x-csrf-token': jar.l4d2_csrf,
+      },
+      body: JSON.stringify({ username: 'op1', password: 'operatorpass1234' }),
+    });
+    assert.equal(login.status, 200);
+    cookieJar(login, jar);
+    const authHeaders = {
+      'content-type': 'application/json',
+      cookie: cookieHeader(jar),
+      'x-csrf-token': login.json.csrfToken,
+    };
+
+    const me = await request(port, { path: '/api/me', headers: authHeaders });
+    assert.equal(me.status, 200);
+    assert.equal(me.json.canManageUpdates, false);
+
+    const statusRes = await request(port, { path: '/api/update', headers: authHeaders });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.json.rollbackAvailable, false);
+    assert.equal(statusRes.json.rollbackVersion, null);
+
+    for (const [endpoint, body] of [
+      ['/api/update/check', {}],
+      ['/api/update/apply', { confirm: true, password: 'operatorpass1234' }],
+      ['/api/update/rollback', { confirm: true, password: 'operatorpass1234' }],
+    ]) {
+      const res = await request(port, {
+        method: 'POST',
+        path: endpoint,
+        headers: authHeaders,
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 403);
+      assert.equal(res.json.code, 'FORBIDDEN');
+    }
+
+    const audit = await ctx.audit.query({ limit: 20 });
+    const denied = (audit.entries || []).filter((e) => e.action === 'update.denied');
+    assert.equal(denied.length, 3);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

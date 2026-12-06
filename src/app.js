@@ -134,6 +134,7 @@ function createApp(ctx) {
   const requireFileOwner = makeRequireOwner('file.denied', '只有擁有者可以修改檔案。');
   const requireLaunchOwner = makeRequireOwner('launch.denied', '只有擁有者可以修改伺服器啟動參數。');
   const requireWorkshopOwner = makeRequireOwner('workshop.denied', '只有擁有者可以刪除 VPK 或修改 steamcmd 設定。');
+  const requireUpdateOwner = makeRequireOwner('update.denied', '只有擁有者可以檢查或管理面板更新。');
 
   function editableGameRel(gameRel) {
     const parts = normalizeRelative(gameRel);
@@ -278,6 +279,7 @@ function createApp(ctx) {
       canManageLaunch: isOwner,
       canManageWorkshop: isOwner || req.user.role === 'operator',
       canManageWorkshopSettings: isOwner,
+      canManageUpdates: isOwner,
       canDeleteWorkshop: isOwner,
       csrfToken: req.session.csrf,
       version: ctx.version,
@@ -285,6 +287,7 @@ function createApp(ctx) {
     });
   });
   api.post('/logout', wrap(async (req, res) => {
+    if (ctx.editLocks) ctx.editLocks.release({ sessionId: req.sessionToken });
     await ctx.sessions.destroy(req.cookies[ctx.config.session.cookieName]);
     appendSetCookie(res, serializeCookie(ctx.config.session.cookieName, '', { httpOnly: true, maxAge: 0 }));
     await record(req, 'logout', true, {});
@@ -795,6 +798,39 @@ function createApp(ctx) {
   api.post('/files/diff', requireFileOwner, wrap(async (req, res) => {
     res.json({ ok: true, ...(await ctx.files.preview(req.body?.root, req.body?.path, req.body || {})) });
   }));
+  api.post('/edit-locks/touch', wrap(async (req, res) => {
+    const body = req.body || {};
+    const parts = normalizeRelative(body.path);
+    const gameRel = parts.join('/');
+    const surface = ['plugin-source', 'plugin-cfg', 'plugin-extra', 'plugin-trans', 'files'].includes(body.surface)
+      ? body.surface
+      : 'files';
+    const isOwner = req.user.role === 'owner';
+    const surfaceWritable = isOwner || (req.user.role === 'operator' && (surface === 'plugin-source' || surface === 'plugin-cfg'));
+    const writable = surfaceWritable && body.readonly !== true;
+    const otherEditors = ctx.editLocks
+      ? (writable
+        ? ctx.editLocks.touch({
+          gameRel,
+          username: req.user.username,
+          role: req.user.role,
+          sessionId: req.sessionToken,
+          surface,
+        })
+        : ctx.editLocks.listOthers({ gameRel, sessionId: req.sessionToken }))
+      : [];
+    res.json({ ok: true, gameRel, writable, otherEditors });
+  }));
+  api.post('/edit-locks/release', wrap(async (req, res) => {
+    const body = req.body || {};
+    const gameRel = typeof body.path === 'string' && body.path.trim()
+      ? normalizeRelative(body.path).join('/')
+      : '';
+    const released = ctx.editLocks
+      ? ctx.editLocks.release({ gameRel, sessionId: req.sessionToken })
+      : 0;
+    res.json({ ok: true, released });
+  }));
   api.post('/files/save', requireFileOwner, wrap(async (req, res) => {
     const saved = await ctx.files.save(req.body?.root, req.body?.path, req.body || {}, {
       user: req.user.username,
@@ -900,14 +936,26 @@ function createApp(ctx) {
     res.json({ ok: true, ...result });
   }));
 
-  api.get('/update', wrap(async (_req, res) => {
-    res.json({ ok: true, ...(await ctx.updates.status()) });
+  api.get('/update', wrap(async (req, res) => {
+    const status = await ctx.updates.status();
+    if (req.user.role !== 'owner') {
+      res.json({
+        ok: true,
+        currentVersion: status.currentVersion,
+        updateAvailable: false,
+        rollbackAvailable: false,
+        rollbackVersion: null,
+        rollbackBackupAt: null,
+      });
+      return;
+    }
+    res.json({ ok: true, ...status });
   }));
-  api.post('/update/check', wrap(async (req, res) => {
+  api.post('/update/check', requireUpdateOwner, wrap(async (req, res) => {
     const status = await ctx.updates.check({ manual: true, user: req.user.username, ip: clientIp(req) });
     res.json({ ok: true, ...status });
   }));
-  api.post('/update/apply', wrap(async (req, res) => {
+  api.post('/update/apply', requireUpdateOwner, wrap(async (req, res) => {
     requireConfirm(req.body);
     const ip = clientIp(req);
     const check = await verifyReauth({
@@ -926,9 +974,9 @@ function createApp(ctx) {
       });
       return;
     }
-    if (!['owner', 'operator'].includes(check.user.role)) {
+    if (check.user.role !== 'owner') {
       await record(req, 'update.apply', false, { code: 'FORBIDDEN' });
-      throw new PanelError('只有管理員可以更新面板。', 'FORBIDDEN', 403);
+      throw new PanelError('只有擁有者可以更新面板。', 'FORBIDDEN', 403);
     }
     const result = await ctx.updates.beginApply({ user: req.user.username, ip });
     const kickExit = armPanelExit(res, ctx.requestPanelRestart);
@@ -940,7 +988,7 @@ function createApp(ctx) {
     });
     kickExit();
   }));
-  api.post('/update/rollback', wrap(async (req, res) => {
+  api.post('/update/rollback', requireUpdateOwner, wrap(async (req, res) => {
     requireConfirm(req.body);
     const ip = clientIp(req);
     const check = await verifyReauth({
@@ -959,9 +1007,9 @@ function createApp(ctx) {
       });
       return;
     }
-    if (!['owner', 'operator'].includes(check.user.role)) {
+    if (check.user.role !== 'owner') {
       await record(req, 'update.rollback', false, { code: 'FORBIDDEN' });
-      throw new PanelError('只有管理員可以退回面板版本。', 'FORBIDDEN', 403);
+      throw new PanelError('只有擁有者可以退回面板版本。', 'FORBIDDEN', 403);
     }
     const result = await ctx.updates.beginRollback({ user: req.user.username, ip });
     const kickExit = armPanelExit(res, ctx.requestPanelRestart);

@@ -834,11 +834,45 @@ dialog {
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
 dialog form { display: grid; gap: 10px; }
-.toasts { position: fixed; right: 12px; bottom: 12px; display: grid; gap: 8px; z-index: 60; }
-.toast { background: var(--bg-3); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; max-width: 320px; box-shadow: var(--shadow); }
-.toast.bad { border-color: var(--danger); }
-.toast.ok { border-color: var(--ok); }
-.toast.warn { border-color: var(--warn); }
+.toasts {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  width: min(520px, calc(100vw - 24px));
+  z-index: 60;
+  pointer-events: none;
+}
+.toast {
+  background: #232d1f;
+  color: var(--text);
+  border: 1.5px solid var(--accent);
+  border-radius: 12px;
+  padding: 12px 18px;
+  max-width: 100%;
+  font-weight: 600;
+  text-align: center;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+}
+.toast.bad {
+  background: #471d1a;
+  border-color: var(--danger);
+  color: #ffd7d1;
+}
+.toast.ok {
+  background: #1f391b;
+  border-color: var(--ok);
+  color: #e6f7d6;
+}
+.toast.warn {
+  background: #3d2c12;
+  border-color: var(--warn);
+  color: #ffebc7;
+}
 
 @media (min-width: 560px) {
   .cards { grid-template-columns: repeat(2, 1fr); }

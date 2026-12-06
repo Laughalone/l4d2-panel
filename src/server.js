@@ -13,6 +13,7 @@ const { createGit } = require('./gitops');
 const { createCompiler } = require('./compiler');
 const { createPlugins } = require('./plugins');
 const { createPluginFilesStore } = require('./plugin-files');
+const { createEditLockStore } = require('./edit-locks');
 const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
 const { createRconService } = require('./rcon-service');
@@ -76,6 +77,7 @@ async function buildContext(config, extras = {}) {
     gameDir: paths.gameDir,
   });
   if (!extras.pluginFiles) await pluginFiles.load();
+  const editLocks = extras.editLocks || createEditLockStore();
   const files = createFileService({ paths, config });
   const logs = createLogs({
     paths,
@@ -197,6 +199,7 @@ async function buildContext(config, extras = {}) {
     compiler,
     plugins,
     pluginFiles,
+    editLocks,
     files,
     logs,
     rcon,
@@ -214,7 +217,7 @@ async function buildContext(config, extras = {}) {
     workshop,
     runtime,
   });
-  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, workshop, publicStatus, pluginFiles, mapCatalog, changelevel, version, runtime, killer };
+  return { app, config, paths, users, sessions, lockout, audit, backups, logs, launch, autoStart, updates, tls, workshop, publicStatus, pluginFiles, editLocks, mapCatalog, changelevel, version, runtime, killer };
 }
 
 async function listen(ctx) {
