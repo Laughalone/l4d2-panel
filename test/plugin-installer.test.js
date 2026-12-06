@@ -238,6 +238,33 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
       const html = Buffer.from(`<title>Test AM</title><div id="post_message_1"><a href="attachment.php?attachmentid=${amAttId}&amp;d=1800000000">demo.sp</a></div>`);
       return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
     }
+    if (url === 'https://api.github.com/repos/megarepo/pack/contents/drop_secondary?ref=master') {
+      const body = Buffer.from(JSON.stringify([
+        { type: 'dir', path: 'drop_secondary/gamedata' },
+        { type: 'dir', path: 'drop_secondary/scripting' },
+        { type: 'dir', path: 'drop_secondary/image' },
+        { type: 'file', path: 'drop_secondary/readme.md', download_url: 'https://raw.githubusercontent.com/megarepo/pack/master/drop_secondary/readme.md' },
+      ]));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://api.github.com/repos/megarepo/pack/contents/drop_secondary/gamedata?ref=master') {
+      const body = Buffer.from(JSON.stringify([
+        { type: 'file', path: 'drop_secondary/gamedata/drop_sec.txt', download_url: 'https://raw.githubusercontent.com/megarepo/pack/master/drop_secondary/gamedata/drop_sec.txt' },
+      ]));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://api.github.com/repos/megarepo/pack/contents/drop_secondary/scripting?ref=master') {
+      const body = Buffer.from(JSON.stringify([
+        { type: 'file', path: 'drop_secondary/scripting/drop_sec.sp', download_url: 'https://raw.githubusercontent.com/megarepo/pack/master/drop_secondary/scripting/drop_sec.sp' },
+      ]));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://raw.githubusercontent.com/megarepo/pack/master/drop_secondary/gamedata/drop_sec.txt') {
+      return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => Buffer.from('"Games"\n{\n}\n') };
+    }
+    if (url === 'https://raw.githubusercontent.com/megarepo/pack/master/drop_secondary/scripting/drop_sec.sp') {
+      return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => Buffer.from('public void OnPluginStart() { LoadGameConfigFile("drop_sec"); }\n') };
+    }
     return { ok: false, status: 404, headers: new Map(), arrayBuffer: async () => Buffer.alloc(0) };
   };
 
@@ -501,6 +528,18 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     });
     assert.equal(unlinkRes.status, 200);
     assert.equal(unlinkRes.json.removed, true);
+
+    // 6. GitHub mega-repo subfolder uses Contents API directly (without downloading whole repo zip)
+    const megaRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-url',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://github.com/megarepo/pack/tree/master/drop_secondary' }),
+    });
+    assert.equal(megaRes.status, 200, megaRes.raw);
+    assert.equal(megaRes.json.canDeploy, true);
+    assert.ok(megaRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/gamedata/drop_sec.txt'));
+    assert.ok(megaRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/scripting/drop_sec.sp'));
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });

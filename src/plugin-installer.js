@@ -578,10 +578,32 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       if (lenHeader > maxBytes) {
         throw new PanelError('來源檔案過大，已拒絕下載。', 'INSTALL_SIZE', 413);
       }
-      const arr = await resp.arrayBuffer();
-      const buf = Buffer.from(arr);
-      if (buf.length > maxBytes) {
-        throw new PanelError('來源檔案過大，已拒絕下載。', 'INSTALL_SIZE', 413);
+      let buf;
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let received = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+            if (received > maxBytes) {
+              reader.cancel().catch(() => {});
+              throw new PanelError('來源檔案過大（超過 25 MB），若為大型合集專案請貼上單一插件的子資料夾網址。', 'INSTALL_SIZE', 413);
+            }
+            chunks.push(Buffer.from(value));
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        buf = Buffer.concat(chunks);
+      } else {
+        const arr = await resp.arrayBuffer();
+        buf = Buffer.from(arr);
+        if (buf.length > maxBytes) {
+          throw new PanelError('來源檔案過大（超過 25 MB），若為大型合集專案請貼上單一插件的子資料夾網址。', 'INSTALL_SIZE', 413);
+        }
       }
       return { buf, finalUrl: current, contentType: resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '' };
     }
@@ -637,6 +659,57 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     }
   }
 
+  async function fetchGitHubSubtree(owner, repo, ref, subpath) {
+    const cleanRoot = normalizePosix(subpath);
+    const rawFiles = [];
+    const queue = [cleanRoot];
+    const SKIP_SUBDIRS = new Set(['image', 'images', 'img', 'screenshots', 'preview', 'previews', '.git', '.github']);
+    let apiCalls = 0;
+    const MAX_API_CALLS = 30;
+    const MAX_SUBTREE_FILES = 120;
+
+    while (queue.length > 0) {
+      const dirPath = queue.shift();
+      apiCalls += 1;
+      if (apiCalls > MAX_API_CALLS) {
+        throw new PanelError('此 GitHub 子資料夾層級過深或檔案過多。', 'INSTALL_SIZE', 400);
+      }
+      const encodedPath = dirPath.split('/').map(encodeURIComponent).join('/');
+      const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
+      const entries = await safeFetchJson(apiUrl);
+      const list = Array.isArray(entries) ? entries : [entries];
+      for (const ent of list) {
+        if (!ent || !ent.path) continue;
+        const relUnderRoot = ent.path.toLowerCase().startsWith(`${cleanRoot.toLowerCase()}/`)
+          ? ent.path.slice(cleanRoot.length + 1)
+          : path.posix.basename(ent.path);
+        if (ent.type === 'dir') {
+          const baseLower = path.posix.basename(ent.path).toLowerCase();
+          if (SKIP_SUBDIRS.has(baseLower)) continue;
+          queue.push(normalizePosix(ent.path));
+          continue;
+        }
+        if (ent.type !== 'file') continue;
+        if (rawFiles.length >= MAX_SUBTREE_FILES) break;
+        if (isJunkFile(relUnderRoot)) continue;
+        const ext = path.posix.extname(relUnderRoot).toLowerCase();
+        if (BLOCKED_EXTS.has(ext)) continue;
+        if (ext === '.smx') {
+          rawFiles.push({ sourceRel: relUnderRoot, buf: Buffer.alloc(0), text: null });
+          continue;
+        }
+        const dlUrl = ent.download_url || `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(ref)}/${ent.path.split('/').map(encodeURIComponent).join('/')}`;
+        const { buf } = await safeFetchBuffer(dlUrl, { maxBytes: 5 * 1024 * 1024 });
+        rawFiles.push({
+          sourceRel: relUnderRoot,
+          buf,
+          text: isTextBuffer(buf) ? buf.toString('utf8') : null,
+        });
+      }
+    }
+    return rawFiles;
+  }
+
   async function fetchFromSource(parsed) {
     if (parsed.kind === 'github_raw' || parsed.kind === 'github_blob') {
       const rawUrl = parsed.kind === 'github_raw'
@@ -689,9 +762,21 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         const repoInfo = await safeFetchJson(`https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`);
         ref = repoInfo.default_branch || 'main';
       }
-      const zipUrl = `https://codeload.github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/zip/${encodeURIComponent(ref)}`;
-      const { buf } = await safeFetchBuffer(zipUrl);
-      const rawFiles = await extractZipToRawFiles(buf, { stripTopDir: true, subpath: parsed.subpath || '' });
+      let rawFiles = null;
+      if (parsed.subpath) {
+        try {
+          rawFiles = await fetchGitHubSubtree(parsed.owner, parsed.repo, ref, parsed.subpath);
+        } catch (err) {
+          // Only fall back to repo zipball if Contents API is unavailable/rate-limited
+          if (!err || (err.code !== 'INSTALL_FETCH')) throw err;
+          rawFiles = null;
+        }
+      }
+      if (!rawFiles) {
+        const zipUrl = `https://codeload.github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/zip/${encodeURIComponent(ref)}`;
+        const { buf } = await safeFetchBuffer(zipUrl);
+        rawFiles = await extractZipToRawFiles(buf, { stripTopDir: true, subpath: parsed.subpath || '' });
+      }
       if (rawFiles.length === 0) {
         throw new PanelError('在指定的 GitHub 路徑下找不到任何檔案，請確認分支與資料夾路徑。', 'INSTALL_EMPTY', 404);
       }
