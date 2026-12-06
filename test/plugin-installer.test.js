@@ -758,6 +758,16 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     });
     assert.equal(guidedApply.status, 200, guidedApply.raw);
 
+    // Guided upload deploy should immediately populate lastCheck.checkedAt & up_to_date
+    const afterGuidedSrc = await request(port, {
+      path: '/api/plugins/sources',
+      headers: authHeaders(),
+    });
+    assert.equal(afterGuidedSrc.status, 200);
+    assert.ok(afterGuidedSrc.json.sources['left4dhooks.smx'].lastCheck);
+    assert.equal(afterGuidedSrc.json.sources['left4dhooks.smx'].lastCheck.status, 'up_to_date');
+    assert.ok(afterGuidedSrc.json.sources['left4dhooks.smx'].lastCheck.checkedAt > 0);
+
     // 11. Update check falls back to sourcemod.net/newstats.php by plugin name and detects 1.175 > 1.174
     const nsChk = await request(port, {
       method: 'POST',

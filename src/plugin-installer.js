@@ -2079,44 +2079,82 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     sessions.delete(sessionId);
     await fs.rm(session.dir, { recursive: true, force: true }).catch(() => {});
 
-    if (sourceSummary.url && deployedPlugins.length > 0) {
+    if (deployedPlugins.length > 0) {
       try {
         let installedFp = (session.sourceMeta && session.sourceMeta.fingerprint) || null;
         let remoteLabel = (session.sourceMeta && session.sourceMeta.remoteLabel) || null;
-        if (!installedFp && sourceSummary.kind && sourceSummary.kind.startsWith('github_')) {
+        if (sourceSummary.url && !installedFp && sourceSummary.kind && sourceSummary.kind.startsWith('github_')) {
           try {
             const probed = await probeRemoteSource(parseSourceUrl(sourceSummary.url));
             installedFp = probed.fingerprint;
             remoteLabel = probed.remoteLabel;
           } catch {
-            // Non-fatal: still save the URL link
+            // Non-fatal: still save the URL link & check timestamp
           }
         }
         await sourcesMutex(async () => {
           const store = await loadSourcesStore();
-          const nowIso = new Date(nowFn()).toISOString();
+          const nowMs = nowFn();
+          const nowIso = new Date(nowMs).toISOString();
+          let dirty = false;
           for (const smx of deployedPlugins) {
             const matchedSp = session.items.find((it) => it.category === 'sp' && it.baseName.replace(/\.sp$/i, '').toLowerCase() === smx.replace(/\.smx$/i, '').toLowerCase());
-            store.sources[smx] = {
-              plugin: smx,
-              url: sourceSummary.url,
-              kind: sourceSummary.kind || 'unknown',
-              title: sourceSummary.title || smx,
-              installedFingerprint: installedFp,
-              installedName: (matchedSp && matchedSp.myinfo && matchedSp.myinfo.name) || null,
-              installedVersion: (matchedSp && matchedSp.myinfo && matchedSp.myinfo.version) || null,
-              installedAt: nowIso,
-              linkedBy: user || '',
-              lastCheck: installedFp ? {
-                checkedAt: nowFn(),
-                status: 'up_to_date',
-                remoteFingerprint: installedFp,
-                remoteLabel,
-                error: null,
-              } : null,
-            };
+            const spName = (matchedSp && matchedSp.myinfo && matchedSp.myinfo.name) || null;
+            const spVer = (matchedSp && matchedSp.myinfo && matchedSp.myinfo.version) || null;
+            const effectiveLabel = remoteLabel || (spVer ? `v${spVer}` : null);
+            if (sourceSummary.url) {
+              store.sources[smx] = {
+                plugin: smx,
+                url: sourceSummary.url,
+                kind: sourceSummary.kind || 'unknown',
+                title: sourceSummary.title || smx,
+                installedFingerprint: installedFp,
+                installedName: spName,
+                installedVersion: spVer,
+                installedAt: nowIso,
+                linkedBy: user || '',
+                lastCheck: {
+                  checkedAt: nowMs,
+                  status: 'up_to_date',
+                  remoteFingerprint: installedFp,
+                  remoteLabel: effectiveLabel,
+                  error: null,
+                },
+              };
+              if (store.catalogMatches && store.catalogMatches[smx]) {
+                delete store.catalogMatches[smx];
+              }
+              dirty = true;
+            } else {
+              if (store.sources[smx]) {
+                const prev = store.sources[smx];
+                store.sources[smx] = {
+                  ...prev,
+                  installedName: spName || prev.installedName || null,
+                  installedVersion: spVer || prev.installedVersion || null,
+                  installedAt: nowIso,
+                  lastCheck: {
+                    checkedAt: nowMs,
+                    status: 'up_to_date',
+                    remoteFingerprint: (prev.lastCheck && prev.lastCheck.remoteFingerprint) || prev.installedFingerprint || null,
+                    remoteLabel: effectiveLabel || (prev.lastCheck && prev.lastCheck.remoteLabel) || null,
+                    error: null,
+                  },
+                };
+                dirty = true;
+              }
+              if (store.catalogMatches && store.catalogMatches[smx]) {
+                store.catalogMatches[smx] = {
+                  ...store.catalogMatches[smx],
+                  status: 'up_to_date',
+                  checkedAt: nowMs,
+                  remoteLabel: effectiveLabel || store.catalogMatches[smx].remoteLabel || null,
+                };
+                dirty = true;
+              }
+            }
           }
-          await saveSourcesStore();
+          if (dirty) await saveSourcesStore();
         });
       } catch {
         // Non-fatal

@@ -4648,6 +4648,9 @@
         const current = findSelectedPluginItem();
         if (current) {
           renderPluginDetailHeader(current);
+          if (state.pluginInfo && state.pluginInfo.plugin === current.binaryName) {
+            renderPluginInfo(state.pluginInfo);
+          }
         } else {
           closePluginDetail();
         }
