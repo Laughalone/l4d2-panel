@@ -78,6 +78,14 @@ test('platform-manager parsers and protected config path checks', () => {
   assert.equal(isProtectedUpgradePath('sourcemod', 'cfg/sourcemod/sourcemod.cfg'), true);
   assert.equal(isProtectedUpgradePath('sourcemod', 'addons/sourcemod/bin/sourcemod.dll'), false);
   assert.equal(isProtectedUpgradePath('metamod', 'addons/metamod/metaplugins.ini'), true);
+  assert.deepEqual(
+    parseDropFilename('sourcemod', 'sourcemod-1.13.0-git7499-windows.zip'),
+    { fileName: 'sourcemod-1.13.0-git7499-windows.zip', branch: '1.13', version: '1.13.0.7499', build: 7499 },
+  );
+  assert.deepEqual(
+    parseDropFilename('metamod', 'mmsource-2.0.0-git1494-windows.zip'),
+    { fileName: 'mmsource-2.0.0-git1494-windows.zip', branch: '2.0', version: '2.0.0+1494', build: 1494 },
+  );
 });
 
 test('HTTP platform manager: owner-only, check updates, auto-backup before upgrade, preserves user configs', async () => {

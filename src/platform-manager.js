@@ -13,7 +13,7 @@ const ALLOWED_PLATFORM_HOSTS = new Set([
   'mms.alliedmods.net',
   'github.com',
 ]);
-const BRANCH_RE = /^1\.(?:1[0-9]|2[0-9])$/;
+const BRANCH_RE = /^(?:1\.(?:1[0-9]|2[0-9])|2\.\d+)$/;
 const SM_PROTECTED_PREFIXES = [
   'addons/sourcemod/configs/',
   'cfg/sourcemod/',
@@ -408,13 +408,13 @@ function createPlatformManager({
       rconAvailable,
       sourcemod: {
         installed: smInstalled,
-        branch: (smInfo && smInfo.branch) || '1.12',
+        branch: (st.lastCheck && st.lastCheck.sourcemod && st.lastCheck.sourcemod.branch) || (smInfo && smInfo.branch) || '1.12',
         version: (smInfo && smInfo.version) || null,
         build: (smInfo && smInfo.build) || null,
       },
       metamod: {
         installed: mmsInstalled,
-        branch: (mmsInfo && mmsInfo.branch) || '1.12',
+        branch: (st.lastCheck && st.lastCheck.metamod && st.lastCheck.metamod.branch) || (mmsInfo && mmsInfo.branch) || '1.12',
         version: (mmsInfo && mmsInfo.version) || null,
         build: (mmsInfo && mmsInfo.build) || null,
       },
