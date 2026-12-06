@@ -2312,9 +2312,17 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
           acknowledgedAt: nowIso,
           acknowledgedBy: user || '',
         };
-        if (srcPrev) {
+        if (srcPrev || sourceUrl) {
           store.sources[smx] = {
-            ...srcPrev,
+            plugin: smx,
+            url: sourceUrl || (srcPrev && srcPrev.url) || '',
+            kind: sourceKind || (srcPrev && srcPrev.kind) || 'unknown',
+            title: (srcPrev && srcPrev.title) || session.sourceTitle || smx,
+            installedFingerprint: (srcPrev && srcPrev.installedFingerprint) || effectiveFp,
+            installedName: (sp.myinfo && sp.myinfo.name) || (srcPrev && srcPrev.installedName) || null,
+            installedVersion: effectiveVer || (srcPrev && srcPrev.installedVersion) || null,
+            installedAt: (srcPrev && srcPrev.installedAt) || nowIso,
+            linkedBy: (srcPrev && srcPrev.linkedBy) || user || '',
             lastCheck: {
               checkedAt: nowMs,
               status: 'up_to_date',
@@ -2333,6 +2341,12 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
             remoteLabel: effectiveLabel,
             acknowledged: true,
           };
+        }
+        if (sp.targetRel && sp.text != null) {
+          if (!store.fileBaselines || typeof store.fileBaselines !== 'object') store.fileBaselines = {};
+          if (!store.fileBaselines[sp.targetRel.toLowerCase()]) {
+            store.fileBaselines[sp.targetRel.toLowerCase()] = normalizedTextHash(sp.text);
+          }
         }
         acknowledgedPlugins.push(smx);
       }

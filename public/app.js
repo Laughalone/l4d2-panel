@@ -7609,21 +7609,38 @@
     }
 
     // 5. Block reasons & Apply button
+    const items = sess.items || [];
+    const activeItems = items.filter((it) => it.category !== 'ignored');
+    const allIdentical = activeItems.length > 0 && activeItems.every((it) => it.status === 'identical');
+    const hasSp = items.some((it) => it.category === 'sp');
+
     const blockBanner = $('pluginInstallBlockBanner');
     const reasons = sess.deployBlockReasons || [];
-    if (reasons.length > 0) {
+    if (allIdentical && hasSp) {
       blockBanner.hidden = false;
+      blockBanner.className = 'banner ok';
+      blockBanner.textContent = '所有檔案內容皆與本機完全相同，無需重新部署。點擊「檢查完成」即可更新上次檢查時間。';
+    } else if (reasons.length > 0) {
+      blockBanner.hidden = false;
+      blockBanner.className = 'banner';
       blockBanner.textContent = reasons.join('；');
     } else {
       blockBanner.hidden = true;
+      blockBanner.className = 'banner';
       blockBanner.textContent = '';
     }
-    $('pluginInstallApplyBtn').disabled = !sess.canDeploy || installState.busy;
+    const applyBtn = $('pluginInstallApplyBtn');
+    applyBtn.hidden = Boolean(allIdentical && hasSp);
+    applyBtn.disabled = !sess.canDeploy || installState.busy;
     const ackBtn = $('pluginInstallAckBtn');
     if (ackBtn) {
-      const hasSp = (sess.items || []).some((it) => it.category === 'sp');
       ackBtn.hidden = !hasSp;
       ackBtn.disabled = !hasSp || installState.busy;
+      ackBtn.className = allIdentical ? 'primary' : 'ghost';
+      ackBtn.textContent = allIdentical ? '檢查完成（無需部署）' : '略過此版更新';
+      ackBtn.title = allIdentical
+        ? '檔案皆與本機相同，不需部署，直接記錄本次檢查時間'
+        : '已比對過源碼並保留本機修改，在原作者推出更新版本前不再提示有更新';
     }
   }
 
@@ -7843,7 +7860,8 @@
       installState.session = null;
       const dlg = $('pluginInstallDialog');
       if (dlg && dlg.open) dlg.close();
-      toast('已略過此版更新並保留本機修改，原作者推出更新版本時將再次提示。', 'ok');
+      const wasIdentical = btn && btn.classList.contains('primary');
+      toast(wasIdentical ? '已完成檢查並更新上次檢查時間（無需部署）。' : '已略過此版更新並保留本機修改，原作者推出更新版本時將再次提示。', 'ok');
       loadPlugins().catch(() => {});
     } catch (err) {
       toast(err.message || '記錄略過狀態失敗', 'bad');
