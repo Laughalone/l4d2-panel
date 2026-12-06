@@ -7686,7 +7686,7 @@
       } else if (!diff.changed || !Array.isArray(diff.lines) || diff.lines.length === 0) {
         const div = document.createElement('div');
         div.className = 'skip';
-        div.textContent = '檔案內容沒有差異。';
+        div.textContent = diff.lineEndingOnly ? '檔案內容完全相同（僅換行格式 CRLF／LF 不同）。' : '檔案內容沒有差異。';
         body.appendChild(div);
       } else {
         for (const line of diff.lines) {

@@ -7,7 +7,7 @@ const { PanelError } = require('./errors');
 const { isInside, normalizeRelative, assertPluginRel } = require('./safe-path');
 const { createMutex } = require('./mutex');
 const { atomicWrite } = require('./atomic');
-const { formatDiff, diffLines } = require('./diffutil');
+const { normalizeDiffText, formatDiff, diffLines } = require('./diffutil');
 const { extractZipSafe } = require('./update/zip-safe');
 const { isCvarCfgContent, extractSourceFilePathCandidates, isAllowedPluginExtraRel } = require('./plugin-files');
 const { extractLoadTranslations } = require('./plugin-translations');
@@ -1275,7 +1275,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         if (!existing) {
           status = 'new';
           defaultSelected = true;
-        } else if (existing.hash === newHash) {
+        } else if (existing.hash === newHash || (f.text != null && existing.text != null && normalizeDiffText(existing.text) === normalizeDiffText(f.text))) {
           status = 'identical';
           defaultSelected = false;
         } else {
@@ -1799,7 +1799,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
             it.status = 'new';
             it.hasDiff = false;
             it.existingText = null;
-          } else if (existing.hash === newHash) {
+          } else if (existing.hash === newHash || (it.text != null && existing.text != null && normalizeDiffText(existing.text) === normalizeDiffText(it.text))) {
             it.status = 'identical';
             it.hasDiff = false;
             it.existingText = existing.text;

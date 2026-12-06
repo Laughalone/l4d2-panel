@@ -850,3 +850,34 @@ test('inferPluginInstallUrl extracts plugin subfolder or blob URL cleanly', () =
     'https://github.com/author/repo/blob/main/standalone.sp',
   );
 });
+
+test('formatDiff normalizes CRLF/LF and BOM, and handles large files via prefix/suffix trimming', () => {
+  const { formatDiff } = require('../src/diffutil');
+
+  // Same content with CRLF + BOM vs LF should show no diff (lineEndingOnly)
+  const same = formatDiff('\uFEFFline1\r\nline2\r\nline3\r\n', 'line1\nline2\nline3\n');
+  assert.equal(same.changed, false);
+  assert.equal(same.lineEndingOnly, true);
+
+  // Single changed line between CRLF local and LF remote should show only that line, not whole file
+  const oneChange = formatDiff(
+    'a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\n',
+    'a\nb\nc\nD_NEW\ne\nf\ng\nh\n',
+  );
+  assert.equal(oneChange.changed, true);
+  assert.equal(oneChange.tooLarge, false);
+  const dels = oneChange.lines.filter((l) => l.type === 'del');
+  const adds = oneChange.lines.filter((l) => l.type === 'add');
+  assert.deepEqual(dels.map((l) => l.text), ['d']);
+  assert.deepEqual(adds.map((l) => l.text), ['D_NEW']);
+
+  // Large 3000-line file with 1 changed line should NOT hit tooLarge
+  const baseLines = Array.from({ length: 3000 }, (_, i) => `line_${i}`);
+  const modLines = baseLines.slice();
+  modLines[1500] = 'line_1500_UPDATED';
+  const bigDiff = formatDiff(baseLines.join('\r\n'), modLines.join('\n'));
+  assert.equal(bigDiff.tooLarge, false);
+  assert.equal(bigDiff.changed, true);
+  assert.equal(bigDiff.lines.filter((l) => l.type === 'add').length, 1);
+  assert.equal(bigDiff.lines.filter((l) => l.type === 'del').length, 1);
+});
