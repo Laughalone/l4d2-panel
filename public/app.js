@@ -7406,6 +7406,7 @@
     btn.textContent = '擷取與試編譯中…';
     try {
       const data = await api('/api/plugins/install/stage-url', { method: 'POST', body: { url } });
+      installState.busy = false;
       renderInstallSession(data);
       setInstallStep(2);
     } catch (err) {
@@ -7450,6 +7451,7 @@
         files.push({ name: f.name, base64 });
       }
       const data = await api('/api/plugins/install/stage-upload', { method: 'POST', body: { files } });
+      installState.busy = false;
       renderInstallSession(data);
       setInstallStep(2);
     } catch (err) {
