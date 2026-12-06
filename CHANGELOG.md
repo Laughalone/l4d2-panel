@@ -3,6 +3,11 @@
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## 版本號 - 日期` 區段，
 發布流程會把該版本的區段放進 GitHub 發布說明，面板的「檢查更新」也會顯示新於目前版本的所有區段。
 
+## Unreleased
+
+### 新增
+- **可攜式伺服器完整遷移備份與還原（階段 1）**：新增擁有者限定的「系統與備份」分頁（`src/zip-writer.js`、`src/server-backup.js`、`src/server-backup-routes.js`），支援打包 `addons/sourcemod`、`addons/metamod`、`cfg`、`scripts/vscripts`、`ems` 與去敏面板關聯資料為 `.zip` 快照；自動略過可從 Steam 工作坊重新下載的 `.vpk` 地圖（改記於 `manifest.json`）與帳號密碼／憑證／本機 `steamcmdPath`。新電腦安裝好伺服器本體後匯入還原（須停服＋密碼確認）不會覆蓋新電腦的 `steamcmd` 設定，並提供「一鍵從 Steam 工作坊補下載缺少地圖」功能。
+
 ## 1.0.44 - 2026-12-07
 
 ### 改進

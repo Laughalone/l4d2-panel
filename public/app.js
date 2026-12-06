@@ -3,7 +3,7 @@
   const FALLBACK_STATUS_MS = 15000;
   const MIN_STATUS_DELAY_MS = 1000;
   const STATUS_JITTER_MS = 500;
-  const ADMIN_VIEWS = ['dashboard', 'plugins', 'workshop', 'files', 'logs', 'tls', 'accounts', 'audit'];
+  const ADMIN_VIEWS = ['dashboard', 'plugins', 'workshop', 'files', 'logs', 'maintenance', 'tls', 'accounts', 'audit'];
   const state = {
     mode: 'public',
     user: null,
@@ -860,6 +860,8 @@
     if (!owner && $('pluginUpdateFilter')) $('pluginUpdateFilter').checked = false;
     const checkedColHead = $('pluginCheckedColHead');
     if (checkedColHead) checkedColHead.hidden = !owner;
+    const navMaint = $('navMaintenance');
+    if (navMaint) navMaint.hidden = !owner;
   }
 
   function clearSessionState() {
@@ -1074,6 +1076,10 @@
       view = 'dashboard';
       history.replaceState(null, '', '/#/dashboard');
     }
+    if (view === 'maintenance' && !canEditFiles()) {
+      view = 'dashboard';
+      history.replaceState(null, '', '/#/dashboard');
+    }
     state.view = view;
     document.querySelectorAll('[data-view]').forEach((el) => {
       el.hidden = el.dataset.view !== view;
@@ -1100,6 +1106,7 @@
       loadFileRoots();
     }
     if (view === 'logs') loadLogList();
+    if (view === 'maintenance') loadServerBackups();
     if (view === 'tls') loadTls();
     if (view === 'accounts') loadAccounts();
     if (view === 'audit') loadAudit();
@@ -8434,6 +8441,326 @@
         $('pluginInstallDialog').close();
       });
     }
+  }
+
+
+  // --- Server Portable Snapshot Backup & Restore (Phase 1) ---
+  const serverBackupState = {
+    pendingTarget: null,
+    missingWorkshop: [],
+    downloadingWorkshop: false,
+  };
+
+  function formatBytesCompact(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function renderMissingWorkshopCard(items) {
+    const card = $('serverBackupWorkshopCard');
+    const summary = $('serverBackupWorkshopSummary');
+    const list = $('serverBackupWorkshopList');
+    const prog = $('serverBackupWorkshopProgress');
+    if (!card || !summary || !list) return;
+    serverBackupState.missingWorkshop = Array.isArray(items) ? items : [];
+    if (serverBackupState.missingWorkshop.length === 0) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    summary.textContent = `伺服器檔案已還原完成！此備份記錄了 ${serverBackupState.missingWorkshop.length} 張本機尚未下載的 Steam 工作坊地圖，點擊下方按鈕即可透過本機 steamcmd 依序補下載。`;
+    if (prog) prog.textContent = '';
+    list.replaceChildren();
+    for (const w of serverBackupState.missingWorkshop) {
+      const row = document.createElement('div');
+      row.className = 'muted small';
+      row.textContent = `• ${w.title || w.file}（ID: ${w.publishedfileid}，原狀態：${w.enabled === false ? '停用' : '啟用'}）`;
+      list.appendChild(row);
+    }
+  }
+
+  function openServerBackupRestoreDialog(preview) {
+    serverBackupState.pendingTarget = {
+      id: preview.id || '',
+      importId: preview.importId || '',
+    };
+    const mf = preview.manifest || {};
+    const parts = [
+      `來源：${preview.id || preview.fileName || '匯入檔'}（${formatBytesCompact(preview.size)}）`,
+      `建立時間：${formatTime(mf.createdAt)}`,
+      `內含 ${mf.gameFileCount || 0} 個遊戲客製檔`,
+      `${(mf.workshopItems || []).length} 張工作坊清單（本機缺少 ${(preview.missingWorkshopItems || []).length} 張）`,
+    ];
+    if (mf.note) parts.push(`備註：${mf.note}`);
+    $('serverBackupRestoreSummary').textContent = parts.join(' · ');
+
+    const warn = $('serverBackupRestoreWarn');
+    const warns = [];
+    if (preview.serverRunning) warns.push('伺服器目前正在運行中，請先回到「總覽」停止伺服器後再還原。');
+    if (!preview.gameDirExists) warns.push('目前尚未偵測到 left4dead2 目錄，建議先用 SteamCMD 安裝 L4D2 伺服器本體再還原覆蓋。');
+    if (warns.length > 0) {
+      warn.hidden = false;
+      warn.textContent = warns.join(' ');
+    } else {
+      warn.hidden = true;
+      warn.textContent = '';
+    }
+    $('serverBackupRestoreLaunch').checked = Boolean(mf.includesLaunch);
+    $('serverBackupRestoreLaunch').disabled = !mf.includesLaunch;
+    $('serverBackupRestorePwd').value = '';
+    $('serverBackupRestoreError').hidden = true;
+    $('serverBackupRestoreSubmit').disabled = Boolean(preview.serverRunning);
+    const dlg = $('serverBackupRestoreDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+  }
+
+  async function loadServerBackups() {
+    if (!canEditFiles()) return;
+    try {
+      const data = await api('/api/server-backups');
+      const est = data.estimate || {};
+      const estEl = $('serverBackupEstimate');
+      if (estEl) {
+        const wsTxt = est.workshopCount > 0
+          ? `已偵測 ${est.workshopCount} 張工作坊 VPK（共 ${formatBytesCompact(est.workshopVpkBytes)}，將自動略過不打包以節省空間）`
+          : '目前無工作坊 VPK';
+        const custTxt = est.customVpkCount > 0
+          ? `；另有 ${est.customVpkCount} 張非工作坊本地 VPK（共 ${formatBytesCompact(est.customVpkBytes)}，可選配納入）`
+          : '';
+        estEl.textContent = `${wsTxt}${custTxt}。`;
+      }
+      const rows = $('serverBackupsRows');
+      const empty = $('serverBackupsEmpty');
+      rows.replaceChildren();
+      const items = data.items || [];
+      empty.hidden = items.length > 0;
+      for (const item of items) {
+        const tr = document.createElement('tr');
+        const tdTime = document.createElement('td');
+        tdTime.textContent = formatTime(item.createdAt);
+
+        const tdNote = document.createElement('td');
+        const noteTop = document.createElement('div');
+        noteTop.textContent = item.note || '（無備註）';
+        const noteSub = document.createElement('div');
+        noteSub.className = 'muted small';
+        noteSub.textContent = item.id;
+        tdNote.append(noteTop, noteSub);
+
+        const tdFiles = document.createElement('td');
+        tdFiles.textContent = `${item.gameFileCount || 0} 檔`;
+
+        const tdWs = document.createElement('td');
+        tdWs.textContent = `${item.workshopCount || 0} 張`;
+
+        const tdSize = document.createElement('td');
+        tdSize.textContent = formatBytesCompact(item.size);
+
+        const tdAct = document.createElement('td');
+        const wrap = document.createElement('div');
+        wrap.className = 'plugin-row-actions';
+        const dlLink = document.createElement('a');
+        dlLink.className = 'btn-link ghost small-btn';
+        dlLink.href = `/api/server-backups/${encodeURIComponent(item.id)}/download`;
+        dlLink.textContent = '下載 .zip';
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'ghost small-btn';
+        restoreBtn.textContent = '還原';
+        restoreBtn.addEventListener('click', async () => {
+          try {
+            const preview = await api('/api/server-backups/inspect', { method: 'POST', body: { id: item.id } });
+            openServerBackupRestoreDialog(preview);
+          } catch (err) {
+            toast(err.message, 'bad');
+          }
+        });
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'ghost small-btn';
+        delBtn.textContent = '刪除';
+        delBtn.addEventListener('click', async () => {
+          try {
+            await api(`/api/server-backups/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+            toast('已刪除伺服器備份檔。', 'ok');
+            loadServerBackups();
+          } catch (err) {
+            toast(err.message, 'bad');
+          }
+        });
+        wrap.append(dlLink, restoreBtn, delBtn);
+        tdAct.appendChild(wrap);
+        tr.append(tdTime, tdNote, tdFiles, tdWs, tdSize, tdAct);
+        rows.appendChild(tr);
+      }
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'bad');
+    }
+  }
+
+  if ($('refreshServerBackups')) {
+    $('refreshServerBackups').addEventListener('click', loadServerBackups);
+  }
+  if ($('serverBackupCreateForm')) {
+    $('serverBackupCreateForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!canEditFiles()) return;
+      const errEl = $('serverBackupError');
+      errEl.hidden = true;
+      const btn = $('serverBackupCreateBtn');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '打包備份中…';
+      try {
+        const res = await api('/api/server-backups', {
+          method: 'POST',
+          body: {
+            note: $('serverBackupNote').value.trim(),
+            includeLaunch: Boolean($('serverBackupIncludeLaunch').checked),
+            includeCustomVpks: Boolean($('serverBackupIncludeCustomVpks').checked),
+          },
+        });
+        $('serverBackupNote').value = '';
+        toast(`已建立伺服器遷移備份（${formatBytesCompact(res.backup.size)}）。`, 'ok');
+        await loadServerBackups();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($('serverBackupImportBtn') && $('serverBackupUploadInput')) {
+    $('serverBackupImportBtn').addEventListener('click', () => {
+      if (!canEditFiles()) return;
+      $('serverBackupUploadInput').click();
+    });
+    $('serverBackupUploadInput').addEventListener('change', async () => {
+      const input = $('serverBackupUploadInput');
+      const file = input && input.files && input.files[0];
+      if (!file) return;
+      const btn = $('serverBackupImportBtn');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '解析備份中…';
+      try {
+        const res = await fetch('/api/server-backups/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-CSRF-Token': state.csrf || '',
+            'X-Backup-Filename': encodeURIComponent(file.name),
+          },
+          credentials: 'same-origin',
+          body: file,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '匯入備份檔失敗');
+        openServerBackupRestoreDialog(data);
+      } catch (err) {
+        toast(err.message, 'bad');
+      } finally {
+        input.value = '';
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($('serverBackupRestoreCancel')) {
+    $('serverBackupRestoreCancel').addEventListener('click', () => $('serverBackupRestoreDialog').close());
+  }
+  if ($('serverBackupRestoreForm')) {
+    $('serverBackupRestoreForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!canEditFiles() || !serverBackupState.pendingTarget) return;
+      const errEl = $('serverBackupRestoreError');
+      errEl.hidden = true;
+      const btn = $('serverBackupRestoreSubmit');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '還原中…';
+      try {
+        const res = await api('/api/server-backups/restore', {
+          method: 'POST',
+          body: {
+            id: serverBackupState.pendingTarget.id || undefined,
+            importId: serverBackupState.pendingTarget.importId || undefined,
+            restoreLaunch: Boolean($('serverBackupRestoreLaunch').checked),
+            password: $('serverBackupRestorePwd').value,
+          },
+        });
+        $('serverBackupRestoreDialog').close();
+        toast(`已還原 ${res.gameFilesRestored} 個遊戲檔案與 ${(res.panelFilesRestored || []).length} 個面板資料檔。`, 'ok');
+        renderMissingWorkshopCard(res.missingWorkshopItems || []);
+        loadServerBackups();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($('serverBackupWorkshopDismiss')) {
+    $('serverBackupWorkshopDismiss').addEventListener('click', () => renderMissingWorkshopCard([]));
+  }
+  if ($('serverBackupWorkshopRunBtn')) {
+    $('serverBackupWorkshopRunBtn').addEventListener('click', async () => {
+      if (!canEditFiles() || serverBackupState.downloadingWorkshop) return;
+      const queue = serverBackupState.missingWorkshop.slice();
+      if (queue.length === 0) return;
+      serverBackupState.downloadingWorkshop = true;
+      const btn = $('serverBackupWorkshopRunBtn');
+      const prog = $('serverBackupWorkshopProgress');
+      btn.disabled = true;
+      let okCount = 0;
+      let failCount = 0;
+      try {
+        for (let i = 0; i < queue.length; i += 1) {
+          const item = queue[i];
+          if (prog) prog.textContent = `正在補下載（${i + 1} / ${queue.length}）：${item.title || item.publishedfileid}…`;
+          try {
+            const started = await api('/api/workshop/download', {
+              method: 'POST',
+              body: { input: String(item.publishedfileid) },
+            });
+            const jobId = started && started.job && started.job.id;
+            if (jobId) {
+              for (let poll = 0; poll < 360; poll += 1) {
+                await new Promise((r) => setTimeout(r, 1500));
+                const st = await api(`/api/workshop/jobs/${encodeURIComponent(jobId)}`);
+                const job = st && st.job;
+                if (!job || job.status === 'done') {
+                  okCount += 1;
+                  if (item.enabled === false && job && job.file) {
+                    await api('/api/workshop/disable', { method: 'POST', body: { file: job.file } }).catch(() => {});
+                  }
+                  break;
+                }
+                if (job.status === 'failed') {
+                  failCount += 1;
+                  break;
+                }
+              }
+            }
+          } catch {
+            failCount += 1;
+          }
+        }
+        toast(`工作坊補下載完成：成功 ${okCount} 張${failCount ? `，失敗 ${failCount} 張` : ''}。`, failCount ? 'warn' : 'ok');
+        if (failCount === 0) renderMissingWorkshopCard([]);
+        loadServerBackups();
+      } finally {
+        serverBackupState.downloadingWorkshop = false;
+        btn.disabled = false;
+      }
+    });
   }
 
   boot();

@@ -92,6 +92,7 @@
         <button type="button" data-nav="workshop">工作坊地圖</button>
         <button type="button" data-nav="files">檔案</button>
         <button type="button" data-nav="logs">日誌</button>
+        <button id="navMaintenance" type="button" data-nav="maintenance" hidden>系統與備份</button>
         <button id="navTls" type="button" data-nav="tls" hidden>HTTPS 憑證</button>
         <button id="navAccounts" type="button" data-nav="accounts" hidden>帳號管理</button>
         <button type="button" data-nav="audit">操作紀錄</button>
@@ -624,6 +625,67 @@
           </div>
         </section>
 
+        <section data-view="maintenance" hidden>
+          <div class="section-head">
+            <h2>系統與備份</h2>
+            <div class="row wrap">
+              <input id="serverBackupUploadInput" type="file" accept=".zip" hidden>
+              <button id="serverBackupImportBtn" class="ghost" type="button">匯入備份檔（.zip）</button>
+              <button id="refreshServerBackups" class="ghost" type="button">重新整理</button>
+            </div>
+          </div>
+          <p class="muted small page-intro">建立可攜式伺服器遷移快照（.zip）：打包 SourceMod、Metamod、設定檔、翻譯檔、VScripts 與面板來源關聯，自動排除密碼／憑證與可從 Steam 工作坊重下的 VPK 地圖。在新電腦安裝好面板與 L4D2 伺服器本體後匯入還原，即可無損複製整台伺服器。</p>
+
+          <div id="serverBackupWorkshopCard" class="card stack" hidden>
+            <div class="section-head">
+              <h3>待補下載的 Steam 工作坊地圖</h3>
+              <button id="serverBackupWorkshopDismiss" class="ghost small-btn" type="button">關閉提示</button>
+            </div>
+            <p id="serverBackupWorkshopSummary" class="muted small"></p>
+            <div id="serverBackupWorkshopList" class="stack"></div>
+            <div class="row wrap">
+              <button id="serverBackupWorkshopRunBtn" class="primary" type="button">一鍵從 Steam 工作坊補下載</button>
+              <span id="serverBackupWorkshopProgress" class="muted small"></span>
+            </div>
+          </div>
+
+          <div class="card stack">
+            <h3>建立伺服器完整遷移備份</h3>
+            <p id="serverBackupEstimate" class="muted small">正在計算伺服器備份範圍…</p>
+            <form id="serverBackupCreateForm" class="stack">
+              <div class="row wrap install-url-row">
+                <input id="serverBackupNote" autocomplete="off" maxlength="120" placeholder="備份備註（選填，例如：升級 SourceMod 1.12 前備份）">
+                <button id="serverBackupCreateBtn" class="primary" type="submit">建立完整備份</button>
+              </div>
+              <div class="row wrap">
+                <label class="check"><input id="serverBackupIncludeLaunch" type="checkbox" checked>納入啟動參數（launch.json）</label>
+                <label class="check"><input id="serverBackupIncludeCustomVpks" type="checkbox">納入非工作坊本地自訂 VPK（選配）</label>
+              </div>
+            </form>
+            <p id="serverBackupError" class="form-error" hidden></p>
+          </div>
+
+          <div class="card stack">
+            <h3>本機伺服器備份清單</h3>
+            <p id="serverBackupsEmpty" class="muted small" hidden>尚未建立任何伺服器遷移備份。</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>建立時間</th>
+                    <th>備註／檔名</th>
+                    <th>檔案數</th>
+                    <th>工作坊清單</th>
+                    <th>壓縮大小</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="serverBackupsRows"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <section data-view="tls" hidden>
           <div class="section-head">
             <h2>HTTPS 憑證</h2>
@@ -1088,6 +1150,22 @@
       <p id="pluginSourceReposEmpty" class="muted small" hidden>尚未加入任何更新來源庫。</p>
       <div id="pluginSourceReposList" class="stack"></div>
     </div>
+  </dialog>
+
+  <dialog id="serverBackupRestoreDialog" class="narrow-dialog">
+    <form id="serverBackupRestoreForm" class="stack">
+      <h3>還原伺服器遷移備份</h3>
+      <p id="serverBackupRestoreSummary" class="muted small"></p>
+      <p id="serverBackupRestoreWarn" class="banner warn" hidden></p>
+      <label class="check"><input id="serverBackupRestoreLaunch" type="checkbox" checked>同時還原啟動參數（launch.json）</label>
+      <label for="serverBackupRestorePwd">請輸入面板密碼確認還原</label>
+      <input id="serverBackupRestorePwd" type="password" autocomplete="current-password" required>
+      <p id="serverBackupRestoreError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="serverBackupRestoreCancel" class="ghost" type="button">取消</button>
+        <button id="serverBackupRestoreSubmit" class="primary" type="submit">確認還原</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="workshopLinkDialog" class="narrow-dialog">

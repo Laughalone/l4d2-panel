@@ -11,6 +11,7 @@ const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
 const { registerPluginDetailRoutes } = require('./plugin-routes');
 const { registerPluginInstallerRoutes } = require('./plugin-installer-routes');
+const { registerServerBackupRoutes } = require('./server-backup-routes');
 const { registerWorkshopRoutes } = require('./workshop-routes');
 const {
   parseUserId,
@@ -77,6 +78,7 @@ function createApp(ctx) {
   app.use(securityHeaders);
   app.use('/api/plugins/install/stage-upload', express.json({ limit: '16mb' }));
   app.use('/api/plugins/install/add-files', express.json({ limit: '16mb' }));
+  app.use('/api/server-backups/upload', express.raw({ type: 'application/octet-stream', limit: '256mb' }));
   app.use(express.json({ limit: '1500kb' }));
   app.use((req, res, next) => {
     req.cookies = readCookies(req.headers.cookie);
@@ -647,6 +649,7 @@ function createApp(ctx) {
   }));
   registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm, requireFileOwner });
   registerPluginInstallerRoutes(api, ctx, { record, wrap });
+  registerServerBackupRoutes(api, ctx, { record, wrap });
   if (ctx.workshop) {
     registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requireWorkshopOwner });
   }
