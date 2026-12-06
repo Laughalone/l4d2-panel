@@ -963,3 +963,36 @@ test('parseSourceRepoUrl, parseGitHubAuthorReposHtml, and matchAuthorRepoNamesFo
   );
   assert.deepEqual(matched, ['L4D-Tank-Props']);
 });
+
+test('formatDiff supports myers, patience, and lcs algorithms including large head+tail edits', () => {
+  const { formatDiff } = require('../src/diffutil');
+
+  // 4000-line file with edits at BOTH line 5 and line 3995 (spans ~3990 middle lines: exceeds LCS 2.5M limit!)
+  const aLines = Array.from({ length: 4000 }, (_, i) => `stock void Func_${i}() { return ${i}; }`);
+  const bLines = aLines.slice();
+  bLines[5] = 'stock void Func_5() { return 555; }';
+  bLines[3995] = 'stock void Func_3995() { return 9999; }';
+  const aText = aLines.join('\r\n');
+  const bText = bLines.join('\n');
+
+  // LCS hits tooLarge because 3990 * 3990 > 2,500,000
+  const lcsRes = formatDiff(aText, bText, { algorithm: 'lcs' });
+  assert.equal(lcsRes.tooLarge, true);
+  assert.equal(lcsRes.algorithm, 'lcs');
+
+  // Myers handles it cleanly & fast
+  const myersRes = formatDiff(aText, bText, { algorithm: 'myers' });
+  assert.equal(myersRes.tooLarge, false);
+  assert.equal(myersRes.changed, true);
+  assert.equal(myersRes.algorithm, 'myers');
+  assert.equal(myersRes.lines.filter((l) => l.type === 'del').length, 2);
+  assert.equal(myersRes.lines.filter((l) => l.type === 'add').length, 2);
+
+  // Patience handles it cleanly & fast
+  const patRes = formatDiff(aText, bText, { algorithm: 'patience' });
+  assert.equal(patRes.tooLarge, false);
+  assert.equal(patRes.changed, true);
+  assert.equal(patRes.algorithm, 'patience');
+  assert.equal(patRes.lines.filter((l) => l.type === 'del').length, 2);
+  assert.equal(patRes.lines.filter((l) => l.type === 'add').length, 2);
+});

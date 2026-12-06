@@ -1007,7 +1007,15 @@
         <div id="pluginInstallDiffBox" class="install-section" hidden>
           <div class="section-head">
             <h4 id="pluginInstallDiffTitle">檔案差異</h4>
-            <button id="pluginInstallDiffCloseBtn" class="ghost small-btn" type="button">關閉差異</button>
+            <div class="row wrap">
+              <label for="pluginInstallDiffAlgo" class="muted small">比對演算法</label>
+              <select id="pluginInstallDiffAlgo" class="compact-select">
+                <option value="myers">Myers（預設・支援大檔）</option>
+                <option value="patience">Patience（程式碼結構對齊）</option>
+                <option value="lcs">LCS（傳統動態規劃）</option>
+              </select>
+              <button id="pluginInstallDiffCloseBtn" class="ghost small-btn" type="button">關閉差異</button>
+            </div>
           </div>
           <div id="pluginInstallDiffBody" class="diff"></div>
         </div>

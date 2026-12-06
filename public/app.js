@@ -7191,6 +7191,7 @@
     busy: false,
     pendingResumeUrl: '',
     guidedSourceUrl: '',
+    diffItemId: '',
   };
 
   function setInstallAmGuide(url) {
@@ -7667,12 +7668,28 @@
     }
   }
 
+  function getSelectedDiffAlgo() {
+    const sel = $('pluginInstallDiffAlgo');
+    if (sel && sel.value) return sel.value;
+    try {
+      const saved = localStorage.getItem('l4d2_diff_algo');
+      if (saved === 'myers' || saved === 'patience' || saved === 'lcs') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'myers';
+  }
+
   async function loadInstallItemDiff(itemId) {
     if (!installState.session) return;
+    installState.diffItemId = itemId;
+    const algo = getSelectedDiffAlgo();
+    const sel = $('pluginInstallDiffAlgo');
+    if (sel && sel.value !== algo) sel.value = algo;
     try {
       const data = await api('/api/plugins/install/diff', {
         method: 'POST',
-        body: { sessionId: installState.session.sessionId, itemId },
+        body: { sessionId: installState.session.sessionId, itemId, algorithm: algo },
       });
       $('pluginInstallDiffTitle').textContent = `檔案差異：${data.targetRel || ''}`;
       const body = $('pluginInstallDiffBody');
@@ -8211,8 +8228,26 @@
       setInstallStep(1);
     });
   }
+  if ($('pluginInstallDiffAlgo')) {
+    try {
+      const saved = localStorage.getItem('l4d2_diff_algo');
+      if (saved === 'myers' || saved === 'patience' || saved === 'lcs') {
+        $('pluginInstallDiffAlgo').value = saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    $('pluginInstallDiffAlgo').addEventListener('change', () => {
+      const val = $('pluginInstallDiffAlgo').value;
+      try { localStorage.setItem('l4d2_diff_algo', val); } catch {}
+      if (installState.session && installState.diffItemId && !$('pluginInstallDiffBox').hidden) {
+        loadInstallItemDiff(installState.diffItemId);
+      }
+    });
+  }
   if ($('pluginInstallDiffCloseBtn')) {
     $('pluginInstallDiffCloseBtn').addEventListener('click', () => {
+      installState.diffItemId = '';
       $('pluginInstallDiffBox').hidden = true;
     });
   }

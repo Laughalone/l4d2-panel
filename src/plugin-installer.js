@@ -1943,14 +1943,14 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     return serializeSession(session);
   }
 
-  async function getSessionDiff(sessionId, itemId) {
+  async function getSessionDiff(sessionId, itemId, { algorithm } = {}) {
     const session = getSessionOrThrow(sessionId);
     const it = session.items.find((x) => x.id === itemId);
     if (!it) throw new PanelError('找不到指定檔案。', 'NOT_FOUND', 404);
     if (!it.isText || it.existingText == null) {
       return { targetRel: it.targetRel, diff: { tooLarge: false, changed: false, lines: [], truncated: false } };
     }
-    return { targetRel: it.targetRel, diff: formatDiff(it.existingText, it.text) };
+    return { targetRel: it.targetRel, diff: formatDiff(it.existingText, it.text, { algorithm }) };
   }
 
   async function applySession(sessionId, { user }) {

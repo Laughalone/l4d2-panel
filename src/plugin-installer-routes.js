@@ -53,7 +53,8 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     const installer = ensureInstaller();
     const sessionId = req.body?.sessionId;
     const itemId = req.body?.itemId;
-    const data = await installer.getSessionDiff(sessionId, itemId);
+    const algorithm = typeof req.body?.algorithm === 'string' ? req.body.algorithm.trim() : undefined;
+    const data = await installer.getSessionDiff(sessionId, itemId, { algorithm });
     res.json({ ok: true, ...data });
   }));
 
