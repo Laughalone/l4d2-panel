@@ -7948,11 +7948,15 @@
       link.href = r.url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
-      link.textContent = `${r.owner}/${r.repo}${r.subpath ? `/${r.subpath}` : ''}`;
+      const isAuthor = r.kind === 'github_author';
+      link.textContent = isAuthor ? r.owner : `${r.owner}/${r.repo}${r.subpath ? `/${r.subpath}` : ''}`;
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'badge';
+      typeBadge.textContent = isAuthor ? '作者帳號' : '專案';
       const badge = document.createElement('span');
       badge.className = r.enabled ? 'badge ok' : 'badge';
       badge.textContent = r.enabled ? '已啟用' : '已停用';
-      titleLine.append(link, badge);
+      titleLine.append(link, typeBadge, badge);
       if (r.note) {
         const noteSpan = document.createElement('span');
         noteSpan.className = 'muted small';
@@ -7963,6 +7967,7 @@
       subLine.className = 'muted small';
       const parts = [];
       if (r.ref) parts.push(`分支：${r.ref}`);
+      if (isAuthor && typeof r.repoCount === 'number') parts.push(`共 ${r.repoCount} 個公開專案`);
       if (typeof r.pluginCount === 'number') parts.push(`已索引 ${r.pluginCount} 個 .sp`);
       if (r.lastIndexedAt) parts.push(`上次索引：${formatTime(r.lastIndexedAt)}`);
       if (r.lastError) parts.push(`錯誤：${r.lastError}`);

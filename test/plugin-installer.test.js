@@ -23,6 +23,9 @@ const {
   parseNewstatsAddonVersionsHtml,
   compareVersions,
   inferPluginInstallUrl,
+  parseSourceRepoUrl,
+  parseGitHubAuthorReposHtml,
+  matchAuthorRepoNamesForPlugin,
 } = require('../src/plugin-installer');
 
 function makeZipBuffer(entries) {
@@ -259,7 +262,28 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
       `);
       return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
     }
-    if (url === 'https://github.com/knownauthor/l4d2-pack/commits.atom') {
+    if (url === 'https://github.com/singleauthor?tab=repositories') {
+      const repoLinks = [
+        'unrelated-a', 'unrelated-b', 'unrelated-c', 'unrelated-d', 'unrelated-e',
+        'unrelated-f', 'unrelated-g', 'unrelated-h', 'unrelated-i', 'L4D2-Author-Single',
+      ].map((r) => `<a href="/singleauthor/${r}" itemprop="name codeRepository">${r}</a>`).join('\n');
+      return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => Buffer.from(repoLinks) };
+    }
+    if (url === 'https://github.com/singleauthor/L4D2-Author-Single/commits.atom') {
+      const xml = Buffer.from('<feed><link rel="alternate" href="https://github.com/singleauthor/L4D2-Author-Single/commits/main"/><entry><id>tag:github.com,2008:Grit::Commit/abcdefabcdefabcdefabcdefabcdefabcdefabcd</id><updated>2026-12-06T12:00:00Z</updated></entry></feed>');
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/atom+xml']]), arrayBuffer: async () => xml };
+    }
+    if (url === 'https://github.com/singleauthor/L4D2-Author-Single/tree-list/abcdefabcdefabcdefabcdefabcdefabcdefabcd') {
+      const body = Buffer.from(JSON.stringify({
+        paths: ['addons/sourcemod/scripting/author_single.sp'],
+      }));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://raw.githubusercontent.com/singleauthor/L4D2-Author-Single/abcdefabcdefabcdefabcdefabcdefabcdefabcd/addons/sourcemod/scripting/author_single.sp') {
+      const sp = Buffer.from('public Plugin myinfo = { name = "Author Single", version = "1.5.0" };\npublic void OnPluginStart() {}\n');
+      return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => sp };
+    }
+        if (url === 'https://github.com/knownauthor/l4d2-pack/commits.atom') {
       const xml = Buffer.from('<feed><link rel="alternate" href="https://github.com/knownauthor/l4d2-pack/commits/master"/><entry><id>tag:github.com,2008:Grit::Commit/11223344556677889900aabbccddeeff11223344</id><updated>2026-12-06T12:00:00Z</updated></entry></feed>');
       return { ok: true, status: 200, headers: new Map([['content-type', 'application/atom+xml']]), arrayBuffer: async () => xml };
     }
@@ -793,6 +817,37 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     });
     assert.equal(delRepo.status, 200);
     assert.equal(delRepo.json.removed, true);
+
+    // 13. Author Profile Source Repo: add https://github.com/singleauthor, match candidate repo & detect 1.5.0 > 1.0.0
+    await fs.writeFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'author_single.smx'), Buffer.from('FAKE_SMX'));
+    await fs.writeFile(
+      path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'author_single.sp'),
+      'public Plugin myinfo = { name = "Author Single", version = "1.0.0" };\npublic void OnPluginStart() {}\n',
+    );
+    const addAuthorRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/source-repos',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://github.com/singleauthor', note: 'Single-Repo Author' }),
+    });
+    assert.equal(addAuthorRes.status, 200, addAuthorRes.raw);
+    assert.equal(addAuthorRes.json.repo.kind, 'github_author');
+    assert.equal(addAuthorRes.json.repo.id, 'author:singleauthor');
+
+    const authorChk = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['author_single.smx'] }),
+    });
+    assert.equal(authorChk.status, 200, authorChk.raw);
+    assert.equal(authorChk.json.errors, 0);
+    assert.equal(authorChk.json.updatesAvailable, 1);
+    const am = authorChk.json.catalogMatches['author_single.smx'];
+    assert.ok(am);
+    assert.equal(am.status, 'update_available');
+    assert.equal(am.remoteVersion, '1.5.0');
+    assert.equal(am.installUrl, 'https://github.com/singleauthor/L4D2-Author-Single/tree/main');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });
@@ -880,4 +935,31 @@ test('formatDiff normalizes CRLF/LF and BOM, and handles large files via prefix/
   assert.equal(bigDiff.changed, true);
   assert.equal(bigDiff.lines.filter((l) => l.type === 'add').length, 1);
   assert.equal(bigDiff.lines.filter((l) => l.type === 'del').length, 1);
+});
+
+test('parseSourceRepoUrl, parseGitHubAuthorReposHtml, and matchAuthorRepoNamesForPlugin', () => {
+  const a1 = parseSourceRepoUrl('https://github.com/dragokas');
+  assert.equal(a1.kind, 'github_author');
+  assert.equal(a1.owner, 'dragokas');
+
+  const a2 = parseSourceRepoUrl('https://github.com/dragokas?tab=repositories');
+  assert.equal(a2.kind, 'github_author');
+  assert.equal(a2.owner, 'dragokas');
+
+  assert.throws(() => parseSourceRepoUrl('https://github.com/explore'));
+
+  const html = `
+    <a href="/dragokas/L4D-Tank-Props" itemprop="name codeRepository">L4D-Tank-Props</a>
+    <a href="/dragokas/l4d_vote_manager" itemprop="name codeRepository">l4d_vote_manager</a>
+    <a class="next_page" rel="next" href="/dragokas?after=Y3Vyc29y&amp;tab=repositories">Next</a>
+  `;
+  const parsed = parseGitHubAuthorReposHtml(html, 'dragokas');
+  assert.deepEqual(parsed.repos, ['L4D-Tank-Props', 'l4d_vote_manager']);
+  assert.equal(parsed.nextUrl, 'https://github.com/dragokas?after=Y3Vyc29y&tab=repositories');
+
+  const matched = matchAuthorRepoNamesForPlugin(
+    ['other-tool', 'L4D-Tank-Props', 'l4d_vote_manager'],
+    { pluginRel: 'l4d2_tank_props.smx', myinfoName: '[L4D & L4D2] Tank Props' },
+  );
+  assert.deepEqual(matched, ['L4D-Tank-Props']);
 });

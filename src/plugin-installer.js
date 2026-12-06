@@ -655,6 +655,128 @@ function inferPluginInstallUrl(owner, repo, refOrSha, spPath) {
   return `https://github.com/${encOwner}/${encRepo}/tree/${encRef}/${encFolder}`;
 }
 
+
+const GITHUB_RESERVED_OWNERS = new Set([
+  'settings', 'explore', 'topics', 'trending', 'collections', 'events',
+  'sponsors', 'marketplace', 'features', 'pricing', 'login', 'signup',
+  'search', 'notifications', 'pulls', 'issues', 'about', 'security',
+  'enterprise', 'team', 'orgs', 'organizations', 'users',
+]);
+const AUTHOR_REPOS_TTL_MS = 15 * 60 * 1000;
+
+function parseSourceRepoUrl(rawUrl) {
+  const u = assertAllowedUrl(rawUrl);
+  const host = u.hostname.toLowerCase();
+  if (host !== 'github.com') {
+    throw new PanelError('更新來源庫目前僅支援 GitHub 專案或作者主頁網址。', 'SOURCE_REPO_URL', 400);
+  }
+  const segs = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+  if (segs.length === 1) {
+    const owner = segs[0];
+    if (!owner || GITHUB_RESERVED_OWNERS.has(owner.toLowerCase()) || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner)) {
+      throw new PanelError('無效的 GitHub 作者帳號網址。', 'SOURCE_REPO_URL', 400);
+    }
+    return {
+      kind: 'github_author',
+      owner,
+      url: `https://github.com/${owner}`,
+    };
+  }
+  if (segs[0].toLowerCase() === 'orgs' && segs.length >= 2) {
+    const owner = segs[1];
+    if (!owner || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner)) {
+      throw new PanelError('無效的 GitHub 組織網址。', 'SOURCE_REPO_URL', 400);
+    }
+    return {
+      kind: 'github_author',
+      owner,
+      url: `https://github.com/${owner}`,
+    };
+  }
+  const parsed = parseSourceUrl(rawUrl);
+  if (parsed.kind !== 'github_repo' && parsed.kind !== 'github_tree') {
+    throw new PanelError('更新來源庫請輸入 GitHub 專案、子資料夾或作者主頁網址（例如 https://github.com/owner 或 https://github.com/owner/repo）。', 'SOURCE_REPO_URL', 400);
+  }
+  return parsed;
+}
+
+function parseGitHubAuthorReposHtml(html, owner) {
+  const repos = [];
+  const seen = new Set();
+  const safeOwner = String(owner || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`href="/${safeOwner}/([^"/?#]+)"[^>]*itemprop="name codeRepository"|itemprop="name codeRepository"[^>]*>\\s*([^<\\s]+)\\s*</a>`, 'gi');
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const name = decodeHtmlEntities((m[1] || m[2] || '').trim());
+    if (!name || name.includes('/')) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    repos.push(name);
+  }
+  let nextUrl = null;
+  const nextRe = /<a\b[^>]*?(?:rel="next"[^>]*href="([^"]+)"|href="([^"]+)"[^>]*rel="next"|class="[^"]*\bnext_page\b[^"]*"[^>]*href="([^"]+)"|href="([^"]+)"[^>]*class="[^"]*\bnext_page\b[^"]*")/i;
+  const nm = nextRe.exec(html);
+  const rawNext = nm && (nm[1] || nm[2] || nm[3] || nm[4]);
+  if (rawNext) {
+    try {
+      nextUrl = new URL(decodeHtmlEntities(rawNext), 'https://github.com/').toString();
+    } catch {
+      nextUrl = null;
+    }
+  }
+  return { repos, nextUrl };
+}
+
+function matchAuthorRepoNamesForPlugin(repoNames, { pluginRel = '', myinfoName = '' } = {}) {
+  if (!Array.isArray(repoNames) || repoNames.length === 0) return [];
+  const stem = String(pluginRel || '').replace(/^.*\//, '').replace(/\.smx$/i, '');
+  const rawCandidates = [stem, myinfoName].filter((v) => typeof v === 'string' && v.trim());
+  const normCandidates = [...new Set(rawCandidates.map(normalizePluginMatchName).filter((s) => s.length >= 3))];
+  if (normCandidates.length === 0) return [];
+
+  const scored = [];
+  for (const repoName of repoNames) {
+    const normRepo = normalizePluginMatchName(repoName);
+    if (!normRepo) continue;
+    const repoCompact = normRepo.replace(/\s+/g, '');
+    const repoTokens = tokenizeMatchName(normRepo);
+    let score = 0;
+
+    for (const cand of normCandidates) {
+      const candCompact = cand.replace(/\s+/g, '');
+      if (cand === normRepo || (candCompact.length >= 4 && candCompact === repoCompact)) {
+        score = Math.max(score, 1.0);
+        continue;
+      }
+      if (candCompact.length >= 6 && repoCompact.length >= 6) {
+        if (repoCompact.includes(candCompact) || candCompact.includes(repoCompact)) {
+          score = Math.max(score, 0.85);
+        }
+      }
+      const candTokens = tokenizeMatchName(cand);
+      if (candTokens.length === 0 || repoTokens.length === 0) continue;
+      const repoSet = new Set(repoTokens);
+      let shared = 0;
+      for (const tok of candTokens) {
+        if (repoSet.has(tok)) shared += 1;
+      }
+      if (shared === 0) continue;
+      const dice = (2 * shared) / (candTokens.length + repoTokens.length);
+      if (shared >= 2 && dice >= 0.65) {
+        score = Math.max(score, dice);
+      } else if (shared === 1 && candTokens.length === 1 && repoTokens.length === 1 && candTokens[0].length >= 5) {
+        score = Math.max(score, 0.88);
+      }
+    }
+    if (score >= 0.65) {
+      scored.push({ repoName, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.repoName.length - b.repoName.length);
+  return scored.slice(0, 2).map((x) => x.repoName);
+}
+
 function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups, rcon, audit, fetchImpl, now }) {
   const fetchFn = fetchImpl || global.fetch;
   const nowFn = now || (() => Date.now());
@@ -665,6 +787,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
   const sessions = new Map();
   let newstatsIndexCache = { fetchedAt: 0, entries: null };
   const repoIndexCache = new Map();
+  const authorReposCache = new Map();
   let sourcesData = null;
   let sourceReposData = null;
 
@@ -2084,6 +2207,31 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
   }
 
 
+  async function fetchGitHubAuthorRepos(owner) {
+    const cacheKey = String(owner || '').toLowerCase();
+    const now = nowFn();
+    const cached = authorReposCache.get(cacheKey);
+    if (cached && (now - cached.fetchedAt) < AUTHOR_REPOS_TTL_MS) {
+      return cached.repos;
+    }
+    const all = [];
+    const seen = new Set();
+    let pageUrl = `https://github.com/${encodeURIComponent(owner)}?tab=repositories`;
+    for (let page = 0; page < 5 && pageUrl; page += 1) {
+      const { buf } = await safeFetchBuffer(pageUrl, { maxBytes: 4 * 1024 * 1024 });
+      const parsed = parseGitHubAuthorReposHtml(buf.toString('utf8'), owner);
+      for (const r of parsed.repos) {
+        const key = r.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        all.push(r);
+      }
+      pageUrl = parsed.nextUrl;
+    }
+    authorReposCache.set(cacheKey, { fetchedAt: now, repos: all });
+    return all;
+  }
+
   async function indexSourceRepo(repoRec) {
     const atom = await probeGitHubCommitAtom(repoRec.owner, repoRec.repo, repoRec.ref || '', repoRec.subpath || '');
     if (!atom || !atom.sha) {
@@ -2193,13 +2341,13 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
 
   async function addSourceRepo({ url, note = '' }, { user } = {}) {
     const normUrl = normalizeLinkUrl(url);
-    const parsed = parseSourceUrl(normUrl);
-    if (parsed.kind !== 'github_repo' && parsed.kind !== 'github_tree') {
-      throw new PanelError('更新來源庫請輸入 GitHub 專案或子資料夾網址（例如 https://github.com/owner/repo）。', 'SOURCE_REPO_URL', 400);
-    }
-    const cleanSub = normalizePosix(parsed.subpath || '');
-    const cleanRef = String(parsed.ref || '').trim();
-    const id = `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}${cleanRef ? `@${cleanRef}` : ''}${cleanSub ? `/${cleanSub.toLowerCase()}` : ''}`;
+    const parsed = parseSourceRepoUrl(normUrl);
+    const isAuthor = parsed.kind === 'github_author';
+    const cleanSub = isAuthor ? '' : normalizePosix(parsed.subpath || '');
+    const cleanRef = isAuthor ? '' : String(parsed.ref || '').trim();
+    const id = isAuthor
+      ? `author:${parsed.owner.toLowerCase()}`
+      : `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}${cleanRef ? `@${cleanRef}` : ''}${cleanSub ? `/${cleanSub.toLowerCase()}` : ''}`;
     const cleanNote = String(note || '').trim().slice(0, 120);
 
     const rec = await sourcesMutex(async () => {
@@ -2212,8 +2360,9 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       }
       const item = {
         id,
+        kind: parsed.kind,
         owner: parsed.owner,
-        repo: parsed.repo,
+        repo: isAuthor ? '' : parsed.repo,
         ref: cleanRef,
         subpath: cleanSub,
         url: parsed.url,
@@ -2224,6 +2373,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         lastIndexedAt: null,
         lastSha: null,
         pluginCount: null,
+        repoCount: null,
         lastError: null,
       };
       store.repos.push(item);
@@ -2452,18 +2602,78 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     let catalogChecked = 0;
 
     if (enabledRepos.length > 0) {
+      const unlinkedItems = [];
+      for (const localItem of list.items || []) {
+        const pluginRel = localItem.binaryName;
+        if (filterSet && !filterSet.has(pluginRel)) continue;
+        const linked = store.sources[pluginRel];
+        if (linked && linked.lastCheck && linked.lastCheck.status !== 'error') continue;
+        const localMyInfo = await readLocalPluginMyInfo(localItem);
+        unlinkedItems.push({ localItem, localMyInfo });
+      }
+      const seenRepoKey = new Set();
+
       for (const repoRec of enabledRepos) {
-        try {
-          const idx = await indexSourceRepo(repoRec);
-          repoRec.lastIndexedAt = checkedAt;
-          repoRec.lastSha = idx.sha;
-          repoRec.pluginCount = idx.totalSp;
-          repoRec.lastError = null;
-          repoIndexes.push(idx);
-        } catch (err) {
-          repoRec.lastIndexedAt = checkedAt;
-          repoRec.lastError = err.message || '索引失敗';
-          errors += 1;
+        if (repoRec.kind === 'github_author') {
+          try {
+            const authorRepos = await fetchGitHubAuthorRepos(repoRec.owner);
+            repoRec.lastIndexedAt = checkedAt;
+            repoRec.repoCount = authorRepos.length;
+            repoRec.lastError = null;
+            let targetsToIndex = [];
+            if (authorRepos.length <= 8) {
+              targetsToIndex = authorRepos;
+            } else {
+              const candSet = new Set();
+              for (const { localItem, localMyInfo } of unlinkedItems) {
+                const matchedNames = matchAuthorRepoNamesForPlugin(authorRepos, {
+                  pluginRel: localItem.binaryName,
+                  myinfoName: (localMyInfo && localMyInfo.name) || '',
+                });
+                for (const name of matchedNames) candSet.add(name);
+              }
+              targetsToIndex = Array.from(candSet).slice(0, 25);
+            }
+            let totalSpFound = 0;
+            for (const rName of targetsToIndex) {
+              const rKey = `${repoRec.owner.toLowerCase()}/${rName.toLowerCase()}`;
+              if (seenRepoKey.has(rKey)) continue;
+              seenRepoKey.add(rKey);
+              try {
+                const subIdx = await indexSourceRepo({
+                  id: `${repoRec.id}/${rName.toLowerCase()}`,
+                  owner: repoRec.owner,
+                  repo: rName,
+                  ref: '',
+                  subpath: '',
+                });
+                totalSpFound += subIdx.totalSp;
+                repoIndexes.push(subIdx);
+              } catch {
+                // Skip non-plugin or inaccessible individual repos under author
+              }
+            }
+            repoRec.pluginCount = totalSpFound;
+          } catch (err) {
+            repoRec.lastIndexedAt = checkedAt;
+            repoRec.lastError = err.message || '無法讀取作者專案清單';
+            errors += 1;
+          }
+        } else {
+          try {
+            const rKey = `${repoRec.owner.toLowerCase()}/${repoRec.repo.toLowerCase()}`;
+            seenRepoKey.add(rKey);
+            const idx = await indexSourceRepo(repoRec);
+            repoRec.lastIndexedAt = checkedAt;
+            repoRec.lastSha = idx.sha;
+            repoRec.pluginCount = idx.totalSp;
+            repoRec.lastError = null;
+            repoIndexes.push(idx);
+          } catch (err) {
+            repoRec.lastIndexedAt = checkedAt;
+            repoRec.lastError = err.message || '索引失敗';
+            errors += 1;
+          }
         }
       }
     }
@@ -2575,4 +2785,7 @@ module.exports = {
   parseNewstatsAddonVersionsHtml,
   compareVersions,
   inferPluginInstallUrl,
+  parseSourceRepoUrl,
+  parseGitHubAuthorReposHtml,
+  matchAuthorRepoNamesForPlugin,
 };
