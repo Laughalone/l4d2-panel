@@ -659,6 +659,33 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     }
   }
 
+  async function listGitHubDirEntries(owner, repo, ref, dirPath) {
+    const encodedPath = dirPath.split('/').map(encodeURIComponent).join('/');
+    // Prefer github.com web tree JSON first (no 60 req/hr unauthenticated api.github.com rate limit)
+    const webUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree/${encodeURIComponent(ref)}/${encodedPath}`;
+    try {
+      const { buf } = await safeFetchBuffer(webUrl, { accept: 'application/json', maxBytes: 4 * 1024 * 1024 });
+      const data = JSON.parse(buf.toString('utf8'));
+      const webItems = (data && data.payload && data.payload.codeViewTreeRoute && data.payload.codeViewTreeRoute.tree && data.payload.codeViewTreeRoute.tree.items)
+        || (data && data.payload && data.payload.tree && data.payload.tree.items)
+        || null;
+      if (Array.isArray(webItems)) {
+        return webItems
+          .filter((it) => it && typeof it.path === 'string')
+          .map((it) => ({
+            type: it.contentType === 'directory' ? 'dir' : 'file',
+            path: it.path,
+            download_url: null,
+          }));
+      }
+    } catch {
+      // Fall back to api.github.com/contents
+    }
+    const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
+    const entries = await safeFetchJson(apiUrl);
+    return Array.isArray(entries) ? entries : [entries];
+  }
+
   async function fetchGitHubSubtree(owner, repo, ref, subpath) {
     const cleanRoot = normalizePosix(subpath);
     const rawFiles = [];
@@ -674,10 +701,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       if (apiCalls > MAX_API_CALLS) {
         throw new PanelError('此 GitHub 子資料夾層級過深或檔案過多。', 'INSTALL_SIZE', 400);
       }
-      const encodedPath = dirPath.split('/').map(encodeURIComponent).join('/');
-      const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`;
-      const entries = await safeFetchJson(apiUrl);
-      const list = Array.isArray(entries) ? entries : [entries];
+      const list = await listGitHubDirEntries(owner, repo, ref, dirPath);
       for (const ent of list) {
         if (!ent || !ent.path) continue;
         const relUnderRoot = ent.path.toLowerCase().startsWith(`${cleanRoot.toLowerCase()}/`)

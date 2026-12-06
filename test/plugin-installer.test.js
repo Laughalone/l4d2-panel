@@ -238,6 +238,38 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
       const html = Buffer.from(`<title>Test AM</title><div id="post_message_1"><a href="attachment.php?attachmentid=${amAttId}&amp;d=1800000000">demo.sp</a></div>`);
       return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
     }
+    if (url === 'https://github.com/webtree/pack/tree/master/drop_secondary') {
+      const body = Buffer.from(JSON.stringify({
+        payload: {
+          codeViewTreeRoute: {
+            tree: {
+              items: [
+                { contentType: 'directory', path: 'drop_secondary/scripting' },
+                { contentType: 'directory', path: 'drop_secondary/image' },
+              ],
+            },
+          },
+        },
+      }));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://github.com/webtree/pack/tree/master/drop_secondary/scripting') {
+      const body = Buffer.from(JSON.stringify({
+        payload: {
+          codeViewTreeRoute: {
+            tree: {
+              items: [
+                { contentType: 'file', path: 'drop_secondary/scripting/drop_web.sp' },
+              ],
+            },
+          },
+        },
+      }));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://raw.githubusercontent.com/webtree/pack/master/drop_secondary/scripting/drop_web.sp') {
+      return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => Buffer.from('public void OnPluginStart() {}\n') };
+    }
     if (url === 'https://api.github.com/repos/megarepo/pack/contents/drop_secondary?ref=master') {
       const body = Buffer.from(JSON.stringify([
         { type: 'dir', path: 'drop_secondary/gamedata' },
@@ -540,6 +572,17 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(megaRes.json.canDeploy, true);
     assert.ok(megaRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/gamedata/drop_sec.txt'));
     assert.ok(megaRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/scripting/drop_sec.sp'));
+
+    // 7. GitHub web tree JSON works even when api.github.com is rate-limited / 404
+    const webTreeRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-url',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://github.com/webtree/pack/tree/master/drop_secondary' }),
+    });
+    assert.equal(webTreeRes.status, 200, webTreeRes.raw);
+    assert.equal(webTreeRes.json.canDeploy, true);
+    assert.ok(webTreeRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/scripting/drop_web.sp'));
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });
