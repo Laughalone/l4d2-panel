@@ -208,10 +208,18 @@ textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-h
   gap: 8px;
   margin-top: 8px;
 }
+.overview-main {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+  align-items: start;
+}
+.overview-main > * { min-width: 0; }
+.overview-main > .card { margin: 0; }
 .map-card-cover {
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 132px;
+  max-height: 160px;
   object-fit: contain;
   border-radius: 8px;
   border: 1px solid var(--line);
@@ -962,6 +970,8 @@ dialog form { display: grid; gap: 10px; }
   .nav { flex-direction: column; overflow: visible; position: sticky; top: 16px; align-self: start; }
   .nav button { text-align: left; }
   .cards { grid-template-columns: repeat(4, 1fr); }
+  .cards.cards-3 { grid-template-columns: 1.6fr 1fr 1fr; }
+  .overview-main { grid-template-columns: 300px minmax(0, 1fr); }
   .launch-grid { grid-template-columns: 1fr 1fr; }
   .launch-grid .wide { grid-column: 1 / -1; }
   .split, .file-layout { grid-template-columns: 1fr 1fr; }

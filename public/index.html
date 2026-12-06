@@ -32,8 +32,12 @@
         </div>
       </div>
       <p id="publicBanner" class="banner" hidden></p>
-      <div class="cards">
-        <article class="card stat"><span>主機名稱</span><strong id="publicHostname">—</strong></article>
+      <div class="cards cards-3">
+        <article class="card stat"><span>伺服器名稱</span><strong id="publicHostname">—</strong></article>
+        <article class="card stat"><span>線上人數</span><strong id="publicPlayers">—</strong></article>
+        <article class="card stat"><span>伺服器狀態</span><strong id="publicOnlineText">檢查中</strong></article>
+      </div>
+      <div class="overview-main">
         <article class="card stat stat-map">
           <span>目前地圖</span>
           <div class="map-card-body">
@@ -45,21 +49,19 @@
             </div>
           </div>
         </article>
-        <article class="card stat"><span>線上人數</span><strong id="publicPlayers">—</strong></article>
-        <article class="card stat"><span>伺服器狀態</span><strong id="publicOnlineText">檢查中</strong></article>
-      </div>
-      <div class="card">
-        <div class="section-head">
-          <h3>線上玩家</h3>
-          <span id="publicUpdatedAt" class="muted small"></span>
+        <div class="card">
+          <div class="section-head">
+            <h3>線上玩家</h3>
+            <span id="publicUpdatedAt" class="muted small"></span>
+          </div>
+          <div class="table-wrap">
+            <table id="publicPlayersTable" class="public-players-table" hidden>
+              <thead><tr><th>名稱</th><th>延遲</th><th>連線時間</th></tr></thead>
+              <tbody id="publicPlayerRows"></tbody>
+            </table>
+          </div>
+          <p id="publicPlayersEmpty" class="muted">正在取得伺服器狀態…</p>
         </div>
-        <div class="table-wrap">
-          <table id="publicPlayersTable" class="public-players-table" hidden>
-            <thead><tr><th>名稱</th><th>延遲</th><th>連線時間</th></tr></thead>
-            <tbody id="publicPlayerRows"></tbody>
-          </table>
-        </div>
-        <p id="publicPlayersEmpty" class="muted">正在取得伺服器狀態…</p>
       </div>
     </main>
   </div>
@@ -116,10 +118,14 @@
               <button id="refreshStatus" class="ghost" type="button">重新整理</button>
             </div>
           </div>
-          <div class="cards">
+          <div class="cards cards-3">
             <article class="card stat"><span>伺服器名稱</span><strong id="hostname">—</strong></article>
+            <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
+            <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
+          </div>
+          <div class="overview-main">
             <article class="card stat stat-map">
-              <span>地圖</span>
+              <span>目前地圖</span>
               <div class="map-card-body">
                 <img id="mapCover" class="map-card-cover" alt="" hidden>
                 <div class="map-card-text">
@@ -129,22 +135,20 @@
                 </div>
               </div>
             </article>
-            <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
-            <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
-          </div>
-          <div class="card">
-            <h3>玩家</h3>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th><th>操作</th></tr></thead>
-                <tbody id="playerRows"></tbody>
-              </table>
+            <div class="card">
+              <h3>玩家</h3>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>名稱</th><th>Steam</th><th>時間</th><th>延遲</th><th>狀態</th><th>操作</th></tr></thead>
+                  <tbody id="playerRows"></tbody>
+                </table>
+              </div>
+              <p id="playersEmpty" class="muted">尚無玩家資料。</p>
+              <details>
+                <summary>原始 status</summary>
+                <pre id="statusRaw" class="terminal"></pre>
+              </details>
             </div>
-            <p id="playersEmpty" class="muted">尚無玩家資料。</p>
-            <details>
-              <summary>原始 status</summary>
-              <pre id="statusRaw" class="terminal"></pre>
-            </details>
           </div>
           <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。伺服器執行中時，「重啟伺服器」會先正常停止，停不下來再強制結束後啟動。停止會送出 RCON quit。</p>
           <form id="launchForm" class="card">
