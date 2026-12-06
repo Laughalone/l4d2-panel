@@ -386,3 +386,167 @@ test('HTTP GET /api/maps returns grouped RCON maps and supports refresh=1', asyn
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+function buildTestVpk(entries) {
+  const buckets = new Map();
+  for (const e of entries) {
+    if (!buckets.has(e.ext)) buckets.set(e.ext, new Map());
+    const dirs = buckets.get(e.ext);
+    if (!dirs.has(e.dir)) dirs.set(e.dir, []);
+    dirs.get(e.dir).push(e);
+  }
+  const treeParts = [];
+  const dataParts = [];
+  let dataOffset = 0;
+  for (const [ext, dirs] of buckets.entries()) {
+    treeParts.push(Buffer.from(`${ext}\0`, 'utf8'));
+    for (const [dir, items] of dirs.entries()) {
+      treeParts.push(Buffer.from(`${dir}\0`, 'utf8'));
+      for (const item of items) {
+        treeParts.push(Buffer.from(`${item.name}\0`, 'utf8'));
+        const body = Buffer.from(item.data || '');
+        const meta = Buffer.alloc(18);
+        meta.writeUInt32LE(0, 0); // crc
+        meta.writeUInt16LE(0, 4); // preloadBytes
+        meta.writeUInt16LE(0x7fff, 6); // archiveIndex
+        meta.writeUInt32LE(dataOffset, 8);
+        meta.writeUInt32LE(body.length, 12);
+        meta.writeUInt16LE(0xffff, 16);
+        treeParts.push(meta);
+        dataParts.push(body);
+        dataOffset += body.length;
+      }
+      treeParts.push(Buffer.from('\0', 'utf8'));
+    }
+    treeParts.push(Buffer.from('\0', 'utf8'));
+  }
+  treeParts.push(Buffer.from('\0', 'utf8'));
+  const tree = Buffer.concat(treeParts);
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x55aa1234, 0);
+  header.writeUInt32LE(1, 4);
+  header.writeUInt32LE(tree.length, 8);
+  return Buffer.concat([header, tree, ...dataParts]);
+}
+
+test('parseMissionKv and readVpkCatalogMeta link RCON custom maps to enabled workshop VPK groups', async () => {
+  const { parseMissionKv, readVpkCatalogMeta } = require('../src/workshop');
+  const missionText = `
+  "mission"
+  {
+    "Name" "Yama"
+    "DisplayTitle" "Yama 戰役"
+    "modes"
+    {
+      "coop"
+      {
+        "1"
+        {
+          "Map" "l4d2_yama_1"
+          "DisplayName" "1. 清水寺"
+        }
+        "2"
+        {
+          "Map" "l4d2_yama_2"
+          "DisplayName" "2. 森林"
+        }
+      }
+    }
+  }`;
+  const parsedMission = parseMissionKv(missionText);
+  assert.equal(parsedMission.title, 'Yama 戰役');
+  assert.deepEqual(parsedMission.chapters, [
+    { map: 'l4d2_yama_1', label: '1. 清水寺' },
+    { map: 'l4d2_yama_2', label: '2. 森林' },
+  ]);
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-maps-vpk-'));
+  try {
+    const game = path.join(root, 'game');
+    const panel = path.join(root, 'panel');
+    await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'disabled'), { recursive: true });
+    await fs.mkdir(path.join(panel, 'data'), { recursive: true });
+
+    const vpkPath = path.join(game, 'addons', '634688101.vpk');
+    await fs.writeFile(vpkPath, buildTestVpk([
+      { ext: 'txt', dir: ' ', name: 'addoninfo', data: '"AddonInfo"\n{\n  "addontitle" "Yama"\n}\n' },
+      { ext: 'txt', dir: 'missions', name: 'yama', data: missionText },
+      { ext: 'bsp', dir: 'maps', name: 'l4d2_yama_1', data: 'bsp1' },
+      { ext: 'bsp', dir: 'maps', name: 'l4d2_yama_2', data: 'bsp2' },
+    ]));
+
+    // Disabled VPK must be ignored by getMapIndex
+    await fs.writeFile(path.join(game, 'addons', 'disabled', '999999.vpk'), buildTestVpk([
+      { ext: 'txt', dir: ' ', name: 'addoninfo', data: '"AddonInfo"\n{\n  "addontitle" "Disabled Campaign"\n}\n' },
+      { ext: 'bsp', dir: 'maps', name: 'disabled_m1', data: 'bsp' },
+    ]));
+
+    const meta = await readVpkCatalogMeta(vpkPath);
+    assert.ok(meta);
+    assert.equal(meta.addonInfo.title, 'Yama');
+    assert.deepEqual(meta.maps, ['l4d2_yama_1', 'l4d2_yama_2']);
+    assert.equal(meta.missions.length, 1);
+
+    const config = loadConfig({
+      panelRoot: panel,
+      skipEnv: true,
+      quiet: true,
+      overrides: {
+        host: '127.0.0.1',
+        port: 0,
+        server: {
+          root: game,
+          gameDir: game,
+          rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+        },
+        dataDir: path.join(panel, 'data'),
+        stagingDir: path.join(panel, 'staging'),
+      },
+    });
+    const ctx = await buildContext(config, {
+      rconExecImpl: async () => 'PENDING: (fs) c1m1_hotel.bsp\nPENDING: (fs) l4d2_yama_2.bsp\nPENDING: (fs) l4d2_yama_1.bsp\nPENDING: (fs) loose_map.bsp\n',
+    });
+    await ctx.users.setPassword('admin', 'correcthorsebattery');
+    const { server } = await listen(ctx);
+    const port = server.address().port;
+    const jar = {};
+    try {
+      const setup = await request(port, { path: '/api/setup-status' });
+      cookieJar(setup, jar);
+      const login = await request(port, {
+        method: 'POST',
+        path: '/api/login',
+        headers: {
+          'content-type': 'application/json',
+          cookie: cookieHeader(jar),
+          'x-csrf-token': jar.l4d2_csrf,
+        },
+        body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+      });
+      cookieJar(login, jar);
+      const res = await request(port, { path: '/api/maps', headers: { cookie: cookieHeader(jar) } });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.json.groups.map((g) => g.id), ['c1', 'vpk:634688101.vpk', 'custom']);
+      const vpkGroup = res.json.groups[1];
+      assert.equal(vpkGroup.title, 'Yama');
+      assert.equal(vpkGroup.vpk.file, '634688101.vpk');
+      assert.equal(vpkGroup.vpk.workshopId, '634688101');
+      assert.equal(vpkGroup.vpk.workshopUrl, 'https://steamcommunity.com/sharedfiles/filedetails/?id=634688101');
+      assert.deepEqual(vpkGroup.maps, [
+        { name: 'l4d2_yama_1', label: '1. 清水寺' },
+        { name: 'l4d2_yama_2', label: '2. 森林' },
+      ]);
+      assert.deepEqual(res.json.groups[2].maps, [{ name: 'loose_map', label: null }]);
+    } finally {
+      ctx.publicStatus.stop();
+      ctx.tls.stop();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

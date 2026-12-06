@@ -209,7 +209,175 @@ function readCString(buf, offset) {
   return { str: buf.toString('utf8', offset, zero), next: zero + 1 };
 }
 
-async function readVpkAddonInfo(filePath) {
+const MAX_MISSION_TEXT_BYTES = 256 * 1024;
+const MAX_MISSION_FILES = 16;
+
+function tokenizeKv(text) {
+  const tokens = [];
+  const src = String(text || '').replace(/^\uFEFF/, '');
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch <= ' ') {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch === '{' || ch === '}') {
+      tokens.push({ type: ch });
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      let val = '';
+      while (i < src.length && src[i] !== '"') {
+        if (src[i] === '\\' && i + 1 < src.length) {
+          i += 1;
+          if (src[i] === 'n') val += '\n';
+          else if (src[i] === 't') val += '\t';
+          else val += src[i];
+        } else {
+          val += src[i];
+        }
+        i += 1;
+      }
+      if (src[i] === '"') i += 1;
+      tokens.push({ type: 'str', value: val });
+      continue;
+    }
+    let start = i;
+    while (i < src.length && src[i] > ' ' && src[i] !== '{' && src[i] !== '}' && src[i] !== '"') {
+      if (src[i] === '/' && src[i + 1] === '/') break;
+      i += 1;
+    }
+    tokens.push({ type: 'str', value: src.slice(start, i) });
+  }
+  return tokens;
+}
+
+function parseKvEntries(tokens, state) {
+  const entries = [];
+  while (state.idx < tokens.length) {
+    const tok = tokens[state.idx];
+    if (tok.type === '}') {
+      state.idx += 1;
+      break;
+    }
+    if (tok.type === '{') {
+      state.idx += 1;
+      parseKvEntries(tokens, state);
+      continue;
+    }
+    const key = tok.value;
+    state.idx += 1;
+    if (state.idx >= tokens.length) break;
+    const next = tokens[state.idx];
+    if (next.type === '{') {
+      state.idx += 1;
+      entries.push({ key, children: parseKvEntries(tokens, state) });
+    } else if (next.type === 'str') {
+      state.idx += 1;
+      entries.push({ key, value: next.value });
+    }
+  }
+  return entries;
+}
+
+function extractMissionChapters(modeEntries) {
+  const chapters = [];
+  const seen = new Set();
+  for (const item of modeEntries || []) {
+    if (!item.children) continue;
+    let mapCode = null;
+    let displayName = null;
+    for (const field of item.children) {
+      if (typeof field.value !== 'string') continue;
+      const k = field.key.toLowerCase();
+      if (k === 'map' && !mapCode) mapCode = field.value.trim();
+      else if (k === 'displayname' && !displayName) displayName = field.value.trim();
+    }
+    if (mapCode && /^[A-Za-z0-9_]{1,64}$/.test(mapCode)) {
+      const lower = mapCode.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        chapters.push({
+          map: mapCode,
+          label: displayName ? displayName.slice(0, 200) : null,
+        });
+      }
+    }
+  }
+  return chapters;
+}
+
+function parseMissionKv(text) {
+  if (typeof text !== 'string' || !text) return null;
+  const tokens = tokenizeKv(text);
+  if (tokens.length === 0) return null;
+  const rootEntries = parseKvEntries(tokens, { idx: 0 });
+  const missionNode = rootEntries.find((e) => e.children && e.key.toLowerCase() === 'mission') || rootEntries.find((e) => e.children);
+  const body = missionNode ? missionNode.children : rootEntries;
+
+  let displayTitle = null;
+  let fallbackName = null;
+  let modesNode = null;
+  for (const entry of body) {
+    const k = entry.key.toLowerCase();
+    if (typeof entry.value === 'string') {
+      const val = entry.value.trim();
+      if (k === 'displaytitle' && val && !displayTitle) displayTitle = val.slice(0, 200);
+      else if (k === 'name' && val && !fallbackName) fallbackName = val.slice(0, 200);
+    } else if (entry.children && k === 'modes' && !modesNode) {
+      modesNode = entry.children;
+    }
+  }
+
+  let chapters = [];
+  if (modesNode) {
+    const coopNode = modesNode.find((m) => m.children && m.key.toLowerCase() === 'coop');
+    if (coopNode) chapters = extractMissionChapters(coopNode.children);
+    if (chapters.length === 0) {
+      for (const m of modesNode) {
+        if (!m.children) continue;
+        const found = extractMissionChapters(m.children);
+        if (found.length > 0) {
+          chapters = found;
+          break;
+        }
+      }
+    }
+  }
+
+  const title = displayTitle || fallbackName || null;
+  if (!title && chapters.length === 0) return null;
+  return { title, chapters };
+}
+
+async function readVpkEntryBytes(fh, st, headerSize, treeSize, tree, pos, preloadBytes, archiveIndex, entryOffset, entryLength, maxBytes) {
+  const totalLen = preloadBytes + (archiveIndex === 0x7fff ? entryLength : 0);
+  if (totalLen <= 0 || totalLen > maxBytes) return null;
+  const parts = [];
+  if (preloadBytes > 0) {
+    parts.push(tree.subarray(pos, pos + preloadBytes));
+  }
+  if (entryLength > 0 && archiveIndex === 0x7fff) {
+    const dataPos = headerSize + treeSize + entryOffset;
+    if (dataPos + entryLength <= st.size) {
+      const bodyBuf = Buffer.alloc(entryLength);
+      const r = await fh.read(bodyBuf, 0, entryLength, dataPos);
+      if (r.bytesRead > 0) parts.push(bodyBuf.subarray(0, r.bytesRead));
+    }
+  }
+  return parts.length > 0 ? Buffer.concat(parts) : null;
+}
+
+async function readVpkCatalogMeta(filePath) {
   let fh;
   try {
     fh = await fsp.open(filePath, 'r');
@@ -230,6 +398,11 @@ async function readVpkAddonInfo(filePath) {
     const { bytesRead } = await fh.read(tree, 0, treeSize, headerSize);
     if (bytesRead < treeSize) return null;
 
+    let addonInfo = null;
+    const maps = [];
+    const mapSeen = new Set();
+    const missions = [];
+
     let pos = 0;
     while (pos < tree.length) {
       const extRes = readCString(tree, pos);
@@ -240,17 +413,18 @@ async function readVpkAddonInfo(filePath) {
 
       while (pos < tree.length) {
         const dirRes = readCString(tree, pos);
-        if (!dirRes) return null;
+        if (!dirRes) return { addonInfo, maps, missions };
         pos = dirRes.next;
         if (dirRes.str === '') break;
+        const dirLower = dirRes.str.toLowerCase();
         const isRootDir = dirRes.str === ' ' || dirRes.str === '';
 
         while (pos < tree.length) {
           const nameRes = readCString(tree, pos);
-          if (!nameRes) return null;
+          if (!nameRes) return { addonInfo, maps, missions };
           pos = nameRes.next;
           if (nameRes.str === '') break;
-          if (pos + 18 > tree.length) return null;
+          if (pos + 18 > tree.length) return { addonInfo, maps, missions };
 
           const preloadBytes = tree.readUInt16LE(pos + 4);
           const archiveIndex = tree.readUInt16LE(pos + 6);
@@ -258,31 +432,37 @@ async function readVpkAddonInfo(filePath) {
           const entryLength = tree.readUInt32LE(pos + 12);
           const terminator = tree.readUInt16LE(pos + 16);
           pos += 18;
-          if (terminator !== 0xffff || pos + preloadBytes > tree.length) return null;
+          if (terminator !== 0xffff || pos + preloadBytes > tree.length) {
+            return { addonInfo, maps, missions };
+          }
 
-          if (extLower === 'txt' && isRootDir && nameRes.str.toLowerCase() === 'addoninfo') {
-            const totalLen = preloadBytes + (archiveIndex === 0x7fff ? entryLength : 0);
-            if (totalLen <= 0 || totalLen > MAX_ADDONINFO_TEXT_BYTES) return null;
-            const parts = [];
-            if (preloadBytes > 0) {
-              parts.push(tree.subarray(pos, pos + preloadBytes));
+          if (extLower === 'bsp' && dirLower === 'maps' && /^[A-Za-z0-9_]{1,64}$/.test(nameRes.str)) {
+            const lower = nameRes.str.toLowerCase();
+            if (!mapSeen.has(lower)) {
+              mapSeen.add(lower);
+              maps.push(nameRes.str);
             }
-            if (entryLength > 0 && archiveIndex === 0x7fff) {
-              const dataPos = headerSize + treeSize + entryOffset;
-              if (dataPos + entryLength <= st.size) {
-                const bodyBuf = Buffer.alloc(entryLength);
-                const r = await fh.read(bodyBuf, 0, entryLength, dataPos);
-                if (r.bytesRead > 0) parts.push(bodyBuf.subarray(0, r.bytesRead));
-              }
+          } else if (extLower === 'txt' && isRootDir && nameRes.str.toLowerCase() === 'addoninfo' && !addonInfo) {
+            const buf = await readVpkEntryBytes(
+              fh, st, headerSize, treeSize, tree, pos,
+              preloadBytes, archiveIndex, entryOffset, entryLength, MAX_ADDONINFO_TEXT_BYTES,
+            );
+            if (buf) addonInfo = parseAddonInfoKv(decodeAddonInfoBuffer(buf));
+          } else if (extLower === 'txt' && dirLower === 'missions' && missions.length < MAX_MISSION_FILES) {
+            const buf = await readVpkEntryBytes(
+              fh, st, headerSize, treeSize, tree, pos,
+              preloadBytes, archiveIndex, entryOffset, entryLength, MAX_MISSION_TEXT_BYTES,
+            );
+            if (buf) {
+              const parsed = parseMissionKv(decodeAddonInfoBuffer(buf));
+              if (parsed) missions.push(parsed);
             }
-            const combined = Buffer.concat(parts);
-            return parseAddonInfoKv(decodeAddonInfoBuffer(combined));
           }
           pos += preloadBytes;
         }
       }
     }
-    return null;
+    return { addonInfo, maps, missions };
   } catch {
     return null;
   } finally {
@@ -290,23 +470,39 @@ async function readVpkAddonInfo(filePath) {
   }
 }
 
-function createAddonInfoCache({ maxEntries = 512 } = {}) {
+async function readVpkAddonInfo(filePath) {
+  const meta = await readVpkCatalogMeta(filePath);
+  return meta ? meta.addonInfo : null;
+}
+
+function createCatalogMetaCache({ maxEntries = 512 } = {}) {
   const cache = new Map();
   async function get(filePath, size, mtimeMs) {
     const key = filePath;
     const hit = cache.get(key);
     if (hit && hit.size === size && hit.mtimeMs === mtimeMs) {
-      return hit.info;
+      return hit.meta;
     }
-    const info = await readVpkAddonInfo(filePath);
+    const meta = await readVpkCatalogMeta(filePath);
     if (cache.size >= maxEntries) {
       const oldest = cache.keys().next().value;
       cache.delete(oldest);
     }
-    cache.set(key, { size, mtimeMs, info });
-    return info;
+    cache.set(key, { size, mtimeMs, meta });
+    return meta;
   }
-  return { get };
+  return { get, clear: () => cache.clear() };
+}
+
+function createAddonInfoCache(options) {
+  const metaCache = createCatalogMetaCache(options);
+  return {
+    async get(filePath, size, mtimeMs) {
+      const meta = await metaCache.get(filePath, size, mtimeMs);
+      return meta ? meta.addonInfo : null;
+    },
+    clear: () => metaCache.clear(),
+  };
 }
 
 function sanitizeLogLine(line) {
@@ -1061,7 +1257,14 @@ function createWorkshopService({
 
   const settings = createWorkshopSettingsStore(settingsFile, { defaultSteamcmdPath, platform });
   const mapping = createWorkshopMappingStore(mapsFile);
-  const addonInfoCache = createAddonInfoCache({ maxEntries: 512 });
+  const catalogMetaCache = createCatalogMetaCache({ maxEntries: 512 });
+  const addonInfoCache = {
+    async get(filePath, size, mtimeMs) {
+      const meta = await catalogMetaCache.get(filePath, size, mtimeMs);
+      return meta ? meta.addonInfo : null;
+    },
+    clear: () => catalogMetaCache.clear(),
+  };
 
   // In-memory check cache: publishedfileid -> { result, title, timeUpdated, previewUrl, consumerAppId, removed, checkedAt }
   const checkCache = new Map();
@@ -1890,6 +2093,50 @@ function createWorkshopService({
     return settings.save(steamcmdPath);
   }
 
+  async function getMapIndex() {
+    const enabled = await listVpkDir(addonsDir);
+    enabled.sort((a, b) => a.file.localeCompare(b.file, 'en', { sensitivity: 'base' }));
+    const byMap = new Map();
+    for (const item of enabled) {
+      const meta = await catalogMetaCache.get(item.abs, item.size, item.mtimeMs);
+      if (!meta || !Array.isArray(meta.maps) || meta.maps.length === 0) continue;
+      const mapped = mapping.get(item.file);
+      const inferredId = inferWorkshopId(item.file);
+      const workshopId = (mapped && mapped.publishedfileid) || inferredId || null;
+      const workshopUrl = workshopId
+        ? `https://steamcommunity.com/sharedfiles/filedetails/?id=${workshopId}`
+        : null;
+      const missionTitle = meta.missions && meta.missions.length > 0 ? meta.missions[0].title : null;
+      const title = (meta.addonInfo && meta.addonInfo.title) || missionTitle || item.file;
+      const chapterMap = new Map();
+      let orderCounter = 0;
+      for (const m of meta.missions || []) {
+        for (const ch of m.chapters || []) {
+          const lower = ch.map.toLowerCase();
+          if (!chapterMap.has(lower)) {
+            chapterMap.set(lower, { label: ch.label || null, order: orderCounter });
+            orderCounter += 1;
+          }
+        }
+      }
+      for (const mapName of meta.maps) {
+        const lower = mapName.toLowerCase();
+        if (byMap.has(lower)) continue;
+        const ch = chapterMap.get(lower);
+        byMap.set(lower, {
+          file: item.file,
+          title,
+          workshopId,
+          workshopUrl,
+          label: ch ? ch.label : null,
+          order: ch ? ch.order : Number.MAX_SAFE_INTEGER,
+          pendingRestart: Boolean(mapped && mapped.pendingRestart),
+        });
+      }
+    }
+    return byMap;
+  }
+
   async function waitForCurrentJob() {
     if (currentJobPromise) await currentJobPromise;
     return getJobSnapshot();
@@ -1912,6 +2159,7 @@ function createWorkshopService({
     saveSettings,
     waitForCurrentJob,
     clearPendingRestartFlags,
+    getMapIndex,
     settings,
     mapping,
   };
@@ -1932,6 +2180,8 @@ module.exports = {
   isVpkMagicBuffer,
   verifyVpkMagic,
   parseAddonInfoKv,
+  parseMissionKv,
+  readVpkCatalogMeta,
   readVpkAddonInfo,
   sanitizeLogLine,
   normalizeRawDetail,

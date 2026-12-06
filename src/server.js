@@ -88,9 +88,11 @@ async function buildContext(config, extras = {}) {
     quiet: config.quiet,
   });
   const rcon = extras.rcon || createRconService({ config, paths, rconExecImpl: extras.rconExecImpl });
+  let workshopRef = null;
   const mapCatalog = extras.mapCatalog || createMapCatalog({
     rcon,
     gameDir: paths.gameDir,
+    getVpkMapIndex: extras.getVpkMapIndex || (() => (workshopRef ? workshopRef.getMapIndex() : null)),
     ttlMs: extras.mapsTtlMs,
     refreshMinIntervalMs: extras.mapsRefreshMinIntervalMs,
     now: extras.mapsNow,
@@ -163,6 +165,7 @@ async function buildContext(config, extras = {}) {
     apiTimeoutMs: extras.workshopApiTimeoutMs,
     platform: extras.workshopPlatform,
   });
+  workshopRef = workshop;
   if (!extras.workshop) await workshop.load();
   const runtime = extras.runtime || createServerRuntime({
     launch,

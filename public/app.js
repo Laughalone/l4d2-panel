@@ -1188,10 +1188,9 @@
     if (textEl) {
       if (!sel) {
         textEl.textContent = '請選擇地圖';
-      } else if (sel.label) {
-        textEl.textContent = `已選：${sel.label}（${sel.name}）`;
       } else {
-        textEl.textContent = `已選：${sel.name}`;
+        const base = sel.label ? `已選：${sel.label}（${sel.name}）` : `已選：${sel.name}`;
+        textEl.textContent = sel.vpk && sel.vpk.file ? `${base} · ${sel.vpk.file}` : base;
       }
     }
   }
@@ -1206,7 +1205,8 @@
     let totalRendered = 0;
 
     for (const group of groups) {
-      const titleMatch = query && String(group.title || '').toLowerCase().includes(query);
+      const vpkBlob = group.vpk ? `${group.vpk.file || ''} ${group.vpk.workshopId || ''}`.toLowerCase() : '';
+      const titleMatch = query && (String(group.title || '').toLowerCase().includes(query) || vpkBlob.includes(query));
       const filtered = query && !titleMatch
         ? (group.maps || []).filter((map) => (
           String(map.name || '').toLowerCase().includes(query)
@@ -1224,6 +1224,45 @@
       summary.className = 'map-group-title';
       summary.textContent = `${group.title}（${filtered.length}）`;
       details.appendChild(summary);
+
+      if (group.vpk && group.vpk.file) {
+        const metaRow = document.createElement('div');
+        metaRow.className = 'map-vpk-meta';
+        const vpkSpan = document.createElement('span');
+        vpkSpan.className = 'muted small';
+        vpkSpan.textContent = `VPK：${group.vpk.file}`;
+        metaRow.appendChild(vpkSpan);
+        if (group.vpk.pendingRestart) {
+          const pend = document.createElement('span');
+          pend.className = 'badge warn';
+          pend.textContent = '待重啟載入';
+          metaRow.appendChild(pend);
+        }
+        const safeUrl = typeof group.vpk.workshopUrl === 'string'
+          && group.vpk.workshopUrl.startsWith('https://steamcommunity.com/')
+          ? group.vpk.workshopUrl
+          : '';
+        if (safeUrl) {
+          const link = document.createElement('a');
+          link.className = 'small';
+          link.href = safeUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = '工作坊頁面';
+          metaRow.appendChild(link);
+        }
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'ghost small-btn';
+        jumpBtn.textContent = '在工作坊查看';
+        jumpBtn.addEventListener('click', () => {
+          const filterEl = $('workshopFilter');
+          if (filterEl) filterEl.value = group.vpk.file;
+          switchView('workshop');
+        });
+        metaRow.appendChild(jumpBtn);
+        details.appendChild(metaRow);
+      }
 
       const list = document.createElement('div');
       list.className = 'map-group-list';
@@ -1254,7 +1293,7 @@
           btn.appendChild(codeSpan);
         }
         btn.addEventListener('click', () => {
-          state.selectedMap = { name: map.name, label: map.label || null, groupTitle: group.title };
+          state.selectedMap = { name: map.name, label: map.label || null, groupTitle: group.title, vpk: group.vpk || null };
           container.querySelectorAll('.map-item.active').forEach((el) => el.classList.remove('active'));
           btn.classList.add('active');
           updateSelectedMapUI();
