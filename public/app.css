@@ -45,8 +45,14 @@ button { cursor: pointer; }
 code { font-family: var(--mono); font-size: 0.92em; }
 
 .eyebrow { margin: 0; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent-2); font-size: 0.78rem; }
-.public-top { max-width: 1120px; margin: 0 auto; }
-.public-main { max-width: 1120px; margin: 0 auto; padding: 8px 18px 40px; }
+.public-top {
+  max-width: 1120px;
+  margin: 0 auto 18px;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.public-main { max-width: 1120px; margin: 0 auto; padding: 4px 18px 40px; }
 .login-dialog, .narrow-dialog { width: min(460px, calc(100% - 24px)); }
 .login-actions { justify-content: space-between; align-items: center; margin-top: 4px; }
 .compact-select { width: auto; min-width: 150px; min-height: 40px; padding: 6px 12px; }
@@ -161,8 +167,12 @@ h3 { font-size: 1.05rem; }
   justify-content: space-between;
   gap: 16px;
   align-items: center;
-  padding: 16px 18px 8px;
+  padding: 14px 20px;
+  margin-bottom: 18px;
   flex-wrap: wrap;
+  background: rgba(24, 31, 20, 0.94);
+  border-bottom: 1.5px solid rgba(226, 161, 34, 0.28);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
 }
 .brand { display: flex; gap: 10px; align-items: center; }
 .top-meta, .row, .section-head { display: flex; gap: 8px; align-items: center; }
