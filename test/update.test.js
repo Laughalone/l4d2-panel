@@ -1020,6 +1020,8 @@ test('runPreparedUpdate in rollback mode restores target version and audits upda
   await fs.writeFile(path.join(staging, 'package.json'), JSON.stringify({ name: 'l4d2-panel', version: '1.0.14' }));
   await fs.writeFile(path.join(staging, 'src', 'index.js'), 'v14\n');
 
+  const prevPid = process.pid + 5000;
+  const nextPid = process.pid + 10000;
   let running = 1;
   const audits = [];
   const res = await runPreparedUpdate({
@@ -1030,7 +1032,7 @@ test('runPreparedUpdate in rollback mode restores target version and audits upda
     logFile: path.join(panel, 'data', 'panel-stdout.log'),
     nodePath: process.execPath,
     port: 8443,
-    previousPid: 999999,
+    previousPid: prevPid,
     currentVersion: '1.0.15',
     targetVersion: '1.0.14',
     windowMode: 'hidden',
@@ -1041,10 +1043,10 @@ test('runPreparedUpdate in rollback mode restores target version and audits upda
     stabilityMs: 0,
     pollMs: 5,
     sleep: async () => {},
-    pidAlive: (pid) => (pid === 999999 ? false : pid === running),
+    pidAlive: (pid) => (pid === prevPid ? false : pid === running),
     killPid: () => {},
     readStamp: async () => ({ pid: running, version: '1.0.14' }),
-    startPanel: async () => { running = 8888; },
+    startPanel: async () => { running = nextPid; },
     healthCheck: async (ver) => ver === '1.0.14',
     auditWrite: async (entry) => audits.push(entry),
     logger: () => {},
