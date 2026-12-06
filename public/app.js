@@ -7619,6 +7619,12 @@
       blockBanner.textContent = '';
     }
     $('pluginInstallApplyBtn').disabled = !sess.canDeploy || installState.busy;
+    const ackBtn = $('pluginInstallAckBtn');
+    if (ackBtn) {
+      const hasSp = (sess.items || []).some((it) => it.category === 'sp');
+      ackBtn.hidden = !hasSp;
+      ackBtn.disabled = !hasSp || installState.busy;
+    }
   }
 
   async function runInstallStageUrl(rawUrl) {
@@ -7816,6 +7822,38 @@
       $('pluginInstallDiffBox').hidden = false;
     } catch (err) {
       toast(err.message, 'bad');
+    }
+  }
+
+  async function acknowledgeInstallSession() {
+    if (!installState.session || installState.busy) return;
+    installState.busy = true;
+    const btn = $('pluginInstallAckBtn');
+    const prevText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '記錄中…';
+    }
+    $('pluginInstallApplyBtn').disabled = true;
+    try {
+      await api('/api/plugins/install/acknowledge', {
+        method: 'POST',
+        body: { sessionId: installState.session.sessionId },
+      });
+      installState.session = null;
+      const dlg = $('pluginInstallDialog');
+      if (dlg && dlg.open) dlg.close();
+      toast('已略過此版更新並保留本機修改，原作者推出更新版本時將再次提示。', 'ok');
+      loadPlugins().catch(() => {});
+    } catch (err) {
+      toast(err.message || '記錄略過狀態失敗', 'bad');
+    } finally {
+      installState.busy = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
+      if (installState.session) renderInstallSession(installState.session);
     }
   }
 
@@ -8352,6 +8390,9 @@
   }
   if ($('pluginInstallApplyBtn')) {
     $('pluginInstallApplyBtn').addEventListener('click', applyInstallSession);
+  }
+  if ($('pluginInstallAckBtn')) {
+    $('pluginInstallAckBtn').addEventListener('click', acknowledgeInstallSession);
   }
   if ($('pluginInstallRecompileBtn')) {
     $('pluginInstallRecompileBtn').addEventListener('click', runRecompileAffected);

@@ -836,6 +836,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
           sources: parsed.sources,
           catalogMatches: parsed.catalogMatches && typeof parsed.catalogMatches === 'object' ? parsed.catalogMatches : {},
           fileBaselines: parsed.fileBaselines && typeof parsed.fileBaselines === 'object' ? parsed.fileBaselines : {},
+          acknowledged: parsed.acknowledged && typeof parsed.acknowledged === 'object' ? parsed.acknowledged : {},
           lastCheckedAt: parsed.lastCheckedAt || null,
         };
         return sourcesData;
@@ -845,7 +846,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         // Fall back to empty if unreadable
       }
     }
-    sourcesData = { version: 1, sources: {}, catalogMatches: {}, fileBaselines: {}, lastCheckedAt: null };
+    sourcesData = { version: 1, sources: {}, catalogMatches: {}, fileBaselines: {}, acknowledged: {}, lastCheckedAt: null };
     return sourcesData;
   }
 
@@ -2169,6 +2170,10 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
             const spName = (matchedSp && matchedSp.myinfo && matchedSp.myinfo.name) || null;
             const spVer = (matchedSp && matchedSp.myinfo && matchedSp.myinfo.version) || null;
             const effectiveLabel = remoteLabel || (spVer ? `v${spVer}` : null);
+            if (store.acknowledged && store.acknowledged[smx]) {
+              delete store.acknowledged[smx];
+              dirty = true;
+            }
             if (sourceSummary.url) {
               store.sources[smx] = {
                 plugin: smx,
@@ -2252,6 +2257,105 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       gamedataUpdated,
       affectedPlugins,
     };
+  }
+
+  async function acknowledgeSession(sessionId, { user }) {
+    const session = getSessionOrThrow(sessionId);
+    const spItems = session.items.filter((it) => it.category === 'sp');
+    if (spItems.length === 0) {
+      throw new PanelError('目前暫存內容中沒有 .sp 插件，無法略過版本更新。', 'INSTALL_ACK', 400);
+    }
+    const sourceUrl = (session.sourceMeta && session.sourceMeta.url) || '';
+    const sourceKind = (session.sourceMeta && session.sourceMeta.kind) || '';
+    let remoteFp = (session.sourceMeta && session.sourceMeta.fingerprint) || null;
+    let remoteLabel = (session.sourceMeta && session.sourceMeta.remoteLabel) || null;
+
+    if (sourceUrl && !remoteFp && sourceKind && sourceKind.startsWith('github_')) {
+      try {
+        const probed = await probeRemoteSource(parseSourceUrl(sourceUrl));
+        remoteFp = probed.fingerprint;
+        remoteLabel = probed.remoteLabel;
+      } catch {
+        // Non-fatal: still record staged version acknowledgment
+      }
+    }
+
+    const acknowledgedPlugins = [];
+    const nowMs = nowFn();
+    const nowIso = new Date(nowMs).toISOString();
+
+    await sourcesMutex(async () => {
+      const store = await loadSourcesStore();
+      if (!store.acknowledged || typeof store.acknowledged !== 'object') {
+        store.acknowledged = {};
+      }
+      for (const sp of spItems) {
+        const smx = `${sp.baseName.replace(/\.sp$/i, '')}.smx`;
+        const remoteVer = (sp.myinfo && sp.myinfo.version) ? String(sp.myinfo.version).trim() : null;
+        const catPrev = store.catalogMatches && store.catalogMatches[smx];
+        const srcPrev = store.sources && store.sources[smx];
+        const effectiveFp = remoteFp
+          || (catPrev && catPrev.remoteFingerprint)
+          || (srcPrev && srcPrev.lastCheck && srcPrev.lastCheck.remoteFingerprint)
+          || null;
+        const effectiveVer = remoteVer
+          || (catPrev && catPrev.remoteVersion)
+          || null;
+        const effectiveLabel = remoteLabel
+          || (effectiveVer ? `v${effectiveVer}（已略過此版）` : '已略過此版');
+
+        store.acknowledged[smx] = {
+          plugin: smx,
+          fingerprint: effectiveFp,
+          version: effectiveVer,
+          url: sourceUrl || (srcPrev && srcPrev.url) || (catPrev && catPrev.installUrl) || null,
+          acknowledgedAt: nowIso,
+          acknowledgedBy: user || '',
+        };
+        if (srcPrev) {
+          store.sources[smx] = {
+            ...srcPrev,
+            lastCheck: {
+              checkedAt: nowMs,
+              status: 'up_to_date',
+              remoteFingerprint: effectiveFp,
+              remoteLabel: effectiveLabel,
+              acknowledged: true,
+              error: null,
+            },
+          };
+        }
+        if (catPrev) {
+          store.catalogMatches[smx] = {
+            ...catPrev,
+            status: 'up_to_date',
+            checkedAt: nowMs,
+            remoteLabel: effectiveLabel,
+            acknowledged: true,
+          };
+        }
+        acknowledgedPlugins.push(smx);
+      }
+      await saveSourcesStore();
+    });
+
+    sessions.delete(sessionId);
+    await fs.rm(session.dir, { recursive: true, force: true }).catch(() => {});
+
+    if (audit) {
+      await audit.write({
+        user: user || '',
+        action: 'plugin.install.acknowledge',
+        ok: true,
+        detail: {
+          plugins: acknowledgedPlugins,
+          url: sourceUrl || null,
+          fingerprint: remoteFp || null,
+        },
+      });
+    }
+
+    return { ok: true, acknowledgedPlugins };
   }
 
   async function discardSession(sessionId) {
@@ -2675,6 +2779,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       const { fingerprint, remoteLabel, remoteDate, remoteVersion } = probeRes.data;
       let status = 'up_to_date';
       const localVersion = (localMyInfo && localMyInfo.version) || rec.installedVersion || '';
+      const ack = store.acknowledged && store.acknowledged[rec.plugin];
       const verCmp = remoteVersion && localVersion ? compareVersions(remoteVersion, localVersion) : null;
       if (verCmp !== null) {
         status = verCmp > 0 ? 'update_available' : 'up_to_date';
@@ -2688,6 +2793,14 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         if (remoteDate && localMtime > 0 && remoteDate > localMtime + 60000) {
           status = 'update_available';
         } else {
+          status = 'up_to_date';
+        }
+      }
+      if (status === 'update_available' && ack) {
+        if (remoteVersion && ack.version) {
+          const ackVerCmp = compareVersions(remoteVersion, ack.version);
+          if (ackVerCmp !== null && ackVerCmp <= 0) status = 'up_to_date';
+        } else if (ack.fingerprint && fingerprint === ack.fingerprint) {
           status = 'up_to_date';
         }
       }
@@ -2816,10 +2929,19 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         catalogChecked += 1;
         const localMyInfo = await readLocalPluginMyInfo(localItem);
         const localVersion = (localMyInfo && localMyInfo.version) || (linked && linked.installedVersion) || '';
+        const ack = store.acknowledged && store.acknowledged[pluginRel];
         const verCmp = match.remoteVersion && localVersion ? compareVersions(match.remoteVersion, localVersion) : null;
         let status = 'up_to_date';
         if (verCmp !== null) {
           status = verCmp > 0 ? 'update_available' : 'up_to_date';
+        }
+        if (status === 'update_available' && ack) {
+          if (match.remoteVersion && ack.version) {
+            const ackVerCmp = compareVersions(match.remoteVersion, ack.version);
+            if (ackVerCmp !== null && ackVerCmp <= 0) status = 'up_to_date';
+          } else if (ack.fingerprint && match.fingerprint === ack.fingerprint) {
+            status = 'up_to_date';
+          }
         }
         if (status === 'update_available') updatesAvailable += 1;
         nextCatalogMatches[pluginRel] = {
@@ -2875,6 +2997,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     updateSessionPlan,
     getSessionDiff,
     applySession,
+    acknowledgeSession,
     discardSession,
     recompileBatch,
     getSourcesState,

@@ -65,6 +65,13 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     res.json(data);
   }));
 
+  api.post('/plugins/install/acknowledge', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const sessionId = req.body?.sessionId;
+    const data = await installer.acknowledgeSession(sessionId, { user: req.user.username });
+    res.json(data);
+  }));
+
   api.post('/plugins/install/discard', requireOwner, wrap(async (req, res) => {
     const installer = ensureInstaller();
     const sessionId = req.body?.sessionId;

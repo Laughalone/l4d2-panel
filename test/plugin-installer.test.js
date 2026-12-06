@@ -837,6 +837,41 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(cm.remoteVersion, '2.0.0');
     assert.equal(cm.installUrl, 'https://github.com/knownauthor/l4d2-pack/tree/master/catalog_demo');
 
+    // 12b. Acknowledge current version (2.0.0) without overwriting local 1.0.0 -> future check shows up_to_date
+    const ackStage = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-upload',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        files: [{
+          name: 'catalog_demo.sp',
+          base64: Buffer.from('public Plugin myinfo = { name = "Catalog Demo", version = "2.0.0" };\npublic void OnPluginStart() {}\n').toString('base64'),
+        }],
+      }),
+    });
+    assert.equal(ackStage.status, 200);
+    const ackRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/acknowledge',
+      headers: authHeaders(),
+      body: JSON.stringify({ sessionId: ackStage.json.sessionId }),
+    });
+    assert.equal(ackRes.status, 200, ackRes.raw);
+    assert.deepEqual(ackRes.json.acknowledgedPlugins, ['catalog_demo.smx']);
+    // Local .sp on disk must remain untouched (still 1.0.0)
+    const stillLocal = await fs.readFile(path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'catalog_demo.sp'), 'utf8');
+    assert.ok(stillLocal.includes('1.0.0'));
+    // Re-checking updates should now report up_to_date instead of update_available
+    const catChkAfterAck = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['catalog_demo.smx'] }),
+    });
+    assert.equal(catChkAfterAck.status, 200);
+    assert.equal(catChkAfterAck.json.updatesAvailable, 0);
+    assert.equal(catChkAfterAck.json.catalogMatches['catalog_demo.smx'].status, 'up_to_date');
+
     const patchRepo = await request(port, {
       method: 'PATCH',
       path: `/api/plugins/source-repos/${encodeURIComponent(repoId)}`,
