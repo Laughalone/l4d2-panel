@@ -214,7 +214,10 @@
             <h3>RCON 主控台</h3>
             <p class="muted small">主控台拒絕 quit、exit、_restart、crash、shutdown。要關伺服器請用上方的停止按鈕。方向鍵可翻歷史指令。</p>
             <pre id="consoleOut" class="terminal tall"></pre>
-            <form id="consoleForm" class="row">
+            <form id="consoleForm" class="row console-form">
+              <select id="consolePreset" class="compact-select" aria-label="常用 RCON 命令">
+                <option value="">常用命令…</option>
+              </select>
               <input id="consoleIn" placeholder="status" autocomplete="off" spellcheck="false">
               <button class="primary" type="submit">執行</button>
             </form>

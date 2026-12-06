@@ -1511,6 +1511,85 @@
     }
   }
 
+  const CONSOLE_PRESET_GROUPS = [
+    {
+      label: '伺服器狀態與地圖',
+      items: [
+        { command: 'status', desc: '伺服器狀態與玩家列表' },
+        { command: 'stats', desc: '伺服器效能統計' },
+        { command: 'maps *', desc: '列出可用地圖' },
+        { command: 'hostname', desc: '查看伺服器名稱' },
+        { command: 'version', desc: '查看遊戲版本' },
+        { command: 'sv_cheats', desc: '查看作弊開關狀態' },
+        { command: 'sv_tags', desc: '查看伺服器標籤' },
+        { command: 'cvarlist ', desc: '列出 CVar（可接前綴）' },
+      ],
+    },
+    {
+      label: '玩家與管理',
+      items: [
+        { command: 'say ', desc: '全服廣播訊息' },
+        { command: 'sm_say ', desc: 'SourceMod 全服廣播' },
+        { command: 'sm_csay ', desc: '畫面中央廣播' },
+        { command: 'kick ', desc: '踢除玩家（名稱或 #userid）' },
+        { command: 'sm_kick ', desc: 'SourceMod 踢除玩家' },
+        { command: 'sm_slay ', desc: '處死指定玩家' },
+        { command: 'sm_map ', desc: 'SourceMod 切換地圖' },
+        { command: 'changelevel ', desc: '原生切換地圖' },
+      ],
+    },
+    {
+      label: 'SourceMod / Metamod',
+      items: [
+        { command: 'sm plugins list', desc: '列出已載入插件' },
+        { command: 'sm plugins reload ', desc: '重新載入指定插件' },
+        { command: 'sm plugins refresh', desc: '重新掃描插件目錄' },
+        { command: 'sm version', desc: '查看 SourceMod 版本' },
+        { command: 'sm exts list', desc: '列出擴充模組' },
+        { command: 'sm_cvar ', desc: '讀取或設定 CVar' },
+        { command: 'meta list', desc: '列出 Metamod 插件' },
+        { command: 'meta version', desc: '查看 Metamod 版本' },
+      ],
+    },
+    {
+      label: '設定與回合',
+      items: [
+        { command: 'exec server.cfg', desc: '重新執行 server.cfg' },
+        { command: 'mp_restartgame 1', desc: '重新開始目前回合' },
+      ],
+    },
+  ];
+
+  function renderConsolePresets() {
+    const select = $('consolePreset');
+    if (!select) return;
+    select.replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = '常用命令…';
+    select.appendChild(placeholder);
+    for (const group of CONSOLE_PRESET_GROUPS) {
+      const optgroup = document.createElement('optgroup');
+      optgroup.label = group.label;
+      for (const item of group.items) {
+        const opt = document.createElement('option');
+        opt.value = item.command;
+        opt.textContent = `${item.command.trim()} — ${item.desc}`;
+        optgroup.appendChild(opt);
+      }
+      select.appendChild(optgroup);
+    }
+    select.addEventListener('change', () => {
+      const cmd = select.value;
+      if (!cmd) return;
+      const input = $('consoleIn');
+      input.value = cmd;
+      select.value = '';
+      input.focus();
+      input.setSelectionRange(cmd.length, cmd.length);
+    });
+  }
+
   async function sendRcon(command, target) {
     const data = await api('/api/rcon', { method: 'POST', body: { command } });
     if (target) target.textContent = data.output || '（沒有輸出）';
@@ -5804,6 +5883,7 @@
     }
   });
   renderQuickCommands();
+  renderConsolePresets();
   $('consoleForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const command = $('consoleIn').value.trim();

@@ -12,7 +12,7 @@ const CHANGELEVEL_PLUGIN_URL = 'https://forums.alliedmods.net/showthread.php?p=2
 const FIX_PLUGIN_URL = 'https://github.com/Target5150/MoYu_Server_Stupid_Plugins';
 const CHANGELEVEL_MISSING_WARNING = '未安裝 l4d2_changelevel，已改用原生 changelevel。建議安裝以避免換圖造成記憶體洩漏等問題。';
 const FIX_MISSING_NOTE = '建議安裝 l4d2_fix_changelevel（需 left4dhooks）。這個插件可在原生 changelevel 或其他強制換圖時重置導演狀態，並把不完整的地圖名稱補齊。';
-const BOTH_OK_NOTE = '已載入 l4d2_changelevel 與 l4d2_fix_changelevel。';
+const BOTH_OK_NOTE = '已載入安全換圖插件。';
 const FALLBACK_WARNING = CHANGELEVEL_MISSING_WARNING;
 
 function parseSmChangelevelAvailable(output) {

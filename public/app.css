@@ -168,6 +168,10 @@ h3 { font-size: 1.05rem; }
 .top-meta, .row, .section-head { display: flex; gap: 8px; align-items: center; }
 .section-head { justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px; }
 .page-intro { margin: 0 0 12px; line-height: 1.5; }
+.console-form { flex-wrap: wrap; align-items: stretch; }
+.console-form select { flex: 0 1 240px; max-width: 100%; }
+.console-form input { flex: 1 1 200px; width: auto; }
+.console-form button { flex: 0 0 auto; }
 .row { flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
 .wrap { flex-wrap: wrap; }
