@@ -3842,7 +3842,7 @@
     const transName = fileData.file || state.pluginTransSelectedFile;
     if (transName) {
       acquireSoftLock('plugin-trans', `addons/sourcemod/translations/${transName}`, $('pluginTransLockBanner'), {
-        readonly: Boolean(fileData.readOnlyReason) || !isOwner(),
+        readonly: Boolean(fileData.readOnlyReason) || !canEditFiles(),
       });
     }
 
