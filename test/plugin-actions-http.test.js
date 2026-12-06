@@ -999,3 +999,89 @@ test('HTTP plugin extra files browse/preview stay inside allowed roots; operator
     await env.close();
   }
 });
+
+test('HTTP plugin extra files batch link: validates paths, deduplicates, skips existing, and audits', async () => {
+  const env = await createPanel();
+  try {
+    await fs.writeFile(path.join(env.plugins, 'shop.smx'), 'smx');
+    await fs.mkdir(path.join(env.game, 'addons', 'sourcemod', 'data'), { recursive: true });
+    await fs.mkdir(path.join(env.game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+    await fs.mkdir(path.join(env.game, 'addons', 'sourcemod', 'gamedata'), { recursive: true });
+    await fs.writeFile(path.join(env.game, 'addons', 'sourcemod', 'data', 'a.ini'), 'a=1\n');
+    await fs.writeFile(path.join(env.game, 'addons', 'sourcemod', 'configs', 'b.cfg'), 'b=2\n');
+    await fs.writeFile(path.join(env.game, 'cfg', 'c.cfg'), 'c=3\n');
+    await fs.writeFile(path.join(env.game, 'addons', 'sourcemod', 'gamedata', 'bad.txt'), 'bad\n');
+
+    const createdOp = await env.ctx.users.createOperator({ username: 'opbatch', createdBy: 'admin' });
+    await env.ctx.users.changeOwnPassword('opbatch', createdOp.password, 'operatorpass1234');
+    const opAuth = await env.loginAs('opbatch', 'operatorpass1234');
+
+    const emptyRes = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link-batch',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', paths: [], confirm: true }),
+    });
+    assert.equal(emptyRes.status, 400);
+    assert.equal(emptyRes.json.code, 'EMPTY_PATHS');
+
+    const deniedRes = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link-batch',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'shop.smx',
+        paths: ['addons/sourcemod/data/a.ini', 'addons/sourcemod/gamedata/bad.txt'],
+        confirm: true,
+      }),
+    });
+    assert.equal(deniedRes.status, 400);
+    assert.equal(deniedRes.json.code, 'PATH_DENIED');
+
+    // Link a.ini once first
+    const single = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({ plugin: 'shop.smx', path: 'addons/sourcemod/data/a.ini', confirm: true }),
+    });
+    assert.equal(single.status, 200);
+
+    // Batch link including existing a.ini, duplicate b.cfg, and c.cfg
+    const batch = await request(env.port, {
+      method: 'POST',
+      path: '/api/plugins/files/link-batch',
+      headers: opAuth.postHeaders(),
+      body: JSON.stringify({
+        plugin: 'shop.smx',
+        paths: [
+          'addons/sourcemod/data/a.ini',
+          'addons/sourcemod/configs/b.cfg',
+          'addons/sourcemod/configs/b.cfg',
+          'cfg/c.cfg',
+        ],
+        confirm: true,
+      }),
+    });
+    assert.equal(batch.status, 200);
+    assert.equal(batch.json.ok, true);
+    assert.equal(batch.json.addedCount, 2);
+    assert.equal(batch.json.skippedCount, 1);
+    assert.deepEqual(
+      batch.json.files.map((f) => f.gameRel),
+      ['addons/sourcemod/data/a.ini', 'addons/sourcemod/configs/b.cfg', 'cfg/c.cfg'],
+    );
+
+    const listed = await request(env.port, {
+      path: '/api/plugins/files?plugin=shop.smx',
+      headers: opAuth.getHeaders(),
+    });
+    assert.equal(listed.status, 200);
+    assert.deepEqual(
+      listed.json.files.map((f) => f.gameRel),
+      ['addons/sourcemod/data/a.ini', 'addons/sourcemod/configs/b.cfg', 'cfg/c.cfg'],
+    );
+  } finally {
+    await env.close();
+  }
+});

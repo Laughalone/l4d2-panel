@@ -47,6 +47,9 @@
     pickerRootLabel: 'left4dead2',
     pickerDir: '',
     pickerSelected: null,
+    pickerPreviewReady: false,
+    pickerChecked: new Map(),
+    pickerCurrentFiles: [],
     file: null,
     root: '',
     rootLabel: 'left4dead2',
@@ -2626,6 +2629,28 @@
     }
   }
 
+  async function linkPluginFilesBatch(pluginName, paths, { fromPicker = false } = {}) {
+    try {
+      const res = await api('/api/plugins/files/link-batch', {
+        method: 'POST',
+        body: { plugin: pluginName, paths, confirm: true },
+      });
+      if (fromPicker) closePluginFilePicker();
+      const added = Number(res.addedCount || 0);
+      const skipped = Number(res.skippedCount || 0);
+      const msg = skipped > 0
+        ? `已加入 ${added} 個檔案（${skipped} 個原本已在清單中）。`
+        : `已加入 ${added} 個檔案。`;
+      toast(msg, 'ok');
+      const item = findSelectedPluginItem();
+      if (item && item.binaryName === pluginName) {
+        await loadPluginFiles(item, { keepEditor: true });
+      }
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
   async function unlinkPluginFile(pluginName, gameRel) {
     const ok = await confirmAction({
       title: '移除連結',
@@ -2800,21 +2825,52 @@
     }
   }
 
+  function updatePickerBatchBar() {
+    const count = state.pickerChecked.size;
+    const countEl = $('pluginFilePickerCount');
+    const selectAllBtn = $('pluginFilePickerSelectAllBtn');
+    const clearBtn = $('pluginFilePickerClearBtn');
+    const linkBtn = $('pluginFilePickerLinkBtn');
+    if (countEl) {
+      countEl.textContent = count > 0 ? `已勾選 ${count} 個檔案` : '尚未勾選檔案';
+    }
+    if (selectAllBtn) {
+      selectAllBtn.disabled = state.pickerCurrentFiles.length === 0;
+    }
+    if (clearBtn) {
+      clearBtn.hidden = count === 0;
+    }
+    if (linkBtn) {
+      if (count > 0) {
+        linkBtn.disabled = false;
+        linkBtn.textContent = `連結已選 (${count})`;
+      } else if (state.pickerSelected && state.pickerPreviewReady) {
+        linkBtn.disabled = false;
+        linkBtn.textContent = '連結此檔案';
+      } else {
+        linkBtn.disabled = true;
+        linkBtn.textContent = '連結此檔案';
+      }
+    }
+  }
+
   function closePluginFilePicker() {
     const dialog = $('pluginFilePickerDialog');
     if (dialog && dialog.open) dialog.close();
+    state.pickerChecked.clear();
+    state.pickerCurrentFiles = [];
     clearPickerPreview();
     state.pickerDir = '';
   }
 
   function clearPickerPreview() {
     state.pickerSelected = null;
+    state.pickerPreviewReady = false;
     const wrap = $('pluginFilePickerPreviewWrap');
     const title = $('pluginFilePickerPreviewTitle');
     const meta = $('pluginFilePickerPreviewMeta');
     const note = $('pluginFilePickerPreviewNote');
     const pre = $('pluginFilePickerPreview');
-    const linkBtn = $('pluginFilePickerLinkBtn');
     if (wrap) wrap.hidden = true;
     if (title) title.textContent = '檔案預覽';
     if (meta) meta.textContent = '';
@@ -2826,10 +2882,10 @@
       pre.hidden = true;
       pre.textContent = '';
     }
-    if (linkBtn) linkBtn.disabled = true;
     document.querySelectorAll('#pluginFilePickerList .file-btn.selected').forEach((el) => {
       el.classList.remove('selected');
     });
+    updatePickerBatchBar();
   }
 
   function pickerPreviewReasonText(reason) {
@@ -2841,6 +2897,7 @@
 
   async function selectPickerFile(file, button) {
     state.pickerSelected = file;
+    state.pickerPreviewReady = false;
     document.querySelectorAll('#pluginFilePickerList .file-btn.selected').forEach((el) => {
       el.classList.remove('selected');
     });
@@ -2850,7 +2907,6 @@
     const meta = $('pluginFilePickerPreviewMeta');
     const note = $('pluginFilePickerPreviewNote');
     const pre = $('pluginFilePickerPreview');
-    const linkBtn = $('pluginFilePickerLinkBtn');
     wrap.hidden = false;
     title.textContent = file.path;
     meta.textContent = formatBytes(file.size);
@@ -2858,7 +2914,7 @@
     note.textContent = '正在載入預覽…';
     pre.hidden = true;
     pre.textContent = '';
-    linkBtn.disabled = true;
+    updatePickerBatchBar();
     try {
       const data = await api(`/api/plugins/files/preview?path=${encodeURIComponent(file.path)}`);
       if (!state.pickerSelected || state.pickerSelected.path !== file.path) return;
@@ -2879,21 +2935,37 @@
         note.hidden = false;
         note.textContent = pickerPreviewReasonText(data.reason);
       }
-      linkBtn.disabled = false;
+      state.pickerPreviewReady = true;
+      updatePickerBatchBar();
     } catch (err) {
       if (!state.pickerSelected || state.pickerSelected.path !== file.path) return;
       pre.hidden = true;
       pre.textContent = '';
       note.hidden = false;
       note.textContent = err.message;
-      linkBtn.disabled = true;
+      state.pickerPreviewReady = false;
+      updatePickerBatchBar();
     }
   }
 
   async function confirmPickerLink() {
     const item = findSelectedPluginItem();
+    if (!item) return;
+    if (state.pickerChecked.size > 0) {
+      const paths = Array.from(state.pickerChecked.keys());
+      const previewList = paths.slice(0, 5).join('\n');
+      const suffix = paths.length > 5 ? `\n…等共 ${paths.length} 個檔案` : '';
+      const ok = await confirmAction({
+        title: `批次連結 ${paths.length} 個檔案`,
+        body: `確定要將以下檔案連結至 ${item.binaryName}？\n${previewList}${suffix}`,
+        okLabel: '確認連結',
+      });
+      if (!ok) return;
+      await linkPluginFilesBatch(item.binaryName, paths, { fromPicker: true });
+      return;
+    }
     const file = state.pickerSelected;
-    if (!item || !file) return;
+    if (!file || !state.pickerPreviewReady) return;
     const ok = await confirmAction({
       title: '連結檔案',
       body: `確定要將 ${file.path} 連結至 ${item.binaryName}？`,
@@ -2999,7 +3071,25 @@
         list.appendChild(button);
       }
 
-      for (const file of data.files || []) {
+      const linkedSet = new Set(
+        ((state.pluginFiles && state.pluginFiles.files) || []).map((entry) => entry.gameRel.toLowerCase()),
+      );
+      state.pickerCurrentFiles = data.files || [];
+      for (const file of state.pickerCurrentFiles) {
+        const row = document.createElement('div');
+        row.className = 'file-picker-row';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'file-picker-check';
+        checkbox.checked = state.pickerChecked.has(file.path);
+        checkbox.setAttribute('aria-label', `選擇 ${file.name}`);
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) state.pickerChecked.set(file.path, file);
+          else state.pickerChecked.delete(file.path);
+          updatePickerBatchBar();
+        });
+
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'file-btn';
@@ -3010,11 +3100,15 @@
         nameEl.textContent = file.name;
         const metaEl = document.createElement('span');
         metaEl.className = 'file-btn-meta';
-        metaEl.textContent = formatBytes(file.size);
+        const isLinked = linkedSet.has(file.path.toLowerCase());
+        metaEl.textContent = isLinked ? `${formatBytes(file.size)} · 已連結` : formatBytes(file.size);
         button.append(nameEl, metaEl);
         button.addEventListener('click', () => selectPickerFile(file, button));
-        list.appendChild(button);
+
+        row.append(checkbox, button);
+        list.appendChild(row);
       }
+      updatePickerBatchBar();
 
       if ((data.dirs || []).length === 0 && (data.files || []).length === 0) {
         const empty = document.createElement('p');
@@ -3033,6 +3127,8 @@
     if (!item) return;
     const dialog = $('pluginFilePickerDialog');
     state.pickerDir = '';
+    state.pickerChecked.clear();
+    state.pickerCurrentFiles = [];
     clearPickerPreview();
     if (dialog && !dialog.open) dialog.showModal();
     await loadPickerList();
@@ -5551,6 +5647,22 @@
   });
   $('pluginFilePickerClose').addEventListener('click', closePluginFilePicker);
   $('pluginFilePickerLinkBtn').addEventListener('click', confirmPickerLink);
+  $('pluginFilePickerSelectAllBtn').addEventListener('click', () => {
+    for (const file of state.pickerCurrentFiles) {
+      state.pickerChecked.set(file.path, file);
+    }
+    document.querySelectorAll('#pluginFilePickerList .file-picker-check').forEach((el) => {
+      el.checked = true;
+    });
+    updatePickerBatchBar();
+  });
+  $('pluginFilePickerClearBtn').addEventListener('click', () => {
+    state.pickerChecked.clear();
+    document.querySelectorAll('#pluginFilePickerList .file-picker-check').forEach((el) => {
+      el.checked = false;
+    });
+    updatePickerBatchBar();
+  });
   $('pluginFilePickerDialog').addEventListener('click', (event) => {
     if (event.target === $('pluginFilePickerDialog')) closePluginFilePicker();
   });

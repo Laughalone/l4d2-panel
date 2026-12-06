@@ -228,6 +228,76 @@ function createPluginFilesStore({ file, gameDir }) {
     });
   }
 
+  async function linkMany(plugin, rawGameRels, user) {
+    const pluginRel = assertPluginRel(plugin);
+    if (!Array.isArray(rawGameRels) || rawGameRels.length === 0) {
+      throw new PanelError('請至少選擇一個要連結的檔案。', 'EMPTY_PATHS', 400);
+    }
+    if (rawGameRels.length > 100) {
+      throw new PanelError('單次最多只能連結 100 個檔案。', 'TOO_MANY_PATHS', 400);
+    }
+    const seen = new Set();
+    const validRels = [];
+    for (const raw of rawGameRels) {
+      const parts = normalizeRelative(raw);
+      const gameRel = parts.join('/');
+      const lower = gameRel.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      const resolved = await resolveInside(gameDir, gameRel);
+      if (!resolved.exists) {
+        throw new PanelError(`找不到檔案：${gameRel}`, 'NOT_FOUND', 404);
+      }
+      const st = await fs.lstat(resolved.abs);
+      if (st.isSymbolicLink()) {
+        throw pathEscape('不允許透過符號連結存取。');
+      }
+      if (!st.isFile()) {
+        throw new PanelError(`只能連結一般檔案，不能連結目錄：${gameRel}`, 'NOT_FILE', 400);
+      }
+      if (!isAllowedPluginExtraRel(gameRel)) {
+        throw new PanelError(`只能連結 data、configs 或 cfg 目錄下的檔案：${gameRel}`, 'PATH_DENIED', 400);
+      }
+      validRels.push(gameRel);
+    }
+
+    const actor = typeof user === 'string' && user.trim() ? user.trim() : 'unknown';
+    return exclusive(async () => {
+      await sync();
+      const key = findPluginKey(pluginRel) || pluginRel;
+      if (!Array.isArray(data.plugins[key])) {
+        data.plugins[key] = [];
+      }
+      const listRef = data.plugins[key];
+      const existingMap = new Map(listRef.map((entry) => [entry.gameRel.toLowerCase(), entry]));
+      const files = [];
+      let addedCount = 0;
+      let skippedCount = 0;
+      for (const gameRel of validRels) {
+        const lower = gameRel.toLowerCase();
+        const existing = existingMap.get(lower);
+        if (existing) {
+          files.push({ ...existing });
+          skippedCount += 1;
+          continue;
+        }
+        const entry = {
+          gameRel,
+          addedAt: Date.now(),
+          addedBy: actor,
+        };
+        listRef.push(entry);
+        existingMap.set(lower, entry);
+        files.push({ ...entry });
+        addedCount += 1;
+      }
+      if (addedCount > 0) {
+        await save();
+      }
+      return { files, addedCount, skippedCount };
+    });
+  }
+
   function unlink(plugin, rawGameRel) {
     const pluginRel = assertPluginRel(plugin);
     if (typeof rawGameRel !== 'string' || !rawGameRel.trim()) {
@@ -288,7 +358,7 @@ function createPluginFilesStore({ file, gameDir }) {
     };
   }
 
-  return { load, list, link, unlink, resolve };
+  return { load, list, link, linkMany, unlink, resolve };
 }
 
 function isCvarCfgContent(text, preParsed) {

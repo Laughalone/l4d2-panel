@@ -504,6 +504,10 @@ table.plugins tbody tr.active { background: rgba(226, 161, 34, 0.16); }
 .file-picker-list { max-height: 280px; overflow-y: auto; overflow-x: hidden; }
 .file-picker-list .file-btn.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .file-picker-list .file-btn:disabled { opacity: 0.55; cursor: default; }
+.file-picker-batch { justify-content: space-between; align-items: center; }
+.file-picker-row { display: flex; align-items: center; gap: 8px; }
+.file-picker-row > .file-btn { flex: 1 1 auto; min-width: 0; }
+.file-picker-check { flex: 0 0 auto; width: 18px; height: 18px; margin: 0; cursor: pointer; accent-color: var(--accent); }
 .file-picker-preview {
   display: grid;
   gap: 6px;

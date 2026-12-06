@@ -1248,6 +1248,40 @@ function registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGit
     }
   }));
 
+  api.post('/plugins/files/link-batch', wrap(async (req, res) => {
+    const body = req.body || {};
+    const rawPlugin = typeof body.plugin === 'string' ? body.plugin.slice(0, 160) : '';
+    const rawCount = Array.isArray(body.paths) ? body.paths.length : 0;
+    try {
+      requireConfirm(body);
+      const plugin = assertPluginRel(body.plugin);
+      const result = await ctx.pluginFiles.linkMany(plugin, body.paths, req.user.username);
+      await record(req, 'plugin.files.link', true, {
+        plugin,
+        batch: true,
+        count: result.files.length,
+        addedCount: result.addedCount,
+        skippedCount: result.skippedCount,
+        gameRels: result.files.map((f) => f.gameRel).slice(0, 20),
+      });
+      res.json({
+        ok: true,
+        plugin,
+        files: result.files,
+        addedCount: result.addedCount,
+        skippedCount: result.skippedCount,
+      });
+    } catch (err) {
+      await record(req, 'plugin.files.link', false, {
+        plugin: rawPlugin,
+        batch: true,
+        count: rawCount,
+        code: err.code || 'LINK_BATCH',
+      });
+      throw err;
+    }
+  }));
+
   api.post('/plugins/files/unlink', wrap(async (req, res) => {
     const body = req.body || {};
     const rawPlugin = typeof body.plugin === 'string' ? body.plugin.slice(0, 160) : '';

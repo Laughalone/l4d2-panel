@@ -503,7 +503,6 @@
               <button id="workshopDownloadBtn" class="primary" type="submit">下載</button>
             </div>
             <p class="muted small">新地圖可在伺服器執行中下載，但需重新啟動伺服器才會載入（換圖不會載入新的 VPK）；更新、啟用、停用、刪除需要先停止伺服器。</p>
-            <p class="muted small">地圖若分成多個 part，伺服器通常只要下載 part 1 就能正常運作，只有玩家端才需要下載全部 part。</p>
           </form>
 
           <div id="workshopJobCard" class="card workshop-card" hidden>
@@ -780,8 +779,15 @@
         <h3>從檔案樹加入</h3>
         <button id="pluginFilePickerClose" class="ghost" type="button">關閉</button>
       </div>
-      <p class="muted small">只顯示 addons/sourcemod/data、addons/sourcemod/configs 與 cfg 這三個目錄。點選檔案後可先預覽內容，再確認連結。</p>
+      <p class="muted small">只顯示 addons/sourcemod/data、addons/sourcemod/configs 與 cfg 這三個目錄。勾選核取方塊可跨資料夾批次加入，點選檔名仍可預覽內容。</p>
       <nav id="pluginFilePickerCrumb" class="crumb muted small" aria-label="檔案樹路徑"></nav>
+      <div id="pluginFilePickerBatchBar" class="row file-picker-batch">
+        <span id="pluginFilePickerCount" class="muted small">尚未勾選檔案</span>
+        <div class="row">
+          <button id="pluginFilePickerSelectAllBtn" class="ghost small-btn" type="button" disabled>全選本頁</button>
+          <button id="pluginFilePickerClearBtn" class="ghost small-btn" type="button" hidden>清除選擇</button>
+        </div>
+      </div>
       <p id="pluginFilePickerTruncated" class="muted small" hidden></p>
       <p id="pluginFilePickerError" class="banner" hidden></p>
       <div id="pluginFilePickerList" class="stack file-picker-list"></div>
