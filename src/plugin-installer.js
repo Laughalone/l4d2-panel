@@ -492,8 +492,72 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     return trimmed;
   }
 
+  async function probeGitHubReleaseRedirect(owner, repo) {
+    const latestUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`;
+    assertAllowedUrl(latestUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const resp = await fetchFn(latestUrl, {
+        headers: { 'user-agent': USER_AGENT },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('location') : null;
+        if (loc) {
+          const m = /\/releases\/tag\/([^/?#]+)/i.exec(loc);
+          if (m && m[1]) {
+            const tag = decodeURIComponent(m[1]);
+            return { fingerprint: `tag:${tag}`, remoteLabel: tag, remoteDate: null };
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    return null;
+  }
+
+  async function probeGitHubCommitAtom(owner, repo, ref, pathFilter) {
+    const cleanPath = normalizePosix(pathFilter || '');
+    const encodedPath = cleanPath ? cleanPath.split('/').map(encodeURIComponent).join('/') : '';
+    let atomUrl;
+    if (ref && encodedPath) {
+      atomUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(ref)}/${encodedPath}.atom`;
+    } else if (ref) {
+      atomUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(ref)}.atom`;
+    } else {
+      atomUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits.atom`;
+    }
+    const { buf } = await safeFetchBuffer(atomUrl, { accept: 'application/atom+xml, application/xml, text/xml', maxBytes: 1024 * 1024 });
+    const xml = buf.toString('utf8');
+    const entryMatch = /<entry\b[^>]*>([\s\S]*?)<\/entry>/i.exec(xml);
+    const scope = entryMatch ? entryMatch[1] : xml;
+    const shaMatch = /Grit::Commit\/([0-9a-f]{40})/i.exec(scope);
+    if (!shaMatch) return null;
+    const sha = shaMatch[1].toLowerCase();
+    const updMatch = /<updated>([^<]+)<\/updated>/i.exec(scope);
+    const dateStr = updMatch ? updMatch[1].trim() : null;
+    const remoteDate = dateStr ? Date.parse(dateStr) : null;
+    const shortDate = dateStr ? dateStr.slice(0, 10) : '';
+    return {
+      fingerprint: `sha:${sha}`,
+      remoteLabel: shortDate ? `${sha.slice(0, 7)} (${shortDate})` : sha.slice(0, 7),
+      remoteDate: Number.isFinite(remoteDate) ? remoteDate : null,
+    };
+  }
+
   async function probeRemoteSource(parsed) {
     if (parsed.kind === 'github_release') {
+      if (!parsed.tag) {
+        try {
+          const viaRedirect = await probeGitHubReleaseRedirect(parsed.owner, parsed.repo);
+          if (viaRedirect) return viaRedirect;
+        } catch {
+          // Fall back to GitHub API
+        }
+      }
       const apiUrl = parsed.tag
         ? `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/tags/${encodeURIComponent(parsed.tag)}`
         : `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/latest`;
@@ -509,9 +573,15 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     }
 
     if (parsed.kind === 'github_repo' || parsed.kind === 'github_tree' || parsed.kind === 'github_blob' || parsed.kind === 'github_raw') {
+      const pathFilter = parsed.subpath || parsed.filePath || '';
+      try {
+        const viaAtom = await probeGitHubCommitAtom(parsed.owner, parsed.repo, parsed.ref, pathFilter);
+        if (viaAtom) return viaAtom;
+      } catch {
+        // Fall back to GitHub API
+      }
       const qs = new URLSearchParams({ per_page: '1' });
       if (parsed.ref) qs.set('sha', parsed.ref);
-      const pathFilter = parsed.subpath || parsed.filePath || '';
       if (pathFilter) qs.set('path', pathFilter);
       const apiUrl = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits?${qs.toString()}`;
       const commits = await safeFetchJson(apiUrl);

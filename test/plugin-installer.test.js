@@ -267,6 +267,13 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
       }));
       return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
     }
+    if (url === 'https://github.com/webtree/pack/commits/master/drop_secondary.atom') {
+      const xml = Buffer.from('<feed><entry><id>tag:github.com,2008:Grit::Commit/ef37eeeb37c67838d59dc8b76c2dfb7cd53769d3</id><updated>2026-11-07T13:28:08Z</updated></entry></feed>');
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/atom+xml']]), arrayBuffer: async () => xml };
+    }
+    if (url === 'https://github.com/relonly/plugin/releases/latest') {
+      return { ok: false, status: 302, headers: new Map([['location', 'https://github.com/relonly/plugin/releases/tag/v3.4.5']]), arrayBuffer: async () => Buffer.alloc(0) };
+    }
     if (url === 'https://raw.githubusercontent.com/webtree/pack/master/drop_secondary/scripting/drop_web.sp') {
       return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => Buffer.from('public void OnPluginStart() {}\n') };
     }
@@ -583,6 +590,30 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(webTreeRes.status, 200, webTreeRes.raw);
     assert.equal(webTreeRes.json.canDeploy, true);
     assert.ok(webTreeRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/scripting/drop_web.sp'));
+
+    // 8. Zero-quota update checks via Atom feed & releases/latest redirect (without api.github.com)
+    await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/link',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugin: 'dep_ok.smx', url: 'https://github.com/webtree/pack/tree/master/drop_secondary' }),
+    });
+    await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/link',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugin: 'dep_fail.smx', url: 'https://github.com/relonly/plugin/releases' }),
+    });
+    const zeroQuotaChk = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['dep_ok.smx', 'dep_fail.smx'] }),
+    });
+    assert.equal(zeroQuotaChk.status, 200);
+    assert.equal(zeroQuotaChk.json.errors, 0);
+    assert.equal(zeroQuotaChk.json.sources['dep_ok.smx'].lastCheck.remoteFingerprint, 'sha:ef37eeeb37c67838d59dc8b76c2dfb7cd53769d3');
+    assert.equal(zeroQuotaChk.json.sources['dep_fail.smx'].lastCheck.remoteFingerprint, 'tag:v3.4.5');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });
