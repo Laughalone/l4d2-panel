@@ -217,7 +217,7 @@ textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-h
   display: grid;
   gap: 12px;
   margin: 12px 0;
-  align-items: start;
+  align-items: stretch;
 }
 .overview-main > * { min-width: 0; }
 .overview-main > .card { margin: 0; }
