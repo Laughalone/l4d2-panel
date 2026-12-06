@@ -858,6 +858,8 @@
     const updateFilterWrap = $('pluginUpdateFilterWrap');
     if (updateFilterWrap) updateFilterWrap.hidden = !owner;
     if (!owner && $('pluginUpdateFilter')) $('pluginUpdateFilter').checked = false;
+    const checkedColHead = $('pluginCheckedColHead');
+    if (checkedColHead) checkedColHead.hidden = !owner;
   }
 
   function clearSessionState() {
@@ -4385,6 +4387,31 @@
 
   const pluginSortState = { key: '', dir: 'asc' };
 
+  function getPluginLastCheckInfo(binaryName) {
+    const srcRec = state.pluginSources && state.pluginSources[binaryName];
+    const srcLc = srcRec && srcRec.lastCheck ? srcRec.lastCheck : null;
+    const catRec = state.pluginCatalogMatches && state.pluginCatalogMatches[binaryName];
+    const srcTs = srcLc && srcLc.checkedAt ? Number(srcLc.checkedAt) : 0;
+    const catTs = catRec && catRec.checkedAt ? Number(catRec.checkedAt) : 0;
+    if (catTs > srcTs && (!srcLc || srcLc.status === 'error' || catTs > srcTs)) {
+      return {
+        checkedAt: catTs,
+        status: catRec.status || '',
+        label: catRec.remoteLabel || '',
+        error: null,
+      };
+    }
+    if (srcTs > 0) {
+      return {
+        checkedAt: srcTs,
+        status: srcLc.status || '',
+        label: srcLc.remoteLabel || '',
+        error: srcLc.error || null,
+      };
+    }
+    return { checkedAt: 0, status: '', label: '', error: null };
+  }
+
   function updatePluginSortHeaders() {
     document.querySelectorAll('[data-plugin-sort]').forEach((btn) => {
       const key = btn.getAttribute('data-plugin-sort');
@@ -4423,6 +4450,14 @@
         if (!am) return 1;
         if (!bm) return -1;
         return (am - bm) * dir || String(a.binaryName || '').localeCompare(String(b.binaryName || ''));
+      }
+      if (pluginSortState.key === 'checkedAt' && canEditFiles()) {
+        const ac = getPluginLastCheckInfo(a.binaryName).checkedAt;
+        const bc = getPluginLastCheckInfo(b.binaryName).checkedAt;
+        if (!ac && !bc) return String(a.binaryName || '').localeCompare(String(b.binaryName || ''));
+        if (!ac) return 1;
+        if (!bc) return -1;
+        return (ac - bc) * dir || String(a.binaryName || '').localeCompare(String(b.binaryName || ''));
       }
       return 0;
     });
@@ -4551,7 +4586,28 @@
         actions.appendChild(wrap);
       }
 
-      tr.append(binary, authorTd, versionTd, source, status, actions);
+      if (canEditFiles()) {
+        const checkedTd = document.createElement('td');
+        const chk = getPluginLastCheckInfo(item.binaryName);
+        const chkEl = document.createElement('div');
+        chkEl.className = 'muted small';
+        if (chk.checkedAt > 0) {
+          chkEl.textContent = formatTime(chk.checkedAt);
+          if (chk.status === 'update_available') {
+            chkEl.title = `有可用更新${chk.label ? `（${chk.label}）` : ''}`;
+          } else if (chk.status === 'error') {
+            chkEl.title = `檢查失敗：${chk.error || '未知錯誤'}`;
+          } else {
+            chkEl.title = `已是最新${chk.label ? `（${chk.label}）` : ''}`;
+          }
+        } else {
+          chkEl.textContent = '—';
+        }
+        checkedTd.appendChild(chkEl);
+        tr.append(binary, authorTd, versionTd, source, checkedTd, status, actions);
+      } else {
+        tr.append(binary, authorTd, versionTd, source, status, actions);
+      }
       body.appendChild(tr);
     }
     $('pluginsEmpty').hidden = shown !== 0;
@@ -7940,7 +7996,7 @@
         pluginSortState.dir = pluginSortState.dir === 'asc' ? 'desc' : 'asc';
       } else {
         pluginSortState.key = key;
-        pluginSortState.dir = key === 'sourceMtime' ? 'desc' : 'asc';
+        pluginSortState.dir = (key === 'sourceMtime' || key === 'checkedAt') ? 'desc' : 'asc';
       }
       renderPlugins();
     });
