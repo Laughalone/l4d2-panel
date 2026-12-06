@@ -223,6 +223,7 @@
           <div class="section-head">
             <h2>插件</h2>
             <div class="row">
+              <button id="pluginSourceReposBtn" class="ghost" type="button" hidden>更新來源庫</button>
               <button id="pluginCheckUpdatesBtn" class="ghost" type="button" hidden>檢查插件更新</button>
               <button id="pluginInstallOpenBtn" class="primary" type="button" hidden>新增／更新插件</button>
               <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
@@ -232,7 +233,7 @@
           <div class="row filters">
             <input id="pluginFilter" placeholder="篩選插件、名稱、作者、版本或原始碼（可搭配只顯示設定檔未同步）" autocomplete="off">
             <label class="check plugin-sync-filter"><input id="pluginSyncFilter" type="checkbox">只顯示設定檔未同步</label>
-            <label class="check plugin-sync-filter"><input id="pluginUpdateFilter" type="checkbox">只顯示有更新</label>
+            <label id="pluginUpdateFilterWrap" class="check plugin-sync-filter" hidden><input id="pluginUpdateFilter" type="checkbox">只顯示有更新</label>
           </div>
           <div id="pluginWarnings"></div>
           <div class="card plugin-list-card">
@@ -240,10 +241,10 @@
               <table class="plugins">
                 <thead>
                   <tr>
-                    <th>插件</th>
-                    <th>作者</th>
+                    <th aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="name">插件 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
+                    <th aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="author">作者 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
                     <th>版本</th>
-                    <th>原始碼</th>
+                    <th aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="sourceMtime">原始碼 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
                     <th>狀態</th>
                     <th>操作</th>
                   </tr>
@@ -1056,6 +1057,26 @@
         <button id="pluginSourceLinkSubmit" class="primary" type="submit">確認連結</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="pluginSourceReposDialog" class="install-dialog">
+    <div class="install-wrap">
+      <div class="section-head">
+        <h3>插件更新來源庫</h3>
+        <button id="pluginSourceReposClose" class="ghost" type="button">關閉</button>
+      </div>
+      <p class="muted small">登錄知名作者的 GitHub 專案（例如大型插件合集）。點「檢查插件更新」時，尚未單獨綁定網址的插件會自動依檔名從已啟用的來源庫搜尋遠端 .sp 版本（免 API 額度），並可直接一鍵更新。</p>
+      <form id="pluginSourceRepoAddForm" class="stack">
+        <div class="row wrap install-url-row">
+          <input id="pluginSourceRepoUrl" autocomplete="off" spellcheck="false" placeholder="https://github.com/fbef0102/L4D1_2-Plugins" required>
+          <input id="pluginSourceRepoNote" autocomplete="off" placeholder="備註（選填，例如：HarryPotter 合集）">
+          <button id="pluginSourceRepoAddBtn" class="primary" type="submit">加入來源庫</button>
+        </div>
+        <p id="pluginSourceRepoError" class="form-error" hidden></p>
+      </form>
+      <p id="pluginSourceReposEmpty" class="muted small" hidden>尚未加入任何更新來源庫。</p>
+      <div id="pluginSourceReposList" class="stack"></div>
+    </div>
   </dialog>
 
   <dialog id="workshopLinkDialog" class="narrow-dialog">

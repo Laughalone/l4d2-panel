@@ -78,10 +78,41 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     res.json(data);
   }));
 
-  api.get('/plugins/sources', wrap(async (_req, res) => {
+  api.get('/plugins/sources', requireOwner, wrap(async (_req, res) => {
     const installer = ensureInstaller();
     const data = await installer.getSourcesState();
     res.json({ ok: true, ...data });
+  }));
+
+  api.get('/plugins/source-repos', requireOwner, wrap(async (_req, res) => {
+    const installer = ensureInstaller();
+    const data = await installer.listSourceRepos();
+    res.json({ ok: true, ...data });
+  }));
+
+  api.post('/plugins/source-repos', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+    if (!url) throw new PanelError('請輸入 GitHub 專案網址。', 'SOURCE_REPO_URL', 400);
+    const repo = await installer.addSourceRepo({ url, note }, { user: req.user.username });
+    res.json({ ok: true, repo });
+  }));
+
+  api.patch('/plugins/source-repos/:id', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const id = decodeURIComponent(req.params.id || '');
+    const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined;
+    const note = typeof req.body?.note === 'string' ? req.body.note : undefined;
+    const repo = await installer.updateSourceRepo(id, { enabled, note }, { user: req.user.username });
+    res.json({ ok: true, repo });
+  }));
+
+  api.delete('/plugins/source-repos/:id', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const id = decodeURIComponent(req.params.id || '');
+    const result = await installer.removeSourceRepo(id, { user: req.user.username });
+    res.json({ ok: true, ...result });
   }));
 
   api.post('/plugins/sources/link', requireOwner, wrap(async (req, res) => {

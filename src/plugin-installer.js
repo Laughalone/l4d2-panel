@@ -618,15 +618,55 @@ function parseNewstatsAddonVersionsHtml(html) {
   };
 }
 
+
+function inferPluginInstallUrl(owner, repo, refOrSha, spPath) {
+  const cleanSp = normalizePosix(spPath || '');
+  const encOwner = encodeURIComponent(owner);
+  const encRepo = encodeURIComponent(repo);
+  const encRef = encodeURIComponent(refOrSha || 'main');
+  if (!cleanSp) {
+    return `https://github.com/${encOwner}/${encRepo}/tree/${encRef}`;
+  }
+  const lower = cleanSp.toLowerCase();
+  let folder = '';
+  const amIdx = lower.indexOf('/addons/sourcemod/scripting/');
+  const scIdx = lower.indexOf('/scripting/');
+  if (amIdx > 0) {
+    folder = cleanSp.slice(0, amIdx);
+  } else if (lower.startsWith('addons/sourcemod/scripting/')) {
+    folder = '';
+  } else if (scIdx > 0) {
+    folder = cleanSp.slice(0, scIdx);
+  } else if (lower.startsWith('scripting/')) {
+    folder = '';
+  } else {
+    const dir = path.posix.dirname(cleanSp);
+    if (dir && dir !== '.') {
+      folder = dir;
+    } else {
+      const encFile = cleanSp.split('/').map(encodeURIComponent).join('/');
+      return `https://github.com/${encOwner}/${encRepo}/blob/${encRef}/${encFile}`;
+    }
+  }
+  if (!folder) {
+    return `https://github.com/${encOwner}/${encRepo}/tree/${encRef}`;
+  }
+  const encFolder = folder.split('/').map(encodeURIComponent).join('/');
+  return `https://github.com/${encOwner}/${encRepo}/tree/${encRef}/${encFolder}`;
+}
+
 function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups, rcon, audit, fetchImpl, now }) {
   const fetchFn = fetchImpl || global.fetch;
   const nowFn = now || (() => Date.now());
   const stagingRoot = path.join(paths.dataDir, 'plugin-install-staging');
   const sourcesFile = path.join(paths.dataDir, 'plugin-sources.json');
+  const sourceReposFile = path.join(paths.dataDir, 'plugin-source-repos.json');
   const sourcesMutex = createMutex();
   const sessions = new Map();
   let newstatsIndexCache = { fetchedAt: 0, entries: null };
+  const repoIndexCache = new Map();
   let sourcesData = null;
+  let sourceReposData = null;
 
   async function loadSourcesStore() {
     if (sourcesData) return sourcesData;
@@ -634,7 +674,12 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       const raw = await fs.readFile(sourcesFile, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && parsed.sources && typeof parsed.sources === 'object') {
-        sourcesData = { version: 1, sources: parsed.sources, lastCheckedAt: parsed.lastCheckedAt || null };
+        sourcesData = {
+          version: 1,
+          sources: parsed.sources,
+          catalogMatches: parsed.catalogMatches && typeof parsed.catalogMatches === 'object' ? parsed.catalogMatches : {},
+          lastCheckedAt: parsed.lastCheckedAt || null,
+        };
         return sourcesData;
       }
     } catch (err) {
@@ -642,13 +687,36 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         // Fall back to empty if unreadable
       }
     }
-    sourcesData = { version: 1, sources: {}, lastCheckedAt: null };
+    sourcesData = { version: 1, sources: {}, catalogMatches: {}, lastCheckedAt: null };
     return sourcesData;
   }
 
   async function saveSourcesStore() {
     const store = await loadSourcesStore();
     await atomicWrite(sourcesFile, `${JSON.stringify(store, null, 2)}\n`);
+  }
+
+  async function loadSourceReposStore() {
+    if (sourceReposData) return sourceReposData;
+    try {
+      const raw = await fs.readFile(sourceReposFile, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.repos)) {
+        sourceReposData = { version: 1, repos: parsed.repos };
+        return sourceReposData;
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        // Fall back to empty if unreadable
+      }
+    }
+    sourceReposData = { version: 1, repos: [] };
+    return sourceReposData;
+  }
+
+  async function saveSourceReposStore() {
+    const store = await loadSourceReposStore();
+    await atomicWrite(sourceReposFile, `${JSON.stringify(store, null, 2)}\n`);
   }
 
   function normalizeLinkUrl(rawUrl) {
@@ -708,7 +776,10 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     const dateStr = updMatch ? updMatch[1].trim() : null;
     const remoteDate = dateStr ? Date.parse(dateStr) : null;
     const shortDate = dateStr ? dateStr.slice(0, 10) : '';
+    const branchMatch = /href="https:\/\/github\.com\/[^/]+\/[^/]+\/commits\/([^"/?#]+)"/i.exec(xml);
     return {
+      sha,
+      detectedRef: ref || (branchMatch ? decodeURIComponent(branchMatch[1]) : ''),
       fingerprint: `sha:${sha}`,
       remoteLabel: shortDate ? `${sha.slice(0, 7)} (${shortDate})` : sha.slice(0, 7),
       remoteDate: Number.isFinite(remoteDate) ? remoteDate : null,
@@ -2012,6 +2083,209 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     return { ok: true, results };
   }
 
+
+  async function indexSourceRepo(repoRec) {
+    const atom = await probeGitHubCommitAtom(repoRec.owner, repoRec.repo, repoRec.ref || '', repoRec.subpath || '');
+    if (!atom || !atom.sha) {
+      throw new PanelError(`無法取得來源庫 ${repoRec.owner}/${repoRec.repo} 的最新提交。`, 'CHECK_REMOTE', 502);
+    }
+    const sha = atom.sha;
+    const effectiveRef = repoRec.ref || atom.detectedRef || sha;
+    const cached = repoIndexCache.get(repoRec.id);
+    if (cached && cached.sha === sha) {
+      return cached;
+    }
+    const treeUrl = `https://github.com/${encodeURIComponent(repoRec.owner)}/${encodeURIComponent(repoRec.repo)}/tree-list/${encodeURIComponent(sha)}`;
+    const { buf } = await safeFetchBuffer(treeUrl, { accept: 'application/json', maxBytes: 8 * 1024 * 1024 });
+    let data;
+    try {
+      data = JSON.parse(buf.toString('utf8'));
+    } catch {
+      throw new PanelError(`來源庫 ${repoRec.owner}/${repoRec.repo} 的檔案清單格式不正確。`, 'CHECK_REMOTE', 502);
+    }
+    const allPaths = Array.isArray(data && data.paths) ? data.paths : [];
+    const subPrefix = repoRec.subpath ? `${normalizePosix(repoRec.subpath).toLowerCase()}/` : '';
+    const spByStem = new Map();
+    let totalSp = 0;
+
+    for (const rawP of allPaths) {
+      if (typeof rawP !== 'string' || !/\.sp$/i.test(rawP)) continue;
+      const cleanP = normalizePosix(rawP);
+      const lowerP = cleanP.toLowerCase();
+      if (subPrefix && !lowerP.startsWith(subPrefix)) continue;
+      if (/(?:^|\/)includes?\//i.test(lowerP)) continue;
+      totalSp += 1;
+      const stem = path.posix.basename(cleanP, path.posix.extname(cleanP)).toLowerCase();
+      if (!stem) continue;
+      const list = spByStem.get(stem) || [];
+      list.push(cleanP);
+      spByStem.set(stem, list);
+    }
+
+    for (const [stem, list] of spByStem.entries()) {
+      list.sort((a, b) => {
+        const aScore = (/(?:^|\/)scripting\/[^/]+$/i.test(a) ? 0 : 1) * 100 + a.split('/').length;
+        const bScore = (/(?:^|\/)scripting\/[^/]+$/i.test(b) ? 0 : 1) * 100 + b.split('/').length;
+        return aScore - bScore || a.length - b.length;
+      });
+      spByStem.set(stem, list);
+    }
+
+    const entry = {
+      repo: repoRec,
+      sha,
+      ref: effectiveRef,
+      spByStem,
+      totalSp,
+      versionCache: new Map(),
+    };
+    repoIndexCache.set(repoRec.id, entry);
+    return entry;
+  }
+
+  async function probeFromSourceRepos(localItem, repoIndexes) {
+    const stem = String((localItem && localItem.binaryName) || '')
+      .replace(/^.*\//, '')
+      .replace(/\.smx$/i, '')
+      .toLowerCase();
+    if (!stem) return null;
+    for (const idx of repoIndexes) {
+      const candidates = idx.spByStem.get(stem);
+      if (!candidates || candidates.length === 0) continue;
+      const spPath = candidates[0];
+      let meta = idx.versionCache.get(spPath);
+      if (!meta) {
+        const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(idx.repo.owner)}/${encodeURIComponent(idx.repo.repo)}/${encodeURIComponent(idx.sha)}/${spPath.split('/').map(encodeURIComponent).join('/')}`;
+        try {
+          const { buf } = await safeFetchBuffer(rawUrl, { maxBytes: 2 * 1024 * 1024 });
+          const parsedInfo = parseMyInfo(buf.toString('utf8'));
+          meta = {
+            version: parsedInfo && parsedInfo.version ? String(parsedInfo.version).trim() : null,
+            name: parsedInfo && parsedInfo.name ? String(parsedInfo.name).trim() : null,
+          };
+        } catch {
+          meta = { version: null, name: null };
+        }
+        idx.versionCache.set(spPath, meta);
+      }
+      const installUrl = inferPluginInstallUrl(idx.repo.owner, idx.repo.repo, idx.ref || idx.sha, spPath);
+      const repoLabel = `${idx.repo.owner}/${idx.repo.repo}`;
+      return {
+        repoId: idx.repo.id,
+        repoLabel,
+        spPath,
+        installUrl,
+        remoteVersion: meta.version,
+        remoteName: meta.name,
+        fingerprint: `repo:${idx.repo.id}:${idx.sha}:${spPath}`,
+        remoteLabel: meta.version
+          ? `v${meta.version}（來源庫：${repoLabel}）`
+          : `${idx.sha.slice(0, 7)}（來源庫：${repoLabel}）`,
+      };
+    }
+    return null;
+  }
+
+  async function listSourceRepos() {
+    const store = await loadSourceReposStore();
+    return { repos: store.repos };
+  }
+
+  async function addSourceRepo({ url, note = '' }, { user } = {}) {
+    const normUrl = normalizeLinkUrl(url);
+    const parsed = parseSourceUrl(normUrl);
+    if (parsed.kind !== 'github_repo' && parsed.kind !== 'github_tree') {
+      throw new PanelError('更新來源庫請輸入 GitHub 專案或子資料夾網址（例如 https://github.com/owner/repo）。', 'SOURCE_REPO_URL', 400);
+    }
+    const cleanSub = normalizePosix(parsed.subpath || '');
+    const cleanRef = String(parsed.ref || '').trim();
+    const id = `${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}${cleanRef ? `@${cleanRef}` : ''}${cleanSub ? `/${cleanSub.toLowerCase()}` : ''}`;
+    const cleanNote = String(note || '').trim().slice(0, 120);
+
+    const rec = await sourcesMutex(async () => {
+      const store = await loadSourceReposStore();
+      if (store.repos.some((r) => r.id === id)) {
+        throw new PanelError('此 GitHub 來源庫已存在清單中。', 'SOURCE_REPO_DUP', 409);
+      }
+      if (store.repos.length >= 50) {
+        throw new PanelError('更新來源庫數量已達上限（50 個）。', 'SOURCE_REPO_LIMIT', 400);
+      }
+      const item = {
+        id,
+        owner: parsed.owner,
+        repo: parsed.repo,
+        ref: cleanRef,
+        subpath: cleanSub,
+        url: parsed.url,
+        note: cleanNote,
+        enabled: true,
+        addedAt: new Date(nowFn()).toISOString(),
+        addedBy: user || '',
+        lastIndexedAt: null,
+        lastSha: null,
+        pluginCount: null,
+        lastError: null,
+      };
+      store.repos.push(item);
+      await saveSourceReposStore();
+      return item;
+    });
+
+    if (audit) {
+      await audit.write({
+        user: user || '',
+        action: 'plugin.source_repo.add',
+        ok: true,
+        detail: { id: rec.id, url: rec.url },
+      });
+    }
+    return rec;
+  }
+
+  async function updateSourceRepo(id, { enabled, note }, { user } = {}) {
+    const targetId = String(id || '').trim();
+    const updated = await sourcesMutex(async () => {
+      const store = await loadSourceReposStore();
+      const rec = store.repos.find((r) => r.id === targetId);
+      if (!rec) throw new PanelError('找不到指定的更新來源庫。', 'NOT_FOUND', 404);
+      if (typeof enabled === 'boolean') rec.enabled = enabled;
+      if (typeof note === 'string') rec.note = note.trim().slice(0, 120);
+      await saveSourceReposStore();
+      return rec;
+    });
+    if (audit) {
+      await audit.write({
+        user: user || '',
+        action: 'plugin.source_repo.update',
+        ok: true,
+        detail: { id: updated.id, enabled: updated.enabled },
+      });
+    }
+    return updated;
+  }
+
+  async function removeSourceRepo(id, { user } = {}) {
+    const targetId = String(id || '').trim();
+    const removed = await sourcesMutex(async () => {
+      const store = await loadSourceReposStore();
+      const idx = store.repos.findIndex((r) => r.id === targetId);
+      if (idx === -1) return false;
+      store.repos.splice(idx, 1);
+      repoIndexCache.delete(targetId);
+      await saveSourceReposStore();
+      return true;
+    });
+    if (audit && removed) {
+      await audit.write({
+        user: user || '',
+        action: 'plugin.source_repo.remove',
+        ok: true,
+        detail: { id: targetId },
+      });
+    }
+    return { removed };
+  }
+
   async function getSourcesState() {
     const store = await loadSourcesStore();
     const list = await plugins.list();
@@ -2032,10 +2306,13 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         // Not a supported GitHub/AlliedModders URL
       }
     }
+    const repoStore = await loadSourceReposStore();
     return {
       sources: store.sources,
+      catalogMatches: store.catalogMatches || {},
       suggestions,
       lastCheckedAt: store.lastCheckedAt || null,
+      sourceRepos: repoStore.repos,
     };
   }
 
@@ -2169,9 +2446,75 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       };
     }
 
+    const repoStore = await loadSourceReposStore();
+    const enabledRepos = repoStore.repos.filter((r) => r && r.enabled);
+    const repoIndexes = [];
+    let catalogChecked = 0;
+
+    if (enabledRepos.length > 0) {
+      for (const repoRec of enabledRepos) {
+        try {
+          const idx = await indexSourceRepo(repoRec);
+          repoRec.lastIndexedAt = checkedAt;
+          repoRec.lastSha = idx.sha;
+          repoRec.pluginCount = idx.totalSp;
+          repoRec.lastError = null;
+          repoIndexes.push(idx);
+        } catch (err) {
+          repoRec.lastIndexedAt = checkedAt;
+          repoRec.lastError = err.message || '索引失敗';
+          errors += 1;
+        }
+      }
+    }
+
+    if (!store.catalogMatches || typeof store.catalogMatches !== 'object') {
+      store.catalogMatches = {};
+    }
+    const nextCatalogMatches = filterSet ? { ...store.catalogMatches } : {};
+
+    if (repoIndexes.length > 0) {
+      for (const localItem of list.items || []) {
+        const pluginRel = localItem.binaryName;
+        if (filterSet && !filterSet.has(pluginRel)) continue;
+        const linked = store.sources[pluginRel];
+        if (linked && linked.lastCheck && linked.lastCheck.status !== 'error') continue;
+        const match = await probeFromSourceRepos(localItem, repoIndexes);
+        if (!match) {
+          delete nextCatalogMatches[pluginRel];
+          continue;
+        }
+        catalogChecked += 1;
+        const localMyInfo = await readLocalPluginMyInfo(localItem);
+        const localVersion = (localMyInfo && localMyInfo.version) || (linked && linked.installedVersion) || '';
+        const verCmp = match.remoteVersion && localVersion ? compareVersions(match.remoteVersion, localVersion) : null;
+        let status = 'up_to_date';
+        if (verCmp !== null) {
+          status = verCmp > 0 ? 'update_available' : 'up_to_date';
+        }
+        if (status === 'update_available') updatesAvailable += 1;
+        nextCatalogMatches[pluginRel] = {
+          plugin: pluginRel,
+          repoId: match.repoId,
+          repoLabel: match.repoLabel,
+          spPath: match.spPath,
+          installUrl: match.installUrl,
+          remoteVersion: match.remoteVersion,
+          remoteLabel: match.remoteLabel,
+          remoteFingerprint: match.fingerprint,
+          status,
+          checkedAt,
+        };
+      }
+    }
+    store.catalogMatches = nextCatalogMatches;
+
     await sourcesMutex(async () => {
       store.lastCheckedAt = checkedAt;
       await saveSourcesStore();
+      if (enabledRepos.length > 0) {
+        await saveSourceReposStore();
+      }
     });
 
     if (audit) {
@@ -2179,17 +2522,20 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         user: user || '',
         action: 'plugin.updates.check',
         ok: errors === 0,
-        detail: { checked: targets.length, updatesAvailable, errors },
+        detail: { checked: targets.length, catalogChecked, updatesAvailable, errors },
       });
     }
 
     return {
       ok: true,
-      checked: targets.length,
+      checked: targets.length + catalogChecked,
+      catalogChecked,
       updatesAvailable,
       errors,
       lastCheckedAt: checkedAt,
       sources: store.sources,
+      catalogMatches: store.catalogMatches,
+      sourceRepos: repoStore.repos,
     };
   }
 
@@ -2206,6 +2552,10 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     linkSource,
     unlinkSource,
     checkUpdates,
+    listSourceRepos,
+    addSourceRepo,
+    updateSourceRepo,
+    removeSourceRepo,
   };
 }
 
@@ -2224,4 +2574,5 @@ module.exports = {
   matchNewstatsAddon,
   parseNewstatsAddonVersionsHtml,
   compareVersions,
+  inferPluginInstallUrl,
 };

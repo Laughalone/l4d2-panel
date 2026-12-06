@@ -1095,3 +1095,33 @@ dialog form { display: grid; gap: 10px; }
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+
+.th-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.th-sort-btn:hover { color: var(--accent-2); }
+.th-sort-btn .sort-ind { font-size: 0.78rem; opacity: 0.65; }
+.th-sort-btn.is-sorted { color: var(--accent-2); }
+.th-sort-btn.is-sorted .sort-ind { opacity: 1; }
+.source-repo-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: #10150e;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.source-repo-meta { display: grid; gap: 3px; min-width: 0; flex: 1 1 280px; }

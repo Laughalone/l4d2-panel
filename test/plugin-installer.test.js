@@ -22,6 +22,7 @@ const {
   matchNewstatsAddon,
   parseNewstatsAddonVersionsHtml,
   compareVersions,
+  inferPluginInstallUrl,
 } = require('../src/plugin-installer');
 
 function makeZipBuffer(entries) {
@@ -258,7 +259,25 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
       `);
       return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
     }
-    if (url === 'https://www.sourcemod.net/newstats.php?mod_id=1186&addon_id=3169') {
+    if (url === 'https://github.com/knownauthor/l4d2-pack/commits.atom') {
+      const xml = Buffer.from('<feed><link rel="alternate" href="https://github.com/knownauthor/l4d2-pack/commits/master"/><entry><id>tag:github.com,2008:Grit::Commit/11223344556677889900aabbccddeeff11223344</id><updated>2026-12-06T12:00:00Z</updated></entry></feed>');
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/atom+xml']]), arrayBuffer: async () => xml };
+    }
+    if (url === 'https://github.com/knownauthor/l4d2-pack/tree-list/11223344556677889900aabbccddeeff11223344') {
+      const body = Buffer.from(JSON.stringify({
+        paths: [
+          'catalog_demo/addons/sourcemod/scripting/catalog_demo.sp',
+          'catalog_demo/addons/sourcemod/gamedata/catalog_demo.txt',
+          'catalog_demo/addons/sourcemod/scripting/include/helper.inc',
+        ],
+      }));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), arrayBuffer: async () => body };
+    }
+    if (url === 'https://raw.githubusercontent.com/knownauthor/l4d2-pack/11223344556677889900aabbccddeeff11223344/catalog_demo/addons/sourcemod/scripting/catalog_demo.sp') {
+      const sp = Buffer.from('public Plugin myinfo = { name = "Catalog Demo", version = "2.0.0" };\npublic void OnPluginStart() {}\n');
+      return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => sp };
+    }
+        if (url === 'https://www.sourcemod.net/newstats.php?mod_id=1186&addon_id=3169') {
       const html = Buffer.from(`
         <tr><td><b>Variable</b></td><td><b>Value</b></td><td><b>Servers</b></td></tr>
         <tr><td>left4dhooks_version</td><td>1.174</td><td>449</td></tr>
@@ -540,12 +559,24 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.ok(srcListRes.json.sources['shared_lib.smx']);
     assert.equal(srcListRes.json.sources['shared_lib.smx'].installedFingerprint, `sha:${remoteSha}`);
 
-    // Operator can read /api/plugins/sources but gets 403 on link/check
+    // Operator gets 403 on all update/source/source-repo endpoints (owner-only)
     const opSrcRead = await request(port, {
       path: '/api/plugins/sources',
       headers: { cookie: cookieHeader(opJar) },
     });
-    assert.equal(opSrcRead.status, 200);
+    assert.equal(opSrcRead.status, 403);
+    const opReposRead = await request(port, {
+      path: '/api/plugins/source-repos',
+      headers: { cookie: cookieHeader(opJar) },
+    });
+    assert.equal(opReposRead.status, 403);
+    const opRepoAdd = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/source-repos',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(opJar), 'x-csrf-token': opCsrf },
+      body: JSON.stringify({ url: 'https://github.com/knownauthor/l4d2-pack' }),
+    });
+    assert.equal(opRepoAdd.status, 403);
     const opCheckDenied = await request(port, {
       method: 'POST',
       path: '/api/plugins/sources/check',
@@ -715,6 +746,53 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(nsChk.json.updatesAvailable, 1);
     assert.equal(nsChk.json.sources['left4dhooks.smx'].lastCheck.status, 'update_available');
     assert.equal(nsChk.json.sources['left4dhooks.smx'].lastCheck.remoteFingerprint, 'newstats:3169:1.175');
+
+    // 12. Source Repo Catalog: add repo, match unlinked plugin by .sp stem, detect 2.0.0 > 1.0.0, toggle & delete
+    await fs.writeFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'catalog_demo.smx'), Buffer.from('FAKE_SMX'));
+    await fs.writeFile(
+      path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'catalog_demo.sp'),
+      'public Plugin myinfo = { name = "Catalog Demo", version = "1.0.0" };\npublic void OnPluginStart() {}\n',
+    );
+    const addRepoRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/source-repos',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://github.com/knownauthor/l4d2-pack', note: 'Known Author Pack' }),
+    });
+    assert.equal(addRepoRes.status, 200, addRepoRes.raw);
+    const repoId = addRepoRes.json.repo.id;
+
+    const catChk = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['catalog_demo.smx'] }),
+    });
+    assert.equal(catChk.status, 200, catChk.raw);
+    assert.equal(catChk.json.errors, 0);
+    assert.equal(catChk.json.updatesAvailable, 1);
+    const cm = catChk.json.catalogMatches['catalog_demo.smx'];
+    assert.ok(cm);
+    assert.equal(cm.status, 'update_available');
+    assert.equal(cm.remoteVersion, '2.0.0');
+    assert.equal(cm.installUrl, 'https://github.com/knownauthor/l4d2-pack/tree/master/catalog_demo');
+
+    const patchRepo = await request(port, {
+      method: 'PATCH',
+      path: `/api/plugins/source-repos/${encodeURIComponent(repoId)}`,
+      headers: authHeaders(),
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(patchRepo.status, 200);
+    assert.equal(patchRepo.json.repo.enabled, false);
+
+    const delRepo = await request(port, {
+      method: 'DELETE',
+      path: `/api/plugins/source-repos/${encodeURIComponent(repoId)}`,
+      headers: authHeaders(),
+    });
+    assert.equal(delRepo.status, 200);
+    assert.equal(delRepo.json.removed, true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });
@@ -756,4 +834,19 @@ test('newstats index/version parsing, name matching, and version comparison', ()
   const parsedVer = parseNewstatsAddonVersionsHtml(verHtml);
   assert.equal(parsedVer.latestVersion, '1.175');
   assert.equal(parsedVer.cvarName, 'left4dhooks_version');
+});
+
+test('inferPluginInstallUrl extracts plugin subfolder or blob URL cleanly', () => {
+  assert.equal(
+    inferPluginInstallUrl('fbef0102', 'L4D1_2-Plugins', 'master', 'drop_secondary/addons/sourcemod/scripting/drop_secondary.sp'),
+    'https://github.com/fbef0102/L4D1_2-Plugins/tree/master/drop_secondary',
+  );
+  assert.equal(
+    inferPluginInstallUrl('author', 'repo', 'main', 'my_plugin/scripting/my_plugin.sp'),
+    'https://github.com/author/repo/tree/main/my_plugin',
+  );
+  assert.equal(
+    inferPluginInstallUrl('author', 'repo', 'main', 'standalone.sp'),
+    'https://github.com/author/repo/blob/main/standalone.sp',
+  );
 });
