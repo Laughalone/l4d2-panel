@@ -10,7 +10,7 @@ const { createMutex } = require('./mutex');
 const { PanelError } = require('./errors');
 const { isInside, pathEscape } = require('./safe-path');
 
-const DEFAULT_STEAMCMD_PATH = 'D:\\l4d2_new_server\\steamcmd.exe';
+const DEFAULT_STEAMCMD_PATH = '';
 const L4D2_APP_ID = 550;
 const VPK_MAGIC = 0x55aa1234;
 const STEAM_API_URL = 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/';

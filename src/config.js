@@ -17,7 +17,7 @@ function defaults() {
       gameDir: 'D:\\l4d2_server_steamcmd\\left4dead2',
       srcds: '',
       rcon: {
-        host: '192.168.8.169',
+        host: '127.0.0.1',
         port: 27015,
         password: '',
         autoReadFromServerCfg: true,

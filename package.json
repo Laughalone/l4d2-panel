@@ -16,5 +16,6 @@
     "acme-client": "^5.4.0",
     "express": "^4.22.3",
     "selfsigned": "^2.4.1"
-  }
+  },
+  "license": "GPL-3.0-or-later"
 }
