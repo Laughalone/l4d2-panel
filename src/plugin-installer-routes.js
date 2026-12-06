@@ -33,6 +33,14 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     res.json({ ok: true, ...data });
   }));
 
+  api.post('/plugins/install/add-files', requireOwner, wrap(async (req, res) => {
+    const installer = ensureInstaller();
+    const sessionId = req.body?.sessionId;
+    const files = req.body?.files;
+    const data = await installer.addFilesToSession(sessionId, files);
+    res.json({ ok: true, ...data });
+  }));
+
   api.post('/plugins/install/update-plan', requireOwner, wrap(async (req, res) => {
     const installer = ensureInstaller();
     const sessionId = req.body?.sessionId;

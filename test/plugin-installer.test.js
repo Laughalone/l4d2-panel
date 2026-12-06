@@ -677,6 +677,24 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(guidedStage.json.sourceMeta.kind, 'alliedmodders');
     assert.equal(guidedStage.json.sourceMeta.url, 'https://forums.alliedmods.net/showthread.php?t=315602');
 
+    // 10b. Append companion gamedata file into the same staged session before apply
+    const addMoreRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/add-files',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        sessionId: guidedStage.json.sessionId,
+        files: [{
+          name: 'left4dhooks.l4d2.txt',
+          base64: Buffer.from('"Games"\n{\n\t"left4dead2"\n\t{\n\t}\n}\n').toString('base64'),
+        }],
+      }),
+    });
+    assert.equal(addMoreRes.status, 200, addMoreRes.raw);
+    assert.equal(addMoreRes.json.canDeploy, true);
+    assert.ok(addMoreRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/scripting/left4dhooks.sp'));
+    assert.ok(addMoreRes.json.items.some((i) => i.targetRel === 'addons/sourcemod/gamedata/left4dhooks.l4d2.txt'));
+
     const guidedApply = await request(port, {
       method: 'POST',
       path: '/api/plugins/install/apply',

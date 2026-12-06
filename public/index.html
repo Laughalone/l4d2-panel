@@ -951,7 +951,7 @@
         </div>
         <div id="pluginInstallDropZone" class="install-upload-box">
           <label for="pluginInstallUploadInput">或拖放／手動上傳（.zip 或多個散裝檔 .sp / .inc / .txt / .cfg）</label>
-          <p class="muted small install-drop-hint">可直接將檔案拖放至此區塊，放手立即自動擷取與試編譯。</p>
+          <p class="muted small install-drop-hint">可直接拖放單個或多個檔案至此（進到預覽畫面後仍可繼續拖放其他附屬檔合併）。</p>
           <div class="row wrap">
             <input id="pluginInstallUploadInput" type="file" multiple>
             <button id="pluginInstallUploadBtn" class="ghost" type="button">上傳並檢查</button>
@@ -967,7 +967,16 @@
             <strong id="pluginInstallSourceTitle"></strong>
             <div id="pluginInstallSourceMeta" class="muted small"></div>
           </div>
-          <button id="pluginInstallBackBtn" class="ghost small-btn" type="button">更換來源</button>
+          <div class="row wrap">
+            <a id="pluginInstallStep2AmLink" class="btn-link ghost small-btn" href="#" target="_blank" rel="noopener noreferrer" hidden>開啟 AlliedModders 頁面</a>
+            <button id="pluginInstallBackBtn" class="ghost small-btn" type="button">更換來源</button>
+          </div>
+        </div>
+
+        <div id="pluginInstallStep2DropZone" class="install-add-dropzone">
+          <span id="pluginInstallAddDropText" class="muted small">還需要一起更新設定檔／gamedata／翻譯檔／.inc？直接把檔案拖放到這裡，或點右側按鈕追加合併。</span>
+          <input id="pluginInstallAddFilesInput" type="file" multiple hidden>
+          <button id="pluginInstallAddFilesBtn" class="ghost small-btn" type="button">＋ 加入更多檔案</button>
         </div>
 
         <div id="pluginInstallDepsBox" class="stack" hidden></div>

@@ -7182,6 +7182,14 @@
     const metaParts = [];
     if (sess.sourceMeta && sess.sourceMeta.url) metaParts.push(sess.sourceMeta.url);
     $('pluginInstallSourceMeta').textContent = metaParts.join(' · ');
+    const step2AmLink = $('pluginInstallStep2AmLink');
+    if (step2AmLink) {
+      const amUrl = sess.sourceMeta && sess.sourceMeta.kind === 'alliedmodders' && typeof sess.sourceMeta.url === 'string' && /^https:\/\/forums\.alliedmods\.net\//i.test(sess.sourceMeta.url)
+        ? sess.sourceMeta.url
+        : '';
+      step2AmLink.hidden = !amUrl;
+      step2AmLink.href = amUrl || '#';
+    }
 
     // 1. Two-layer Dependencies
     const depsBox = $('pluginInstallDepsBox');
@@ -7490,6 +7498,49 @@
       installState.busy = false;
       btn.disabled = false;
       btn.textContent = prevText;
+    }
+  }
+
+  async function addFilesToInstallSession(fileList) {
+    if (!installState.session || installState.busy) return;
+    const list = Array.isArray(fileList) ? fileList : [];
+    if (list.length === 0) return;
+    installState.busy = true;
+    const btn = $('pluginInstallAddFilesBtn');
+    const txt = $('pluginInstallAddDropText');
+    const prevBtnText = btn ? btn.textContent : '';
+    const prevHintText = txt ? txt.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '合併與試編譯中…';
+    }
+    if (txt) txt.textContent = `正在加入 ${list.length} 個檔案並重新試編譯…`;
+    $('pluginInstallApplyBtn').disabled = true;
+    try {
+      const files = [];
+      for (const f of list) {
+        const base64 = await readFileAsBase64(f);
+        files.push({ name: f.name, base64 });
+      }
+      const data = await api('/api/plugins/install/add-files', {
+        method: 'POST',
+        body: { sessionId: installState.session.sessionId, files },
+      });
+      installState.busy = false;
+      renderInstallSession(data);
+      toast(`已加入 ${list.length} 個檔案並重新試編譯。`, 'ok');
+    } catch (err) {
+      toast(err.message || '加入檔案失敗', 'bad');
+    } finally {
+      installState.busy = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevBtnText;
+      }
+      if (txt) txt.textContent = prevHintText;
+      const addInput = $('pluginInstallAddFilesInput');
+      if (addInput) addInput.value = '';
+      if (installState.session) renderInstallSession(installState.session);
     }
   }
 
@@ -7852,6 +7903,42 @@
       dz.classList.remove('is-dragover');
       const dropped = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
       if (dropped.length > 0) runInstallStageUpload(dropped);
+    });
+  }
+  if ($('pluginInstallAddFilesBtn') && $('pluginInstallAddFilesInput')) {
+    $('pluginInstallAddFilesBtn').addEventListener('click', () => {
+      $('pluginInstallAddFilesInput').click();
+    });
+    $('pluginInstallAddFilesInput').addEventListener('change', () => {
+      const input = $('pluginInstallAddFilesInput');
+      if (input && input.files && input.files.length > 0) {
+        addFilesToInstallSession(Array.from(input.files));
+      }
+    });
+  }
+  if ($('pluginInstallStep2DropZone')) {
+    const dz2 = $('pluginInstallStep2DropZone');
+    let dragDepth2 = 0;
+    dz2.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragDepth2 += 1;
+      dz2.classList.add('is-dragover');
+    });
+    dz2.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    dz2.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      dragDepth2 = Math.max(0, dragDepth2 - 1);
+      if (dragDepth2 === 0) dz2.classList.remove('is-dragover');
+    });
+    dz2.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth2 = 0;
+      dz2.classList.remove('is-dragover');
+      const dropped = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+      if (dropped.length > 0) addFilesToInstallSession(dropped);
     });
   }
   if ($('pluginInstallBackBtn')) {

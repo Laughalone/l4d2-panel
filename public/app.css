@@ -1033,6 +1033,28 @@ dialog form { display: grid; gap: 10px; }
   background: rgba(217, 155, 56, 0.12);
 }
 .install-drop-hint { margin: 0; }
+.btn-link.ghost {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.btn-link.ghost:hover { border-color: var(--accent); color: var(--accent-2); }
+.install-add-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  background: #10150e;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.install-add-dropzone.is-dragover {
+  border-color: var(--accent);
+  background: rgba(217, 155, 56, 0.14);
+}
 .install-upload-box input[type="file"] { flex: 1 1 240px; width: auto; padding: 6px; }
 .install-section { display: grid; gap: 8px; }
 .install-section h4 { margin: 0; font-size: 0.96rem; color: var(--accent-2); }

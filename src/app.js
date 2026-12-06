@@ -76,6 +76,7 @@ function createApp(ctx) {
   app.set('etag', false);
   app.use(securityHeaders);
   app.use('/api/plugins/install/stage-upload', express.json({ limit: '16mb' }));
+  app.use('/api/plugins/install/add-files', express.json({ limit: '16mb' }));
   app.use(express.json({ limit: '1500kb' }));
   app.use((req, res, next) => {
     req.cookies = readCookies(req.headers.cookie);

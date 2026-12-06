@@ -1582,7 +1582,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     }
   }
 
-  async function stageUpload(files, { sourceUrl = '' } = {}) {
+  async function unpackUploadedFiles(files) {
     if (!Array.isArray(files) || files.length === 0) {
       throw new PanelError('請選擇至少一個檔案。', 'INSTALL_UPLOAD', 400);
     }
@@ -1616,6 +1616,11 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     if (rawFiles.length === 0) {
       throw new PanelError('上傳的內容中找不到任何檔案。', 'INSTALL_EMPTY', 400);
     }
+    return rawFiles;
+  }
+
+  async function stageUpload(files, { sourceUrl = '' } = {}) {
+    const rawFiles = await unpackUploadedFiles(files);
     let sourceMeta = { kind: 'upload', fileCount: files.length };
     let sourceTitle = files.length === 1 ? files[0].name : `手動上傳（${files.length} 個檔案）`;
     const trimmedSource = String(sourceUrl || '').trim();
@@ -1642,6 +1647,57 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
       githubLinks: [],
       rawFiles,
     });
+  }
+
+  async function addFilesToSession(sessionId, files) {
+    const session = getSessionOrThrow(sessionId);
+    const addedRaw = await unpackUploadedFiles(files);
+    const prevByKey = new Map();
+    const mergedMap = new Map();
+    for (const it of session.items) {
+      const key = it.sourceRel.toLowerCase();
+      prevByKey.set(key, it);
+      mergedMap.set(key, {
+        sourceRel: it.sourceRel,
+        buf: it.buf,
+        text: it.text,
+      });
+    }
+    const replacedKeys = new Set();
+    for (const rf of addedRaw) {
+      const cleanRel = normalizePosix(rf.sourceRel);
+      const key = cleanRel.toLowerCase();
+      if (mergedMap.has(key)) replacedKeys.add(key);
+      mergedMap.set(key, {
+        sourceRel: cleanRel,
+        buf: rf.buf,
+        text: rf.text,
+      });
+    }
+    if (mergedMap.size > MAX_UPLOAD_FILES * 4) {
+      throw new PanelError('暫存工作階段的檔案數量過多。', 'INSTALL_UPLOAD', 400);
+    }
+    const nextItems = await buildSessionItems(Array.from(mergedMap.values()));
+    for (const it of nextItems) {
+      const key = it.sourceRel.toLowerCase();
+      const prev = prevByKey.get(key);
+      if (!prev || replacedKeys.has(key)) continue;
+      if (prev.targetRel && prev.status !== 'needs_target' && it.status === 'needs_target') {
+        it.targetRel = prev.targetRel;
+        it.status = prev.status;
+        it.hasDiff = prev.hasDiff;
+        it.existingText = prev.existingText;
+      }
+      if (it.category !== 'ignored' && it.status !== 'needs_target') {
+        it.selected = prev.selected;
+      }
+    }
+    session.items = nextItems;
+    session.dependencies = await analyzeDependencies(session.items);
+    session.incImpact = await analyzeIncImpact(session.items);
+    await compileSession(session);
+    session.updatedAt = nowFn();
+    return serializeSession(session);
   }
 
   function getSessionOrThrow(sessionId) {
@@ -2140,6 +2196,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
   return {
     stageUrl,
     stageUpload,
+    addFilesToSession,
     updateSessionPlan,
     getSessionDiff,
     applySession,
