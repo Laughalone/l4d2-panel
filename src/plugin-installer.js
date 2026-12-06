@@ -1,0 +1,1383 @@
+'use strict';
+
+const crypto = require('crypto');
+const fs = require('fs/promises');
+const path = require('path');
+const { PanelError } = require('./errors');
+const { isInside, normalizeRelative } = require('./safe-path');
+const { atomicWrite } = require('./atomic');
+const { formatDiff, diffLines } = require('./diffutil');
+const { extractZipSafe } = require('./update/zip-safe');
+const { isCvarCfgContent, extractSourceFilePathCandidates, isAllowedPluginExtraRel } = require('./plugin-files');
+const { extractLoadTranslations } = require('./plugin-translations');
+const { parseMyInfo } = require('./plugin-meta');
+const { buildPluginCommand } = require('./plugin-actions');
+
+const ALLOWED_FETCH_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'raw.githubusercontent.com',
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'forums.alliedmods.net',
+]);
+
+const BLOCKED_EXTS = new Set([
+  '.dll', '.so', '.dylib', '.exe', '.bat', '.cmd', '.ps1', '.sh', '.vbs', '.msi', '.com', '.scr', '.jar',
+]);
+
+const JUNK_NAMES = new Set([
+  'readme', 'readme.md', 'readme.txt', 'license', 'license.md', 'license.txt',
+  'changelog', 'changelog.md', 'changelog.txt', 'contributing.md', '.gitignore',
+  '.gitattributes', '.editorconfig', '.ds_store', 'thumbs.db', 'desktop.ini',
+]);
+
+const ALLOWED_TARGET_PREFIXES = [
+  'addons/sourcemod/scripting/',
+  'addons/sourcemod/gamedata/',
+  'addons/sourcemod/data/',
+  'addons/sourcemod/configs/',
+  'addons/sourcemod/translations/',
+  'cfg/sourcemod/',
+  'sound/',
+  'materials/',
+  'models/',
+];
+
+const USER_PROTECTED_PREFIXES = [
+  'cfg/sourcemod/',
+  'addons/sourcemod/configs/',
+  'addons/sourcemod/translations/',
+  'addons/sourcemod/data/',
+];
+
+const TARGET_DIR_OPTIONS = [
+  { value: 'addons/sourcemod/scripting', label: 'addons/sourcemod/scripting（插件原始碼）' },
+  { value: 'addons/sourcemod/scripting/include', label: 'addons/sourcemod/scripting/include（標頭檔 .inc）' },
+  { value: 'addons/sourcemod/gamedata', label: 'addons/sourcemod/gamedata（遊戲資料）' },
+  { value: 'addons/sourcemod/data', label: 'addons/sourcemod/data（插件資料）' },
+  { value: 'addons/sourcemod/configs', label: 'addons/sourcemod/configs（插件設定）' },
+  { value: 'addons/sourcemod/translations', label: 'addons/sourcemod/translations（翻譯檔）' },
+  { value: 'cfg/sourcemod', label: 'cfg/sourcemod（CVar 設定檔）' },
+];
+
+const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_UPLOAD_FILES = 100;
+const SESSION_TTL_MS = 30 * 60 * 1000;
+const FETCH_TIMEOUT_MS = 25000;
+const USER_AGENT = 'l4d2-panel/plugin-installer';
+
+function assertAllowedUrl(rawUrl) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || '').trim());
+  } catch {
+    throw new PanelError('來源網址格式不正確。', 'INSTALL_URL', 400);
+  }
+  if (u.protocol !== 'https:') {
+    throw new PanelError('只允許使用 HTTPS 來源網址。', 'INSTALL_URL', 400);
+  }
+  const host = u.hostname.toLowerCase();
+  if (!ALLOWED_FETCH_HOSTS.has(host)) {
+    throw new PanelError(`不支援的來源網域：${host}（僅允許 GitHub 與 AlliedModders 論壇）。`, 'INSTALL_HOST', 400);
+  }
+  return u;
+}
+
+function parseSourceUrl(rawUrl) {
+  const u = assertAllowedUrl(rawUrl);
+  const host = u.hostname.toLowerCase();
+  const segs = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+
+  if (host === 'forums.alliedmods.net') {
+    if (!/showthread\.php$/i.test(u.pathname)) {
+      throw new PanelError('請貼上 AlliedModders 的主題網址（showthread.php）。', 'INSTALL_URL', 400);
+    }
+    const threadId = u.searchParams.get('t') || '';
+    const postId = u.searchParams.get('p') || '';
+    if (!/^\d+$/.test(threadId) && !/^\d+$/.test(postId)) {
+      throw new PanelError('AlliedModders 網址缺少主題編號（t=）或貼文編號（p=）。', 'INSTALL_URL', 400);
+    }
+    return {
+      kind: 'alliedmodders',
+      url: u.toString(),
+      threadId: /^\d+$/.test(threadId) ? threadId : null,
+      postId: /^\d+$/.test(postId) ? postId : null,
+    };
+  }
+
+  if (host === 'raw.githubusercontent.com') {
+    if (segs.length < 4) throw new PanelError('無效的 GitHub Raw 檔案網址。', 'INSTALL_URL', 400);
+    return {
+      kind: 'github_raw',
+      url: u.toString(),
+      owner: segs[0],
+      repo: segs[1],
+      ref: segs[2],
+      filePath: segs.slice(3).join('/'),
+    };
+  }
+
+  if (host === 'github.com') {
+    if (segs.length < 2) throw new PanelError('請貼上完整的 GitHub 專案或資料夾網址。', 'INSTALL_URL', 400);
+    const owner = segs[0];
+    const repo = segs[1].replace(/\.git$/i, '');
+    if (segs.length === 2) {
+      return { kind: 'github_repo', url: u.toString(), owner, repo, ref: null, subpath: '' };
+    }
+    if (segs[2] === 'tree' && segs.length >= 4) {
+      return {
+        kind: 'github_tree',
+        url: u.toString(),
+        owner,
+        repo,
+        ref: segs[3],
+        subpath: segs.slice(4).join('/'),
+      };
+    }
+    if (segs[2] === 'blob' && segs.length >= 5) {
+      return {
+        kind: 'github_blob',
+        url: u.toString(),
+        owner,
+        repo,
+        ref: segs[3],
+        filePath: segs.slice(4).join('/'),
+      };
+    }
+    if (segs[2] === 'releases') {
+      const tag = segs[3] === 'tag' && segs[4] ? segs[4] : null;
+      return { kind: 'github_release', url: u.toString(), owner, repo, tag };
+    }
+    return { kind: 'github_repo', url: u.toString(), owner, repo, ref: null, subpath: '' };
+  }
+
+  throw new PanelError('請貼上 GitHub（專案／資料夾／Release／檔案）或 AlliedModders 主題網址。', 'INSTALL_URL', 400);
+}
+
+function isTextBuffer(buf) {
+  if (!buf || buf.length === 0) return true;
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  for (let i = 0; i < sample.length; i += 1) {
+    if (sample[i] === 0) return false;
+  }
+  return true;
+}
+
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function normalizePosix(rel) {
+  return String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
+}
+
+function assertSafeTargetRel(targetRel) {
+  const clean = normalizePosix(targetRel);
+  if (!clean) throw new PanelError('目標路徑不可為空。', 'INSTALL_PATH', 400);
+  const parts = normalizeRelative(clean);
+  const joined = parts.join('/');
+  const lower = joined.toLowerCase();
+  if (!ALLOWED_TARGET_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+    throw new PanelError(`不允許寫入此目錄：${joined}`, 'INSTALL_PATH', 400);
+  }
+  const ext = path.posix.extname(lower);
+  if (BLOCKED_EXTS.has(ext) || ext === '.smx') {
+    throw new PanelError(`拒絕寫入不允許的副檔名：${joined}`, 'INSTALL_PATH', 400);
+  }
+  return joined;
+}
+
+function extractSpReferences(spFiles) {
+  const gamedataNames = new Set();
+  const translationNames = new Set();
+  const buildPaths = [];
+
+  for (const file of spFiles) {
+    const text = file.text || '';
+    const gamedataRe = /LoadGameConfigFile\s*\(\s*"([^"\r\n]+)"\s*\)/g;
+    let m;
+    while ((m = gamedataRe.exec(text)) !== null) {
+      const name = m[1].trim().replace(/\.txt$/i, '');
+      if (name && !name.includes('..') && !name.includes('\\')) gamedataNames.add(name.toLowerCase());
+    }
+    const trans = extractLoadTranslations(text);
+    for (const t of trans.files || []) {
+      translationNames.add(String(t).toLowerCase());
+    }
+    const candidates = extractSourceFilePathCandidates(text);
+    for (const cand of candidates || []) {
+      const norm = normalizePosix(cand);
+      if (norm) buildPaths.push(norm);
+    }
+  }
+  return { gamedataNames, translationNames, buildPaths };
+}
+
+function matchStandardPath(rel) {
+  const norm = normalizePosix(rel);
+  const lower = norm.toLowerCase();
+  const idxAddons = lower.indexOf('addons/sourcemod/');
+  if (idxAddons >= 0) return norm.slice(idxAddons);
+  const idxCfg = lower.indexOf('cfg/sourcemod/');
+  if (idxCfg >= 0) return norm.slice(idxCfg);
+
+  const directRoots = [
+    ['scripting/', 'addons/sourcemod/'],
+    ['gamedata/', 'addons/sourcemod/'],
+    ['data/', 'addons/sourcemod/'],
+    ['configs/', 'addons/sourcemod/'],
+    ['translations/', 'addons/sourcemod/'],
+    ['plugins/', 'addons/sourcemod/'],
+    ['sound/', ''],
+    ['materials/', ''],
+    ['models/', ''],
+  ];
+  for (const [prefix, base] of directRoots) {
+    if (lower.startsWith(prefix)) return `${base}${norm}`;
+    const nested = lower.indexOf(`/${prefix}`);
+    if (nested >= 0) return `${base}${norm.slice(nested + 1)}`;
+  }
+  return null;
+}
+
+function isJunkFile(rel) {
+  const norm = normalizePosix(rel);
+  const lower = norm.toLowerCase();
+  const parts = lower.split('/');
+  if (parts.some((p) => p === '.git' || p === '.github' || p === '__macosx' || p === 'node_modules')) return true;
+  const base = parts[parts.length - 1];
+  if (JUNK_NAMES.has(base)) return true;
+  if (base.startsWith('.')) return true;
+  const ext = path.posix.extname(base);
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.md', '.yml', '.yaml'].includes(ext)) {
+    if (!lower.includes('materials/')) return true;
+  }
+  return false;
+}
+
+function classifySingleFile(file, refs) {
+  const sourceRel = normalizePosix(file.sourceRel);
+  const base = path.posix.basename(sourceRel);
+  const lowerBase = base.toLowerCase();
+  const ext = path.posix.extname(lowerBase);
+
+  if (isJunkFile(sourceRel)) {
+    return { category: 'ignored', targetRel: null, reason: '說明檔或非插件資源' };
+  }
+  if (BLOCKED_EXTS.has(ext)) {
+    return { category: 'ignored', targetRel: null, reason: '安全限制：不允許安裝執行檔或原生二進位檔' };
+  }
+  if (ext === '.smx') {
+    return { category: 'ignored', targetRel: null, reason: '將由本機 spcomp 從 .sp 重新編譯，不直接使用來源 .smx' };
+  }
+
+  const std = matchStandardPath(sourceRel);
+  if (std) {
+    const stdLower = std.toLowerCase();
+    if (stdLower.startsWith('addons/sourcemod/plugins/')) {
+      return { category: 'ignored', targetRel: null, reason: '略過 plugins/ 內非原始碼檔案' };
+    }
+    if (ALLOWED_TARGET_PREFIXES.some((p) => stdLower.startsWith(p))) {
+      const cat = ext === '.sp' ? 'sp' : ext === '.inc' ? 'inc' : 'companion';
+      return { category: cat, targetRel: std, reason: '依標準目錄結構對應' };
+    }
+  }
+
+  if (ext === '.sp') {
+    return { category: 'sp', targetRel: `addons/sourcemod/scripting/${base}`, reason: '插件原始碼 (.sp)' };
+  }
+  if (ext === '.inc') {
+    return { category: 'inc', targetRel: `addons/sourcemod/scripting/include/${base}`, reason: '標頭檔 (.inc)' };
+  }
+
+  const text = file.text || '';
+  const baseNoExt = lowerBase.replace(/\.[^.]+$/, '');
+
+  // Match explicit references from .sp source code
+  if (ext === '.txt' && refs.gamedataNames.has(baseNoExt)) {
+    return { category: 'companion', targetRel: `addons/sourcemod/gamedata/${base}`, reason: '對應原始碼 LoadGameConfigFile()' };
+  }
+  if (ext === '.txt' && (refs.translationNames.has(lowerBase) || refs.translationNames.has(`${baseNoExt}.txt`))) {
+    return { category: 'companion', targetRel: `addons/sourcemod/translations/${base}`, reason: '對應原始碼 LoadTranslations()' };
+  }
+  for (const bp of refs.buildPaths) {
+    const bpLower = bp.toLowerCase();
+    if (path.posix.basename(bpLower) === lowerBase) {
+      if (bpLower.startsWith('data/') || bpLower.startsWith('configs/') || bpLower.startsWith('gamedata/') || bpLower.startsWith('translations/')) {
+        return { category: 'companion', targetRel: `addons/sourcemod/${bp}`, reason: '對應原始碼 BuildPath()' };
+      }
+      if (bpLower.startsWith('addons/sourcemod/') || bpLower.startsWith('cfg/sourcemod/')) {
+        return { category: 'companion', targetRel: bp, reason: '對應原始碼路徑參考' };
+      }
+    }
+  }
+
+  // Content & filename heuristics
+  if (/\.phrases\.txt$/i.test(lowerBase) || /^\s*"Phrases"\s*(\r?\n|\s)*\{/m.test(text)) {
+    return { category: 'companion', targetRel: `addons/sourcemod/translations/${base}`, reason: '偵測為翻譯檔（Phrases）' };
+  }
+  if (ext === '.txt' && (/gamedata/i.test(lowerBase) || /^\s*"Games"\s*(\r?\n|\s)*\{/m.test(text))) {
+    return { category: 'companion', targetRel: `addons/sourcemod/gamedata/${base}`, reason: '偵測為遊戲資料（Games）' };
+  }
+  if (ext === '.cfg') {
+    if (isCvarCfgContent(text)) {
+      return { category: 'companion', targetRel: `cfg/sourcemod/${base}`, reason: '偵測為 CVar 設定檔' };
+    }
+    return { category: 'companion', targetRel: `addons/sourcemod/configs/${base}`, reason: '偵測為插件設定檔' };
+  }
+
+  return { category: 'companion', targetRel: null, needsTarget: true, reason: '無法自動判斷落點，請手動選擇目標目錄' };
+}
+
+function parseSpIncludes(text) {
+  const required = new Set();
+  const optional = new Set();
+  const stripped = String(text || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\r\n]*/g, '');
+  const re = /^\s*#(include|tryinclude)\s*(?:<([^>\r\n]+)>|"([^"\r\n]+)")/gm;
+  let m;
+  while ((m = re.exec(stripped)) !== null) {
+    const directive = m[1];
+    const raw = (m[2] || m[3] || '').trim().replace(/\\/g, '/');
+    if (!raw) continue;
+    const isAngle = Boolean(m[2]);
+    const key = raw.replace(/\.inc$/i, '');
+    if (directive === 'tryinclude') optional.add(JSON.stringify({ name: key, isAngle }));
+    else required.add(JSON.stringify({ name: key, isAngle }));
+  }
+  return {
+    required: [...required].map((s) => JSON.parse(s)),
+    optional: [...optional].map((s) => JSON.parse(s)),
+  };
+}
+
+function extractSharedPluginFile(incText) {
+  if (!incText) return null;
+  const blockRe = /public\s+SharedPlugin\s+\w+\s*=\s*\{([\s\S]*?)\};/g;
+  let m;
+  while ((m = blockRe.exec(incText)) !== null) {
+    const fileMatch = /\bfile\s*=\s*"([^"\r\n]+)"/.exec(m[1]);
+    if (fileMatch) {
+      const f = fileMatch[1].trim().replace(/\\/g, '/');
+      if (f && /\.smx$/i.test(f)) return f;
+    }
+  }
+  return null;
+}
+
+function classifyIncDiff(oldText, newText) {
+  const diff = diffLines(oldText, newText);
+  if (!diff.changed) return { changed: false, reasons: [] };
+  const reasons = new Set();
+  for (const h of diff.hunks) {
+    if (h.type === ' ') continue;
+    const line = h.line;
+    if (/^\s*(?:static\s+)?stock\b/.test(line)) reasons.add('stock 函式變動（需重新編譯才會套用）');
+    else if (/^\s*native\b/.test(line)) reasons.add('native 介面簽章變動');
+    else if (/^\s*(?:enum|methodmap|typeset|functag|funcenum)\b/.test(line)) reasons.add('enum／型別定義變動');
+    else if (/^\s*#define\b/.test(line)) reasons.add('#define 常數變動');
+  }
+  if (reasons.size === 0) reasons.add('標頭檔內容已更新');
+  return { changed: true, reasons: [...reasons] };
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+function parseAlliedModdersHtml(html, { postId } = {}) {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const title = titleMatch ? decodeHtmlEntities(titleMatch[1]).replace(/\s*-\s*AlliedModders\s*$/i, '').trim() : '';
+
+  let scope = html;
+  if (postId) {
+    const idx = html.indexOf(`id="post${postId}"`);
+    if (idx >= 0) {
+      const nextIdx = html.indexOf('id="post', idx + 10);
+      scope = nextIdx > idx ? html.slice(idx, nextIdx) : html.slice(idx, idx + 80000);
+    }
+  } else {
+    // Limit to the first post block so we don't grab random attachments from replies on page 1
+    const firstPost = html.search(/id="post_message_\d+"/i);
+    if (firstPost >= 0) {
+      const secondPost = html.slice(firstPost + 20).search(/id="post_message_\d+"/i);
+      scope = secondPost >= 0 ? html.slice(firstPost, firstPost + 20 + secondPost) : html.slice(firstPost, firstPost + 80000);
+    }
+  }
+
+  const attachments = [];
+  const seenIds = new Set();
+  const attRe = /<a\b[^>]*href="([^"]*attachment\.php\?[^"]*attachmentid=(\d+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = attRe.exec(scope)) !== null) {
+    const attId = m[2];
+    if (seenIds.has(attId)) continue;
+    const rawHref = decodeHtmlEntities(m[1]).trim();
+    const label = decodeHtmlEntities(m[3].replace(/<[^>]+>/g, '')).trim();
+    if (!label || /get\s+plugin/i.test(label)) continue;
+    if (/\.smx$/i.test(label)) continue;
+    let url;
+    try {
+      url = new URL(rawHref, 'https://forums.alliedmods.net/').toString();
+    } catch {
+      continue;
+    }
+    seenIds.add(attId);
+    attachments.push({ id: attId, name: label, url });
+  }
+
+  const githubLinks = [];
+  const seenGh = new Set();
+  const ghRe = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s"'<>)]*)?/gi;
+  while ((m = ghRe.exec(scope)) !== null) {
+    const link = m[0].replace(/[.,;:]+$/, '');
+    if (!seenGh.has(link)) {
+      seenGh.add(link);
+      githubLinks.push(link);
+    }
+  }
+
+  return { title, attachments, githubLinks };
+}
+
+function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups, rcon, audit, fetchImpl, now }) {
+  const fetchFn = fetchImpl || global.fetch;
+  const nowFn = now || (() => Date.now());
+  const stagingRoot = path.join(paths.dataDir, 'plugin-install-staging');
+  const sessions = new Map();
+
+  async function safeFetchBuffer(rawUrl, { accept, maxBytes = MAX_DOWNLOAD_BYTES, maxRedirects = 5 } = {}) {
+    let current = rawUrl;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      assertAllowedUrl(current);
+      const headers = { 'user-agent': USER_AGENT };
+      if (accept) headers.accept = accept;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      let resp;
+      try {
+        resp = await fetchFn(current, { headers, redirect: 'manual', signal: controller.signal });
+      } catch (err) {
+        clearTimeout(timer);
+        throw new PanelError(`無法連線至來源（${err.message || '網路錯誤'}）。`, 'INSTALL_FETCH', 502);
+      }
+      clearTimeout(timer);
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('location') : null;
+        if (!loc) throw new PanelError('來源重導向缺少目標網址。', 'INSTALL_FETCH', 502);
+        current = new URL(loc, current).toString();
+        continue;
+      }
+      if (!resp.ok) {
+        throw new PanelError(`來源伺服器回應失敗（HTTP ${resp.status}）。`, 'INSTALL_FETCH', 502);
+      }
+      const lenHeader = resp.headers && typeof resp.headers.get === 'function' ? Number(resp.headers.get('content-length')) : 0;
+      if (lenHeader > maxBytes) {
+        throw new PanelError('來源檔案過大，已拒絕下載。', 'INSTALL_SIZE', 413);
+      }
+      const arr = await resp.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (buf.length > maxBytes) {
+        throw new PanelError('來源檔案過大，已拒絕下載。', 'INSTALL_SIZE', 413);
+      }
+      return { buf, finalUrl: current, contentType: resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '' };
+    }
+    throw new PanelError('來源重導向次數過多。', 'INSTALL_FETCH', 502);
+  }
+
+  async function safeFetchJson(rawUrl) {
+    const { buf } = await safeFetchBuffer(rawUrl, { accept: 'application/vnd.github+json', maxBytes: 4 * 1024 * 1024 });
+    try {
+      return JSON.parse(buf.toString('utf8'));
+    } catch {
+      throw new PanelError('來源回傳的 JSON 格式不正確。', 'INSTALL_FETCH', 502);
+    }
+  }
+
+  async function extractZipToRawFiles(zipBuf, { stripTopDir = false, subpath = '' } = {}) {
+    const tmpDir = path.join(stagingRoot, `unzip-${crypto.randomBytes(6).toString('hex')}`);
+    try {
+      const relList = await extractZipSafe(zipBuf, tmpDir);
+      const topPrefixes = new Set(relList.map((r) => r.split('/')[0]));
+      const shouldStripTop = stripTopDir || (topPrefixes.size === 1 && relList.every((r) => r.includes('/')));
+      const cleanSub = normalizePosix(subpath);
+      const rawFiles = [];
+      for (const rel of relList) {
+        let mapped = rel;
+        if (shouldStripTop) {
+          const idx = mapped.indexOf('/');
+          mapped = idx >= 0 ? mapped.slice(idx + 1) : mapped;
+        }
+        if (cleanSub) {
+          const lowerMapped = mapped.toLowerCase();
+          const lowerSub = `${cleanSub.toLowerCase()}/`;
+          if (lowerMapped === cleanSub.toLowerCase()) {
+            mapped = path.posix.basename(mapped);
+          } else if (lowerMapped.startsWith(lowerSub)) {
+            mapped = mapped.slice(lowerSub.length);
+          } else {
+            continue;
+          }
+        }
+        if (!mapped) continue;
+        const abs = path.join(tmpDir, ...rel.split('/'));
+        const buf = await fs.readFile(abs);
+        rawFiles.push({
+          sourceRel: mapped,
+          buf,
+          text: isTextBuffer(buf) ? buf.toString('utf8') : null,
+        });
+      }
+      return rawFiles;
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async function fetchFromSource(parsed) {
+    if (parsed.kind === 'github_raw' || parsed.kind === 'github_blob') {
+      const rawUrl = parsed.kind === 'github_raw'
+        ? parsed.url
+        : `https://raw.githubusercontent.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/${encodeURIComponent(parsed.ref)}/${parsed.filePath.split('/').map(encodeURIComponent).join('/')}`;
+      const { buf } = await safeFetchBuffer(rawUrl);
+      const base = path.posix.basename(parsed.filePath);
+      const rawFiles = /\.zip$/i.test(base)
+        ? await extractZipToRawFiles(buf)
+        : [{ sourceRel: base, buf, text: isTextBuffer(buf) ? buf.toString('utf8') : null }];
+      return {
+        sourceTitle: `${parsed.owner}/${parsed.repo} — ${base}`,
+        sourceMeta: { kind: parsed.kind, url: parsed.url, owner: parsed.owner, repo: parsed.repo, ref: parsed.ref },
+        githubLinks: [],
+        rawFiles,
+      };
+    }
+
+    if (parsed.kind === 'github_release') {
+      const apiUrl = parsed.tag
+        ? `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/tags/${encodeURIComponent(parsed.tag)}`
+        : `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/releases/latest`;
+      const rel = await safeFetchJson(apiUrl);
+      const zipAsset = Array.isArray(rel.assets)
+        ? rel.assets.find((a) => a && typeof a.name === 'string' && /\.zip$/i.test(a.name) && a.browser_download_url)
+        : null;
+      const downloadUrl = zipAsset ? zipAsset.browser_download_url : rel.zipball_url;
+      if (!downloadUrl) throw new PanelError('此 GitHub Release 沒有可下載的檔案。', 'INSTALL_FETCH', 404);
+      const { buf } = await safeFetchBuffer(downloadUrl);
+      const rawFiles = await extractZipToRawFiles(buf, { stripTopDir: !zipAsset });
+      return {
+        sourceTitle: `${parsed.owner}/${parsed.repo} ${rel.tag_name || ''}`.trim(),
+        sourceMeta: { kind: 'github_release', url: parsed.url, owner: parsed.owner, repo: parsed.repo, tag: rel.tag_name || null },
+        githubLinks: [],
+        rawFiles,
+      };
+    }
+
+    if (parsed.kind === 'github_repo' || parsed.kind === 'github_tree') {
+      let ref = parsed.ref;
+      if (!ref) {
+        const repoInfo = await safeFetchJson(`https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`);
+        ref = repoInfo.default_branch || 'main';
+      }
+      const zipUrl = `https://codeload.github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/zip/${encodeURIComponent(ref)}`;
+      const { buf } = await safeFetchBuffer(zipUrl);
+      const rawFiles = await extractZipToRawFiles(buf, { stripTopDir: true, subpath: parsed.subpath || '' });
+      if (rawFiles.length === 0) {
+        throw new PanelError('在指定的 GitHub 路徑下找不到任何檔案，請確認分支與資料夾路徑。', 'INSTALL_EMPTY', 404);
+      }
+      return {
+        sourceTitle: `${parsed.owner}/${parsed.repo}${parsed.subpath ? ` / ${parsed.subpath}` : ''}`,
+        sourceMeta: { kind: parsed.kind, url: parsed.url, owner: parsed.owner, repo: parsed.repo, ref, subpath: parsed.subpath || '' },
+        githubLinks: [],
+        rawFiles,
+      };
+    }
+
+    if (parsed.kind === 'alliedmodders') {
+      const { buf } = await safeFetchBuffer(parsed.url, { maxBytes: 4 * 1024 * 1024 });
+      const html = buf.toString('utf8');
+      const info = parseAlliedModdersHtml(html, { postId: parsed.postId });
+      if (info.attachments.length === 0) {
+        const hint = info.githubLinks.length > 0
+          ? `此主題未找到附件，但內文包含 GitHub 連結：${info.githubLinks[0]}`
+          : '此 AlliedModders 貼文未找到可下載的附件（僅提供 Get Plugin 或檔案托管於外部空間）。';
+        const err = new PanelError(hint, 'INSTALL_NO_ATTACHMENTS', 404);
+        err.details = { githubLinks: info.githubLinks };
+        throw err;
+      }
+      const rawFiles = [];
+      for (const att of info.attachments) {
+        const downloaded = await safeFetchBuffer(att.url);
+        if (/\.zip$/i.test(att.name)) {
+          const unpacked = await extractZipToRawFiles(downloaded.buf);
+          rawFiles.push(...unpacked);
+        } else {
+          rawFiles.push({
+            sourceRel: att.name,
+            buf: downloaded.buf,
+            text: isTextBuffer(downloaded.buf) ? downloaded.buf.toString('utf8') : null,
+          });
+        }
+      }
+      return {
+        sourceTitle: info.title || `AlliedModders #${parsed.threadId || parsed.postId}`,
+        sourceMeta: { kind: 'alliedmodders', url: parsed.url, threadId: parsed.threadId, postId: parsed.postId },
+        githubLinks: info.githubLinks,
+        rawFiles,
+      };
+    }
+
+    throw new PanelError('不支援的來源類型。', 'INSTALL_URL', 400);
+  }
+
+  async function readExistingTarget(targetRel) {
+    if (!targetRel) return null;
+    const abs = path.resolve(paths.gameDir, ...targetRel.split('/'));
+    if (!isInside(paths.gameDir, abs)) return null;
+    try {
+      const st = await fs.lstat(abs);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      const buf = await fs.readFile(abs);
+      return { abs, buf, text: isTextBuffer(buf) ? buf.toString('utf8') : null, hash: sha256(buf) };
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  async function buildSessionItems(rawFiles) {
+    const spFiles = rawFiles.filter((f) => /\.sp$/i.test(f.sourceRel));
+    const refs = extractSpReferences(spFiles);
+    const items = [];
+    for (let i = 0; i < rawFiles.length; i += 1) {
+      const f = rawFiles[i];
+      const cls = classifySingleFile(f, refs);
+      const id = `f${i + 1}`;
+      const newHash = sha256(f.buf);
+      let status = 'new';
+      let defaultSelected = false;
+      let hasDiff = false;
+      let existingText = null;
+
+      if (cls.category === 'ignored') {
+        status = 'ignored';
+        defaultSelected = false;
+      } else if (!cls.targetRel || cls.needsTarget) {
+        status = 'needs_target';
+        defaultSelected = false;
+      } else {
+        const existing = await readExistingTarget(cls.targetRel);
+        if (!existing) {
+          status = 'new';
+          defaultSelected = true;
+        } else if (existing.hash === newHash) {
+          status = 'identical';
+          defaultSelected = false;
+        } else {
+          status = 'overwrite';
+          const isProtected = USER_PROTECTED_PREFIXES.some((p) => cls.targetRel.toLowerCase().startsWith(p));
+          defaultSelected = !isProtected;
+          hasDiff = Boolean(f.text != null && existing.text != null);
+          existingText = existing.text;
+        }
+      }
+
+      const myinfo = cls.category === 'sp' && f.text ? parseMyInfo(f.text) : null;
+      items.push({
+        id,
+        sourceRel: normalizePosix(f.sourceRel),
+        baseName: path.posix.basename(normalizePosix(f.sourceRel)),
+        category: cls.category,
+        targetRel: cls.targetRel,
+        reason: cls.reason,
+        status,
+        selected: defaultSelected,
+        size: f.buf.length,
+        isText: f.text != null,
+        hasDiff,
+        myinfo: myinfo ? { name: myinfo.name, author: myinfo.author, version: myinfo.version, url: myinfo.url } : null,
+        buf: f.buf,
+        text: f.text,
+        existingText,
+      });
+    }
+    return items;
+  }
+
+  async function findLiveInclude(incName) {
+    const candidates = [
+      path.resolve(paths.includes, `${incName}.inc`),
+      path.resolve(paths.scripting, `${incName}.inc`),
+      path.resolve(paths.scripting, incName),
+    ];
+    for (const abs of candidates) {
+      if (!isInside(paths.gameDir, abs)) continue;
+      try {
+        const st = await fs.lstat(abs);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          const text = await fs.readFile(abs, 'utf8');
+          return { abs, text };
+        }
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+    }
+    return null;
+  }
+
+  async function checkPluginRuntimeStatus(smxName, selectedSpNames) {
+    const baseLower = path.posix.basename(smxName).toLowerCase();
+    if (selectedSpNames.has(baseLower.replace(/\.smx$/i, ''))) {
+      return { installed: true, enabled: true, bundled: true };
+    }
+    const list = await plugins.list();
+    for (const item of list.items || []) {
+      const b = path.posix.basename(item.binaryName).toLowerCase();
+      if (b === baseLower) {
+        return { installed: true, enabled: item.where === 'enabled', bundled: false };
+      }
+    }
+    return { installed: false, enabled: false, bundled: false };
+  }
+
+  async function analyzeDependencies(items) {
+    const selectedSps = items.filter((it) => it.selected && it.category === 'sp' && it.targetRel);
+    const selectedSpBases = new Set(selectedSps.map((it) => it.baseName.replace(/\.sp$/i, '').toLowerCase()));
+    const stagedIncs = new Map();
+    for (const it of items) {
+      if (it.selected && it.category === 'inc' && it.targetRel) {
+        const relUnderInc = it.targetRel.replace(/^addons\/sourcemod\/scripting\/include\//i, '').replace(/\.inc$/i, '').toLowerCase();
+        stagedIncs.set(relUnderInc, it);
+        stagedIncs.set(it.baseName.replace(/\.inc$/i, '').toLowerCase(), it);
+      }
+    }
+
+    const seen = new Map();
+    for (const sp of selectedSps) {
+      const parsed = parseSpIncludes(sp.text || '');
+      const entries = [
+        ...parsed.required.map((e) => ({ ...e, required: true })),
+        ...parsed.optional.map((e) => ({ ...e, required: false })),
+      ];
+      for (const entry of entries) {
+        const normKey = entry.name.toLowerCase();
+        if (seen.has(normKey)) {
+          if (entry.required) seen.get(normKey).required = true;
+          continue;
+        }
+        const stagedHit = stagedIncs.get(normKey);
+        const liveHit = stagedHit ? null : await findLiveInclude(entry.name);
+        const incText = stagedHit ? stagedHit.text : (liveHit ? liveHit.text : null);
+
+        if (!incText) {
+          seen.set(normKey, {
+            name: entry.name,
+            required: entry.required,
+            status: entry.required ? 'missing_inc' : 'optional_missing',
+            source: null,
+            runtimePlugin: null,
+            message: entry.required
+              ? `缺少必要標頭檔 ${entry.name}.inc（若此依賴本身為插件，請先導入該依賴插件與其 .sp/.smx）`
+              : `可選標頭檔 ${entry.name}.inc 未安裝（#tryinclude）`,
+          });
+          continue;
+        }
+
+        const sharedSmx = extractSharedPluginFile(incText);
+        if (sharedSmx) {
+          const rt = await checkPluginRuntimeStatus(sharedSmx, selectedSpBases);
+          if (!rt.installed || !rt.enabled) {
+            seen.set(normKey, {
+              name: entry.name,
+              required: entry.required,
+              status: entry.required ? 'missing_runtime_plugin' : 'optional_missing_runtime',
+              source: stagedHit ? 'staged' : 'local',
+              runtimePlugin: sharedSmx,
+              message: rt.installed
+                ? `${entry.name}.inc 需要執行期插件 ${sharedSmx}（目前已停用），建議先啟用或更新該依賴插件`
+                : `${entry.name}.inc 需要執行期插件 ${sharedSmx}，但伺服器尚未安裝，建議先導入該依賴插件`,
+            });
+            continue;
+          }
+        }
+
+        seen.set(normKey, {
+          name: entry.name,
+          required: entry.required,
+          status: 'ok',
+          source: stagedHit ? 'staged' : 'local',
+          runtimePlugin: sharedSmx || null,
+          message: stagedHit ? '本次來源已附帶' : '本機已安裝',
+        });
+      }
+    }
+
+    const list = [...seen.values()];
+    return {
+      items: list,
+      missingInc: list.filter((d) => d.status === 'missing_inc'),
+      missingRuntime: list.filter((d) => d.status === 'missing_runtime_plugin'),
+    };
+  }
+
+  async function analyzeIncImpact(items) {
+    const changedIncs = [];
+    for (const it of items) {
+      if (!it.selected || it.category !== 'inc' || it.status !== 'overwrite' || !it.targetRel) continue;
+      const diffInfo = classifyIncDiff(it.existingText || '', it.text || '');
+      if (!diffInfo.changed) continue;
+      const incName = it.targetRel
+        .replace(/^addons\/sourcemod\/scripting\/include\//i, '')
+        .replace(/\.inc$/i, '')
+        .toLowerCase();
+      changedIncs.push({ incName, baseName: it.baseName, reasons: diffInfo.reasons });
+    }
+    if (changedIncs.length === 0) return { changedIncs: [], affectedPlugins: [] };
+
+    const changedSet = new Set(changedIncs.map((c) => c.incName));
+    // Also check 1-level transitive includes in addons/sourcemod/scripting/include/
+    const transitiveMap = new Map();
+    try {
+      const incDirEntries = await fs.readdir(paths.includes, { withFileTypes: true });
+      for (const ent of incDirEntries) {
+        if (!ent.isFile() || !/\.inc$/i.test(ent.name)) continue;
+        const name = ent.name.replace(/\.inc$/i, '').toLowerCase();
+        if (changedSet.has(name)) continue;
+        const abs = path.join(paths.includes, ent.name);
+        const text = await fs.readFile(abs, 'utf8').catch(() => '');
+        const parsed = parseSpIncludes(text);
+        const hits = [...parsed.required, ...parsed.optional]
+          .map((e) => e.name.toLowerCase())
+          .filter((n) => changedSet.has(n));
+        if (hits.length > 0) transitiveMap.set(name, hits);
+      }
+    } catch {
+      // Ignore if include dir cannot be read
+    }
+
+    const selectedSpTargets = new Set(
+      items.filter((it) => it.selected && it.category === 'sp' && it.targetRel).map((it) => it.targetRel.toLowerCase()),
+    );
+    const list = await plugins.list();
+    const affectedPlugins = [];
+
+    for (const p of list.items || []) {
+      if (!p.sourceRel) continue;
+      const fullSpRel = `addons/sourcemod/scripting/${p.sourceRel}`.toLowerCase();
+      if (selectedSpTargets.has(fullSpRel)) continue;
+      const spAbs = path.resolve(paths.scripting, ...p.sourceRel.split('/'));
+      if (!isInside(paths.scripting, spAbs)) continue;
+      const spText = await fs.readFile(spAbs, 'utf8').catch(() => '');
+      if (!spText) continue;
+      const parsed = parseSpIncludes(spText);
+      const matchedIncs = new Set();
+      for (const e of [...parsed.required, ...parsed.optional]) {
+        const n = e.name.toLowerCase();
+        if (changedSet.has(n)) matchedIncs.add(n);
+        else if (transitiveMap.has(n)) {
+          for (const rootInc of transitiveMap.get(n)) matchedIncs.add(rootInc);
+        }
+      }
+      if (matchedIncs.size > 0) {
+        const reasons = new Set();
+        for (const ci of changedIncs) {
+          if (matchedIncs.has(ci.incName)) {
+            for (const r of ci.reasons) reasons.add(r);
+          }
+        }
+        affectedPlugins.push({
+          pluginRel: p.binaryName,
+          sourceRel: p.sourceRel,
+          enabled: p.where === 'enabled',
+          incNames: [...matchedIncs],
+          reasons: [...reasons],
+        });
+      }
+    }
+
+    return { changedIncs, affectedPlugins };
+  }
+
+  async function compileSession(session) {
+    const workDir = path.join(session.dir, 'work');
+    const workScripting = path.join(workDir, 'scripting');
+    const workInclude = path.join(workScripting, 'include');
+    const workOut = path.join(workDir, 'out');
+    await fs.rm(workDir, { recursive: true, force: true });
+    await fs.mkdir(workInclude, { recursive: true });
+    await fs.mkdir(workOut, { recursive: true });
+
+    const selectedIncs = session.items.filter((it) => it.selected && it.category === 'inc' && it.targetRel);
+    const selectedSps = session.items.filter((it) => it.selected && it.category === 'sp' && it.targetRel);
+
+    for (const inc of selectedIncs) {
+      const rel = inc.targetRel.replace(/^addons\/sourcemod\/scripting\//i, '');
+      const dest = path.resolve(workScripting, ...rel.split('/'));
+      if (!isInside(workScripting, dest)) continue;
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, inc.buf);
+    }
+
+    const results = [];
+    for (const sp of selectedSps) {
+      const rel = sp.targetRel.replace(/^addons\/sourcemod\/scripting\//i, '');
+      const dest = path.resolve(workScripting, ...rel.split('/'));
+      if (!isInside(workScripting, dest)) continue;
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, sp.buf);
+
+      const compiled = await compiler.compileStagedSource({
+        sourceAbs: dest,
+        extraIncludeDirs: [workInclude, workScripting],
+        outDir: workOut,
+      });
+      results.push({
+        id: sp.id,
+        sourceRel: sp.sourceRel,
+        targetRel: sp.targetRel,
+        smxName: compiled.outName,
+        ok: compiled.ok,
+        output: compiled.output,
+        stagedAbs: compiled.staged ? compiled.staged.abs : null,
+        stagedSize: compiled.staged ? compiled.staged.size : 0,
+      });
+    }
+
+    session.compileResults = results;
+    return results;
+  }
+
+  async function cleanupExpiredSessions() {
+    const cutoff = nowFn() - SESSION_TTL_MS;
+    for (const [id, sess] of sessions.entries()) {
+      if (sess.updatedAt < cutoff) {
+        sessions.delete(id);
+        await fs.rm(sess.dir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }
+
+  function serializeSession(session) {
+    const selectedItems = session.items.filter((it) => it.selected);
+    const unresolvedSelected = selectedItems.filter((it) => it.status === 'needs_target' || !it.targetRel);
+    const selectedSps = selectedItems.filter((it) => it.category === 'sp');
+    const compileResults = session.compileResults || [];
+    const allCompiledOk = selectedSps.length === 0 || (
+      compileResults.length === selectedSps.length && compileResults.every((r) => r.ok)
+    );
+    const hasMissingInc = session.dependencies && session.dependencies.missingInc.length > 0;
+    const canDeploy = selectedItems.length > 0 && unresolvedSelected.length === 0 && !hasMissingInc && allCompiledOk;
+
+    return {
+      sessionId: session.id,
+      sourceTitle: session.sourceTitle,
+      sourceMeta: session.sourceMeta,
+      githubLinks: session.githubLinks || [],
+      targetDirOptions: TARGET_DIR_OPTIONS,
+      items: session.items.map((it) => ({
+        id: it.id,
+        sourceRel: it.sourceRel,
+        baseName: it.baseName,
+        category: it.category,
+        targetRel: it.targetRel,
+        reason: it.reason,
+        status: it.status,
+        selected: it.selected,
+        size: it.size,
+        isText: it.isText,
+        hasDiff: it.hasDiff,
+        myinfo: it.myinfo,
+      })),
+      dependencies: session.dependencies,
+      incImpact: session.incImpact,
+      compileResults: compileResults.map((r) => ({
+        id: r.id,
+        sourceRel: r.sourceRel,
+        targetRel: r.targetRel,
+        smxName: r.smxName,
+        ok: r.ok,
+        output: r.output,
+        stagedSize: r.stagedSize,
+      })),
+      canDeploy,
+      deployBlockReasons: [
+        ...(selectedItems.length === 0 ? ['尚未勾選任何要部署的檔案'] : []),
+        ...(unresolvedSelected.length > 0 ? ['有已勾選的檔案尚未指定目標目錄'] : []),
+        ...(hasMissingInc ? ['缺少必要依賴標頭檔（.inc），請先安裝缺少的依賴插件'] : []),
+        ...(!allCompiledOk ? ['有 .sp 原始碼編譯失敗，請先檢視編譯輸出'] : []),
+      ],
+    };
+  }
+
+  async function createSessionFromRaw({ sourceTitle, sourceMeta, githubLinks, rawFiles }) {
+    await cleanupExpiredSessions();
+    const id = crypto.randomBytes(10).toString('hex');
+    const dir = path.join(stagingRoot, id);
+    await fs.mkdir(dir, { recursive: true });
+    const items = await buildSessionItems(rawFiles);
+    const session = {
+      id,
+      dir,
+      createdAt: nowFn(),
+      updatedAt: nowFn(),
+      sourceTitle,
+      sourceMeta,
+      githubLinks: githubLinks || [],
+      items,
+      dependencies: null,
+      incImpact: null,
+      compileResults: [],
+    };
+    session.dependencies = await analyzeDependencies(session.items);
+    session.incImpact = await analyzeIncImpact(session.items);
+    await compileSession(session);
+    sessions.set(id, session);
+    return serializeSession(session);
+  }
+
+  async function stageUrl(rawUrl) {
+    const parsed = parseSourceUrl(rawUrl);
+    const fetched = await fetchFromSource(parsed);
+    return createSessionFromRaw(fetched);
+  }
+
+  async function stageUpload(files) {
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new PanelError('請選擇至少一個檔案。', 'INSTALL_UPLOAD', 400);
+    }
+    if (files.length > MAX_UPLOAD_FILES) {
+      throw new PanelError(`單次最多上傳 ${MAX_UPLOAD_FILES} 個檔案。`, 'INSTALL_UPLOAD', 400);
+    }
+    const rawFiles = [];
+    for (const f of files) {
+      if (!f || typeof f.name !== 'string' || typeof f.base64 !== 'string') {
+        throw new PanelError('上傳檔案格式不正確。', 'INSTALL_UPLOAD', 400);
+      }
+      const cleanName = normalizePosix(f.name);
+      if (!cleanName || cleanName.includes('..')) {
+        throw new PanelError('上傳檔名不合法。', 'INSTALL_UPLOAD', 400);
+      }
+      const buf = Buffer.from(f.base64, 'base64');
+      if (buf.length > MAX_DOWNLOAD_BYTES) {
+        throw new PanelError(`檔案 ${cleanName} 超過大小上限。`, 'INSTALL_SIZE', 413);
+      }
+      if (/\.zip$/i.test(cleanName)) {
+        const unpacked = await extractZipToRawFiles(buf);
+        rawFiles.push(...unpacked);
+      } else {
+        rawFiles.push({
+          sourceRel: cleanName,
+          buf,
+          text: isTextBuffer(buf) ? buf.toString('utf8') : null,
+        });
+      }
+    }
+    if (rawFiles.length === 0) {
+      throw new PanelError('上傳的內容中找不到任何檔案。', 'INSTALL_EMPTY', 400);
+    }
+    return createSessionFromRaw({
+      sourceTitle: files.length === 1 ? files[0].name : `手動上傳（${files.length} 個檔案）`,
+      sourceMeta: { kind: 'upload', fileCount: files.length },
+      githubLinks: [],
+      rawFiles,
+    });
+  }
+
+  function getSessionOrThrow(sessionId) {
+    if (typeof sessionId !== 'string' || !/^[a-f0-9]{20}$/.test(sessionId)) {
+      throw new PanelError('找不到安裝暫存工作階段，請重新擷取來源。', 'INSTALL_SESSION', 404);
+    }
+    const session = sessions.get(sessionId);
+    if (!session) {
+      throw new PanelError('安裝暫存工作階段已過期或不存在，請重新擷取來源。', 'INSTALL_SESSION', 404);
+    }
+    session.updatedAt = nowFn();
+    return session;
+  }
+
+  async function updateSessionPlan(sessionId, updates) {
+    const session = getSessionOrThrow(sessionId);
+    if (Array.isArray(updates)) {
+      const byId = new Map(session.items.map((it) => [it.id, it]));
+      for (const u of updates) {
+        const it = byId.get(u && u.id);
+        if (!it || it.category === 'ignored') continue;
+        if (typeof u.targetDir === 'string' && u.targetDir.trim()) {
+          const targetRel = assertSafeTargetRel(`${normalizePosix(u.targetDir)}/${it.baseName}`);
+          it.targetRel = targetRel;
+          const existing = await readExistingTarget(targetRel);
+          const newHash = sha256(it.buf);
+          if (!existing) {
+            it.status = 'new';
+            it.hasDiff = false;
+            it.existingText = null;
+          } else if (existing.hash === newHash) {
+            it.status = 'identical';
+            it.hasDiff = false;
+            it.existingText = existing.text;
+          } else {
+            it.status = 'overwrite';
+            it.hasDiff = Boolean(it.text != null && existing.text != null);
+            it.existingText = existing.text;
+          }
+        }
+        if (typeof u.selected === 'boolean') {
+          it.selected = u.selected;
+        }
+      }
+    }
+    session.dependencies = await analyzeDependencies(session.items);
+    session.incImpact = await analyzeIncImpact(session.items);
+    await compileSession(session);
+    return serializeSession(session);
+  }
+
+  async function getSessionDiff(sessionId, itemId) {
+    const session = getSessionOrThrow(sessionId);
+    const it = session.items.find((x) => x.id === itemId);
+    if (!it) throw new PanelError('找不到指定檔案。', 'NOT_FOUND', 404);
+    if (!it.isText || it.existingText == null) {
+      return { targetRel: it.targetRel, diff: { tooLarge: false, changed: false, lines: [], truncated: false } };
+    }
+    return { targetRel: it.targetRel, diff: formatDiff(it.existingText, it.text) };
+  }
+
+  async function applySession(sessionId, { user }) {
+    const session = getSessionOrThrow(sessionId);
+    const selectedItems = session.items.filter((it) => it.selected && it.category !== 'ignored');
+    if (selectedItems.length === 0) {
+      throw new PanelError('請至少勾選一個要部署的檔案。', 'INSTALL_EMPTY', 400);
+    }
+    for (const it of selectedItems) {
+      if (!it.targetRel || it.status === 'needs_target') {
+        throw new PanelError(`檔案 ${it.sourceRel} 尚未指定目標目錄。`, 'INSTALL_PATH', 400);
+      }
+      assertSafeTargetRel(it.targetRel);
+    }
+    if (session.dependencies && session.dependencies.missingInc.length > 0) {
+      throw new PanelError('缺少必要依賴標頭檔（.inc），請先安裝缺少的依賴插件。', 'INSTALL_DEPS', 400);
+    }
+
+    // Always ensure compile results match current selection
+    const compileResults = await compileSession(session);
+    const failed = compileResults.filter((r) => !r.ok);
+    if (failed.length > 0) {
+      throw new PanelError(`編譯失敗（${failed.map((f) => f.sourceRel).join(', ')}），已中止部署。`, 'INSTALL_COMPILE', 400);
+    }
+
+    const filesWritten = [];
+    const backupsCreated = [];
+    const gamedataUpdated = [];
+    const linkableExtras = [];
+
+    for (const it of selectedItems) {
+      const targetRel = assertSafeTargetRel(it.targetRel);
+      const destAbs = path.resolve(paths.gameDir, ...targetRel.split('/'));
+      if (!isInside(paths.gameDir, destAbs)) {
+        throw new PanelError('目標路徑超出遊戲目錄。', 'PATH_ESCAPE', 400);
+      }
+      await fs.mkdir(path.dirname(destAbs), { recursive: true });
+      let existingStat = null;
+      try {
+        existingStat = await fs.lstat(destAbs);
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      if (existingStat) {
+        if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+          throw new PanelError(`目標位置不是一般檔案：${targetRel}`, 'INSTALL_PATH', 400);
+        }
+        const bk = await backups.add({
+          kind: 'plugin-install',
+          gameRel: targetRel,
+          user,
+          sourceAbs: destAbs,
+        });
+        if (bk) backupsCreated.push({ id: bk.id, gameRel: targetRel });
+      }
+      await atomicWrite(destAbs, it.buf);
+      filesWritten.push(targetRel);
+      if (targetRel.toLowerCase().startsWith('addons/sourcemod/gamedata/')) {
+        gamedataUpdated.push(targetRel);
+      }
+      if (isAllowedPluginExtraRel(targetRel)) {
+        linkableExtras.push(targetRel);
+      }
+    }
+
+    // Deploy compiled .smx files
+    const deployedPlugins = [];
+    const reloadResults = [];
+    for (const comp of compileResults) {
+      if (!comp.stagedAbs) continue;
+      const destRel = `addons/sourcemod/plugins/${comp.smxName}`;
+      const destAbs = path.resolve(paths.plugins, comp.smxName);
+      if (!isInside(paths.plugins, destAbs)) {
+        throw new PanelError('插件輸出路徑不合法。', 'PATH_ESCAPE', 400);
+      }
+      await fs.mkdir(path.dirname(destAbs), { recursive: true });
+      let existedBefore = false;
+      try {
+        const st = await fs.lstat(destAbs);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          throw new PanelError(`目標插件不是一般檔案：${destRel}`, 'INSTALL_PATH', 400);
+        }
+        existedBefore = true;
+        const bk = await backups.add({
+          kind: 'plugin-deploy',
+          gameRel: destRel,
+          user,
+          sourceAbs: destAbs,
+        });
+        if (bk) backupsCreated.push({ id: bk.id, gameRel: destRel });
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      await fs.copyFile(comp.stagedAbs, destAbs);
+      deployedPlugins.push(comp.smxName);
+      filesWritten.push(destRel);
+
+      if (rcon) {
+        const action = existedBefore ? 'reload' : 'load';
+        const cmd = buildPluginCommand(action, comp.smxName);
+        try {
+          const out = await rcon.exec(cmd);
+          reloadResults.push({ plugin: comp.smxName, action, ok: true, output: out || '' });
+        } catch (err) {
+          reloadResults.push({ plugin: comp.smxName, action, ok: false, error: err.message || 'RCON 無法連線' });
+        }
+      }
+    }
+
+    // Auto-link companion data/configs files to primary deployed plugin
+    if (pluginFiles && deployedPlugins.length === 1 && linkableExtras.length > 0) {
+      try {
+        await pluginFiles.linkMany(deployedPlugins[0], linkableExtras, user);
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    const affectedPlugins = (session.incImpact && session.incImpact.affectedPlugins) || [];
+    const sourceSummary = {
+      title: session.sourceTitle,
+      kind: session.sourceMeta && session.sourceMeta.kind,
+      url: session.sourceMeta && session.sourceMeta.url,
+    };
+
+    sessions.delete(sessionId);
+    await fs.rm(session.dir, { recursive: true, force: true }).catch(() => {});
+
+    if (audit) {
+      await audit.write({
+        user,
+        action: 'plugin.install',
+        ok: true,
+        detail: {
+          source: sourceSummary.kind || 'unknown',
+          url: sourceSummary.url || null,
+          plugins: deployedPlugins,
+          filesCount: filesWritten.length,
+          backupsCount: backupsCreated.length,
+        },
+      });
+    }
+
+    return {
+      ok: true,
+      deployedPlugins,
+      filesWritten,
+      backupsCreated,
+      reloadResults,
+      gamedataUpdated,
+      affectedPlugins,
+    };
+  }
+
+  async function discardSession(sessionId) {
+    const sess = sessions.get(sessionId);
+    if (!sess) return;
+    sessions.delete(sessionId);
+    await fs.rm(sess.dir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  async function recompileBatch(pluginRels, { user }) {
+    if (!Array.isArray(pluginRels) || pluginRels.length === 0) {
+      throw new PanelError('請選擇至少一個要重新編譯的插件。', 'RECOMPILE_EMPTY', 400);
+    }
+    const unique = [...new Set(pluginRels.map((p) => String(p || '').trim()).filter(Boolean))].slice(0, 50);
+    const list = await plugins.list();
+    const byName = new Map((list.items || []).map((p) => [p.binaryName, p]));
+    const results = [];
+
+    for (const rel of unique) {
+      const entry = byName.get(rel);
+      if (!entry || !entry.sourceRel) {
+        results.push({ plugin: rel, ok: false, error: '找不到對應的 .sp 原始碼。' });
+        continue;
+      }
+      const comp = await compiler.compile(entry.sourceRel);
+      if (!comp.ok) {
+        results.push({ plugin: rel, ok: false, output: comp.output, error: '編譯失敗，已保留原本的 .smx。' });
+        continue;
+      }
+      await plugins.deploy({ name: rel, stagedName: comp.outName, user, backups });
+      let reloadOk = null;
+      let reloadError = null;
+      if (rcon && entry.where === 'enabled') {
+        try {
+          await rcon.exec(buildPluginCommand('reload', rel));
+          reloadOk = true;
+        } catch (err) {
+          reloadOk = false;
+          reloadError = err.message || 'RCON 無法連線';
+        }
+      }
+      results.push({ plugin: rel, ok: true, output: comp.output, reloadOk, reloadError });
+    }
+
+    if (audit) {
+      await audit.write({
+        user,
+        action: 'plugin.recompile_batch',
+        ok: results.every((r) => r.ok),
+        detail: {
+          total: results.length,
+          succeeded: results.filter((r) => r.ok).length,
+          failed: results.filter((r) => !r.ok).map((r) => r.plugin),
+        },
+      });
+    }
+    return { ok: true, results };
+  }
+
+  return {
+    stageUrl,
+    stageUpload,
+    updateSessionPlan,
+    getSessionDiff,
+    applySession,
+    discardSession,
+    recompileBatch,
+  };
+}
+
+module.exports = {
+  createPluginInstaller,
+  parseSourceUrl,
+  parseAlliedModdersHtml,
+  classifySingleFile,
+  parseSpIncludes,
+  extractSharedPluginFile,
+  classifyIncDiff,
+  assertSafeTargetRel,
+  TARGET_DIR_OPTIONS,
+};

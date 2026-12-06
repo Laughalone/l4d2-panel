@@ -983,3 +983,56 @@ dialog form { display: grid; gap: 10px; }
   .file-layout { grid-template-columns: 280px 1fr; align-items: start; }
   .log-layout { grid-template-columns: 340px 1fr; align-items: start; }
 }
+
+.install-dialog { width: min(920px, calc(100% - 24px)); max-height: 90vh; overflow-y: auto; }
+.install-wrap { display: grid; gap: 12px; }
+.install-url-row input { flex: 1 1 320px; width: auto; }
+.install-url-row button { flex: 0 0 auto; }
+.install-upload-box {
+  padding: 12px;
+  background: #10150e;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+}
+.install-upload-box input[type="file"] { flex: 1 1 240px; width: auto; padding: 6px; }
+.install-section { display: grid; gap: 8px; }
+.install-section h4 { margin: 0; font-size: 0.96rem; color: var(--accent-2); }
+.install-files-table { width: 100%; min-width: 640px; }
+.install-files-table td, .install-files-table th { vertical-align: middle; }
+.install-files-table input[type="checkbox"] { width: auto; min-height: 0; }
+.install-files-table select { min-height: 34px; padding: 4px 8px; font-size: 0.84rem; }
+.install-dep-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #10150e;
+  border: 1px solid var(--line);
+}
+.install-dep-row.bad { border-color: var(--danger); background: rgba(239, 116, 100, 0.12); }
+.install-dep-row.warn { border-color: var(--warn); background: rgba(230, 177, 90, 0.12); }
+.install-compile-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #10150e;
+  border: 1px solid var(--line);
+  display: grid;
+  gap: 6px;
+}
+.install-compile-item pre { margin: 0; max-height: 220px; }
+.install-resume-bar { margin: 0; }
+.install-recompile-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #10150e;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}

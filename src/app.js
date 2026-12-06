@@ -10,6 +10,7 @@ const { listMaps, resolveOfficialMap } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
 const { registerPluginDetailRoutes } = require('./plugin-routes');
+const { registerPluginInstallerRoutes } = require('./plugin-installer-routes');
 const { registerWorkshopRoutes } = require('./workshop-routes');
 const {
   parseUserId,
@@ -74,6 +75,7 @@ function createApp(ctx) {
   app.set('trust proxy', false);
   app.set('etag', false);
   app.use(securityHeaders);
+  app.use('/api/plugins/install/stage-upload', express.json({ limit: '16mb' }));
   app.use(express.json({ limit: '1500kb' }));
   app.use((req, res, next) => {
     req.cookies = readCookies(req.headers.cookie);
@@ -643,6 +645,7 @@ function createApp(ctx) {
     res.json({ ok: true, ...(await ctx.plugins.list()) });
   }));
   registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm, requireFileOwner });
+  registerPluginInstallerRoutes(api, ctx, { record, wrap });
   if (ctx.workshop) {
     registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requireWorkshopOwner });
   }

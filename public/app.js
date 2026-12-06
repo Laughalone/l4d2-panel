@@ -848,6 +848,8 @@
       editor.readOnly = readOnly;
     }
     applyPluginFileEditorPermissions();
+    const installOpenBtn = $('pluginInstallOpenBtn');
+    if (installOpenBtn) installOpenBtn.hidden = !owner;
   }
 
   function clearSessionState() {
@@ -1625,6 +1627,10 @@
     const reloadBtn = $('pluginDetailReloadBtn');
     if (reloadBtn) {
       reloadBtn.hidden = item.where !== 'enabled';
+    }
+    const updateSrcBtn = $('pluginUpdateFromSourceBtn');
+    if (updateSrcBtn) {
+      updateSrcBtn.hidden = !canEditFiles();
     }
   }
 
@@ -6948,6 +6954,640 @@
     }
     showPublic();
     openLoginModal();
+  }
+
+
+  // --- Plugin Installer / Updater Wizard (Phase 1) ---
+  const installState = {
+    session: null,
+    busy: false,
+    pendingResumeUrl: '',
+  };
+
+  function installShowError(msg, githubLinks) {
+    const errEl = $('pluginInstallError');
+    const hintsEl = $('pluginInstallGhHints');
+    if (errEl) {
+      errEl.textContent = msg || '';
+      errEl.hidden = !msg;
+    }
+    if (hintsEl) {
+      hintsEl.replaceChildren();
+      const links = Array.isArray(githubLinks) ? githubLinks : [];
+      hintsEl.hidden = links.length === 0;
+      for (const link of links) {
+        const row = document.createElement('div');
+        row.className = 'row wrap';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ghost small-btn';
+        btn.textContent = `改用此 GitHub 連結：${link}`;
+        btn.addEventListener('click', () => {
+          $('pluginInstallUrl').value = link;
+          runInstallStageUrl(link);
+        });
+        row.appendChild(btn);
+        hintsEl.appendChild(row);
+      }
+    }
+  }
+
+  function updateInstallResumeBar() {
+    const bar = $('pluginInstallResumeBar');
+    const text = $('pluginInstallResumeText');
+    const doneBtn = $('pluginInstallDoneResumeBtn');
+    const hasPending = Boolean(installState.pendingResumeUrl);
+    if (bar) bar.hidden = !hasPending;
+    if (text) text.textContent = hasPending ? `原待安裝來源：${installState.pendingResumeUrl}` : '';
+    if (doneBtn) doneBtn.hidden = !hasPending;
+  }
+
+  function setInstallStep(step) {
+    $('pluginInstallStep1').hidden = step !== 1;
+    $('pluginInstallStep2').hidden = step !== 2;
+    $('pluginInstallStep3').hidden = step !== 3;
+  }
+
+  function discardInstallSessionSilent() {
+    const sid = installState.session && installState.session.sessionId;
+    installState.session = null;
+    if (sid) {
+      api('/api/plugins/install/discard', { method: 'POST', body: { sessionId: sid } }).catch(() => {});
+    }
+  }
+
+  function openPluginInstallDialog(prefillUrl = '') {
+    if (!canEditFiles()) return;
+    discardInstallSessionSilent();
+    installShowError('');
+    $('pluginInstallDiffBox').hidden = true;
+    if (prefillUrl) $('pluginInstallUrl').value = prefillUrl;
+    updateInstallResumeBar();
+    setInstallStep(1);
+    const dlg = $('pluginInstallDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+  }
+
+  function statusBadgeInfo(status) {
+    switch (status) {
+      case 'new': return ['新增', 'ok'];
+      case 'overwrite': return ['覆寫', 'warn'];
+      case 'identical': return ['相同', 'muted'];
+      case 'needs_target': return ['待指定', 'bad'];
+      default: return ['略過', 'muted'];
+    }
+  }
+
+  function renderInstallSession(sess) {
+    installState.session = sess;
+    $('pluginInstallSourceTitle').textContent = sess.sourceTitle || '插件來源';
+    const metaParts = [];
+    if (sess.sourceMeta && sess.sourceMeta.url) metaParts.push(sess.sourceMeta.url);
+    $('pluginInstallSourceMeta').textContent = metaParts.join(' · ');
+
+    // 1. Two-layer Dependencies
+    const depsBox = $('pluginInstallDepsBox');
+    depsBox.replaceChildren();
+    const depItems = (sess.dependencies && sess.dependencies.items) || [];
+    const problemDeps = depItems.filter((d) => d.status === 'missing_inc' || d.status === 'missing_runtime_plugin');
+    if (depItems.length > 0) {
+      depsBox.hidden = false;
+      for (const dep of problemDeps) {
+        const row = document.createElement('div');
+        row.className = `install-dep-row ${dep.status === 'missing_inc' ? 'bad' : 'warn'}`;
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = dep.message;
+        row.appendChild(msgSpan);
+        if (sess.sourceMeta && sess.sourceMeta.url) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ghost small-btn';
+          btn.textContent = '暫存目前網址，先安裝依賴';
+          btn.addEventListener('click', () => {
+            installState.pendingResumeUrl = sess.sourceMeta.url;
+            discardInstallSessionSilent();
+            $('pluginInstallUrl').value = '';
+            installShowError('');
+            updateInstallResumeBar();
+            setInstallStep(1);
+            $('pluginInstallUrl').focus();
+          });
+          row.appendChild(btn);
+        }
+        depsBox.appendChild(row);
+      }
+      const okDeps = depItems.filter((d) => d.status === 'ok' || d.status === 'optional_missing');
+      if (okDeps.length > 0) {
+        const badgeRow = document.createElement('div');
+        badgeRow.className = 'row wrap';
+        const label = document.createElement('span');
+        label.className = 'muted small';
+        label.textContent = '偵測到的依賴：';
+        badgeRow.appendChild(label);
+        for (const d of okDeps) {
+          const b = document.createElement('span');
+          b.className = d.status === 'ok' ? 'badge ok' : 'badge muted';
+          b.textContent = d.status === 'ok'
+            ? `${d.name}（${d.source === 'staged' ? '本次附帶' : '已安裝'}）`
+            : `${d.name}（可選未裝）`;
+          badgeRow.appendChild(b);
+        }
+        depsBox.appendChild(badgeRow);
+      }
+    } else {
+      depsBox.hidden = true;
+    }
+
+    // 2. .inc Impact Warning
+    const impactBox = $('pluginInstallImpactBox');
+    impactBox.replaceChildren();
+    const affected = (sess.incImpact && sess.incImpact.affectedPlugins) || [];
+    if (affected.length > 0) {
+      impactBox.hidden = false;
+      const p = document.createElement('p');
+      const incList = (sess.incImpact.changedIncs || []).map((c) => c.baseName).join('、');
+      p.textContent = `本次更新會修改標頭檔（${incList}），目前共有 ${affected.length} 個既有插件引用此依賴，部署完成後建議一併重新編譯：`;
+      impactBox.appendChild(p);
+      const listLine = document.createElement('div');
+      listLine.className = 'row wrap';
+      for (const ap of affected) {
+        const b = document.createElement('span');
+        b.className = 'badge warn';
+        b.textContent = ap.pluginRel;
+        b.title = (ap.reasons || []).join('；');
+        listLine.appendChild(b);
+      }
+      impactBox.appendChild(listLine);
+    } else {
+      impactBox.hidden = true;
+    }
+
+    // 3. Files table
+    const tbody = $('pluginInstallFilesBody');
+    tbody.replaceChildren();
+    const dirOptions = sess.targetDirOptions || [];
+    for (const item of sess.items || []) {
+      const tr = document.createElement('tr');
+
+      const tdCheck = document.createElement('td');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(item.selected);
+      cb.disabled = item.category === 'ignored' || installState.busy;
+      cb.addEventListener('change', () => {
+        updateInstallPlan([{ id: item.id, selected: cb.checked }]);
+      });
+      tdCheck.appendChild(cb);
+      tr.appendChild(tdCheck);
+
+      const tdSrc = document.createElement('td');
+      const srcName = document.createElement('div');
+      srcName.className = 'mono';
+      srcName.textContent = item.sourceRel;
+      tdSrc.appendChild(srcName);
+      if (item.reason) {
+        const r = document.createElement('div');
+        r.className = 'muted small';
+        r.textContent = item.reason;
+        tdSrc.appendChild(r);
+      }
+      tr.appendChild(tdSrc);
+
+      const tdTarget = document.createElement('td');
+      if (item.category === 'ignored') {
+        const dash = document.createElement('span');
+        dash.className = 'muted small';
+        dash.textContent = '—';
+        tdTarget.appendChild(dash);
+      } else if (item.status === 'needs_target' || item.category === 'companion') {
+        const currentDir = item.targetRel ? item.targetRel.slice(0, item.targetRel.lastIndexOf('/')) : '';
+        const sel = document.createElement('select');
+        sel.disabled = installState.busy;
+        if (!currentDir) {
+          const opt0 = document.createElement('option');
+          opt0.value = '';
+          opt0.textContent = '請選擇目標目錄…';
+          sel.appendChild(opt0);
+        }
+        const knownDirs = new Set(dirOptions.map((o) => o.value));
+        if (currentDir && !knownDirs.has(currentDir)) {
+          const customOpt = document.createElement('option');
+          customOpt.value = currentDir;
+          customOpt.textContent = currentDir;
+          sel.appendChild(customOpt);
+        }
+        for (const o of dirOptions) {
+          const opt = document.createElement('option');
+          opt.value = o.value;
+          opt.textContent = o.label;
+          sel.appendChild(opt);
+        }
+        sel.value = currentDir;
+        sel.addEventListener('change', () => {
+          if (!sel.value) return;
+          updateInstallPlan([{ id: item.id, targetDir: sel.value, selected: true }]);
+        });
+        tdTarget.appendChild(sel);
+        if (item.targetRel) {
+          const sub = document.createElement('div');
+          sub.className = 'muted small mono';
+          sub.textContent = item.targetRel;
+          tdTarget.appendChild(sub);
+        }
+      } else {
+        const tgt = document.createElement('span');
+        tgt.className = 'mono small';
+        tgt.textContent = item.targetRel || '—';
+        tdTarget.appendChild(tgt);
+      }
+      tr.appendChild(tdTarget);
+
+      const tdStatus = document.createElement('td');
+      const [label, kind] = statusBadgeInfo(item.status);
+      const badge = document.createElement('span');
+      badge.className = `badge ${kind}`;
+      badge.textContent = label;
+      tdStatus.appendChild(badge);
+      tr.appendChild(tdStatus);
+
+      const tdDiff = document.createElement('td');
+      if (item.hasDiff) {
+        const diffBtn = document.createElement('button');
+        diffBtn.type = 'button';
+        diffBtn.className = 'ghost small-btn';
+        diffBtn.textContent = '檢視 Diff';
+        diffBtn.addEventListener('click', () => loadInstallItemDiff(item.id));
+        tdDiff.appendChild(diffBtn);
+      } else {
+        const dash = document.createElement('span');
+        dash.className = 'muted small';
+        dash.textContent = '—';
+        tdDiff.appendChild(dash);
+      }
+      tr.appendChild(tdDiff);
+
+      tbody.appendChild(tr);
+    }
+
+    // 4. Dry-run compile results
+    const compBox = $('pluginInstallCompileBox');
+    const compList = $('pluginInstallCompileList');
+    compList.replaceChildren();
+    const compiles = sess.compileResults || [];
+    compBox.hidden = compiles.length === 0;
+    for (const c of compiles) {
+      const card = document.createElement('div');
+      card.className = 'install-compile-item';
+      const head = document.createElement('div');
+      head.className = 'row wrap';
+      const b = document.createElement('span');
+      b.className = c.ok ? 'badge ok' : 'badge bad';
+      b.textContent = c.ok ? '編譯成功' : '編譯失敗';
+      const name = document.createElement('strong');
+      name.className = 'mono small';
+      name.textContent = `${c.sourceRel} → ${c.smxName}`;
+      head.append(b, name);
+      card.appendChild(head);
+      if (c.output) {
+        const pre = document.createElement('pre');
+        pre.className = 'terminal';
+        pre.textContent = c.output;
+        card.appendChild(pre);
+      }
+      compList.appendChild(card);
+    }
+
+    // 5. Block reasons & Apply button
+    const blockBanner = $('pluginInstallBlockBanner');
+    const reasons = sess.deployBlockReasons || [];
+    if (reasons.length > 0) {
+      blockBanner.hidden = false;
+      blockBanner.textContent = reasons.join('；');
+    } else {
+      blockBanner.hidden = true;
+      blockBanner.textContent = '';
+    }
+    $('pluginInstallApplyBtn').disabled = !sess.canDeploy || installState.busy;
+  }
+
+  async function runInstallStageUrl(rawUrl) {
+    const url = String(rawUrl || '').trim();
+    if (!url) {
+      installShowError('請輸入 GitHub 或 AlliedModders 網址。');
+      return;
+    }
+    installState.busy = true;
+    installShowError('');
+    const btn = $('pluginInstallFetchBtn');
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '擷取與試編譯中…';
+    try {
+      const data = await api('/api/plugins/install/stage-url', { method: 'POST', body: { url } });
+      renderInstallSession(data);
+      setInstallStep(2);
+    } catch (err) {
+      installShowError(err.message, err.details && err.details.githubLinks);
+    } finally {
+      installState.busy = false;
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const str = String(reader.result || '');
+        const idx = str.indexOf(',');
+        resolve(idx >= 0 ? str.slice(idx + 1) : str);
+      };
+      reader.onerror = () => reject(new Error(`無法讀取檔案 ${file.name}`));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function runInstallStageUpload() {
+    const input = $('pluginInstallUploadInput');
+    const fileList = input && input.files ? Array.from(input.files) : [];
+    if (fileList.length === 0) {
+      installShowError('請先選擇要上傳的檔案或 .zip。');
+      return;
+    }
+    installState.busy = true;
+    installShowError('');
+    const btn = $('pluginInstallUploadBtn');
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '上傳與試編譯中…';
+    try {
+      const files = [];
+      for (const f of fileList) {
+        const base64 = await readFileAsBase64(f);
+        files.push({ name: f.name, base64 });
+      }
+      const data = await api('/api/plugins/install/stage-upload', { method: 'POST', body: { files } });
+      renderInstallSession(data);
+      setInstallStep(2);
+    } catch (err) {
+      installShowError(err.message);
+    } finally {
+      installState.busy = false;
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+
+  async function updateInstallPlan(updates) {
+    if (!installState.session || installState.busy) return;
+    installState.busy = true;
+    $('pluginInstallApplyBtn').disabled = true;
+    try {
+      const data = await api('/api/plugins/install/update-plan', {
+        method: 'POST',
+        body: { sessionId: installState.session.sessionId, updates },
+      });
+      renderInstallSession(data);
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      installState.busy = false;
+      if (installState.session) renderInstallSession(installState.session);
+    }
+  }
+
+  async function loadInstallItemDiff(itemId) {
+    if (!installState.session) return;
+    try {
+      const data = await api('/api/plugins/install/diff', {
+        method: 'POST',
+        body: { sessionId: installState.session.sessionId, itemId },
+      });
+      $('pluginInstallDiffTitle').textContent = `檔案差異：${data.targetRel || ''}`;
+      const body = $('pluginInstallDiffBody');
+      body.replaceChildren();
+      const diff = data.diff || {};
+      if (diff.tooLarge) {
+        const div = document.createElement('div');
+        div.className = 'skip';
+        div.textContent = '檔案過大，無法顯示行級差異。';
+        body.appendChild(div);
+      } else if (!diff.changed || !Array.isArray(diff.lines) || diff.lines.length === 0) {
+        const div = document.createElement('div');
+        div.className = 'skip';
+        div.textContent = '檔案內容沒有差異。';
+        body.appendChild(div);
+      } else {
+        for (const line of diff.lines) {
+          const div = document.createElement('div');
+          div.className = line.type === 'add' ? 'add' : line.type === 'del' ? 'del' : line.type === 'skip' ? 'skip' : '';
+          const prefix = line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : line.type === 'ctx' ? '  ' : '';
+          div.textContent = `${prefix}${line.text}`;
+          body.appendChild(div);
+        }
+      }
+      $('pluginInstallDiffBox').hidden = false;
+    } catch (err) {
+      toast(err.message, 'bad');
+    }
+  }
+
+  async function applyInstallSession() {
+    if (!installState.session || installState.busy) return;
+    installState.busy = true;
+    const btn = $('pluginInstallApplyBtn');
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '備份與部署中…';
+    try {
+      const result = await api('/api/plugins/install/apply', {
+        method: 'POST',
+        body: { sessionId: installState.session.sessionId },
+      });
+      installState.session = null;
+      renderInstallDone(result);
+      setInstallStep(3);
+      toast('插件已部署完成。', 'ok');
+      loadPlugins().catch(() => {});
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      installState.busy = false;
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+
+  function renderInstallDone(result) {
+    const deployed = result.deployedPlugins || [];
+    const written = result.filesWritten || [];
+    const backupsCount = (result.backupsCreated || []).length;
+    $('pluginInstallDoneBanner').textContent = deployed.length > 0
+      ? `已成功編譯並部署 ${deployed.join('、')}（共寫入 ${written.length} 個檔案，建立 ${backupsCount} 份備份）。`
+      : `已成功寫入 ${written.length} 個檔案（建立 ${backupsCount} 份備份）。`;
+
+    const details = $('pluginInstallDoneDetails');
+    details.replaceChildren();
+    if ((result.gamedataUpdated || []).length > 0) {
+      const p = document.createElement('p');
+      p.className = 'banner warn';
+      p.textContent = `本次更新包含 gamedata（${result.gamedataUpdated.join('、')}），部分插件可能需要換圖或重啟伺服器才會完全套用新簽章。`;
+      details.appendChild(p);
+    }
+    for (const r of result.reloadResults || []) {
+      const p = document.createElement('p');
+      p.className = 'muted small';
+      p.textContent = r.ok
+        ? `RCON ${r.action} ${r.plugin}：成功`
+        : `RCON ${r.action} ${r.plugin}：略過（${r.error}）`;
+      details.appendChild(p);
+    }
+
+    const recompBox = $('pluginInstallRecompileBox');
+    const recompList = $('pluginInstallRecompileList');
+    const recompRes = $('pluginInstallRecompileResults');
+    recompList.replaceChildren();
+    recompRes.replaceChildren();
+    recompRes.hidden = true;
+    const affected = result.affectedPlugins || [];
+    recompBox.hidden = affected.length === 0;
+    for (const ap of affected) {
+      const row = document.createElement('label');
+      row.className = 'install-recompile-row';
+      const left = document.createElement('span');
+      left.className = 'row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      cb.dataset.recompilePlugin = ap.pluginRel;
+      const name = document.createElement('span');
+      name.className = 'mono small';
+      name.textContent = ap.pluginRel;
+      left.append(cb, name);
+      const reason = document.createElement('span');
+      reason.className = 'muted small';
+      reason.textContent = (ap.reasons || []).join('；');
+      row.append(left, reason);
+      recompList.appendChild(row);
+    }
+    updateInstallResumeBar();
+  }
+
+  async function runRecompileAffected() {
+    const boxes = Array.from(document.querySelectorAll('#pluginInstallRecompileList input[type="checkbox"]:checked'));
+    const targets = boxes.map((b) => b.dataset.recompilePlugin).filter(Boolean);
+    if (targets.length === 0) {
+      toast('請至少勾選一個要重新編譯的插件。', 'warn');
+      return;
+    }
+    const btn = $('pluginInstallRecompileBtn');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '重新編譯中…';
+    try {
+      const data = await api('/api/plugins/recompile-batch', { method: 'POST', body: { plugins: targets } });
+      const out = $('pluginInstallRecompileResults');
+      out.replaceChildren();
+      out.hidden = false;
+      for (const r of data.results || []) {
+        const item = document.createElement('div');
+        item.className = 'install-compile-item';
+        const head = document.createElement('div');
+        head.className = 'row wrap';
+        const badge = document.createElement('span');
+        badge.className = r.ok ? 'badge ok' : 'badge bad';
+        badge.textContent = r.ok ? '已重編並部署' : '編譯失敗（保留原檔）';
+        const title = document.createElement('strong');
+        title.className = 'mono small';
+        title.textContent = r.plugin;
+        head.append(badge, title);
+        item.appendChild(head);
+        if (r.error || r.output) {
+          const pre = document.createElement('pre');
+          pre.className = 'terminal';
+          pre.textContent = [r.error, r.output].filter(Boolean).join('\n');
+          item.appendChild(pre);
+        }
+        out.appendChild(item);
+      }
+      loadPlugins().catch(() => {});
+    } catch (err) {
+      toast(err.message, 'bad');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  function resumeOriginalInstall() {
+    const url = installState.pendingResumeUrl;
+    if (!url) return;
+    installState.pendingResumeUrl = '';
+    updateInstallResumeBar();
+    $('pluginInstallUrl').value = url;
+    setInstallStep(1);
+    runInstallStageUrl(url);
+  }
+
+  if ($('pluginInstallOpenBtn')) {
+    $('pluginInstallOpenBtn').addEventListener('click', () => openPluginInstallDialog(''));
+  }
+  if ($('pluginUpdateFromSourceBtn')) {
+    $('pluginUpdateFromSourceBtn').addEventListener('click', () => {
+      const item = (state.plugins || []).find((p) => p.binaryName === state.selectedPlugin);
+      const url = item && item.myinfo && typeof item.myinfo.url === 'string' && /^https:\/\/(github\.com|forums\.alliedmods\.net)\//i.test(item.myinfo.url)
+        ? item.myinfo.url
+        : '';
+      openPluginInstallDialog(url);
+    });
+  }
+  if ($('pluginInstallUrlForm')) {
+    $('pluginInstallUrlForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      runInstallStageUrl($('pluginInstallUrl').value);
+    });
+  }
+  if ($('pluginInstallUploadBtn')) {
+    $('pluginInstallUploadBtn').addEventListener('click', runInstallStageUpload);
+  }
+  if ($('pluginInstallBackBtn')) {
+    $('pluginInstallBackBtn').addEventListener('click', () => {
+      discardInstallSessionSilent();
+      $('pluginInstallDiffBox').hidden = true;
+      setInstallStep(1);
+    });
+  }
+  if ($('pluginInstallDiffCloseBtn')) {
+    $('pluginInstallDiffCloseBtn').addEventListener('click', () => {
+      $('pluginInstallDiffBox').hidden = true;
+    });
+  }
+  if ($('pluginInstallApplyBtn')) {
+    $('pluginInstallApplyBtn').addEventListener('click', applyInstallSession);
+  }
+  if ($('pluginInstallRecompileBtn')) {
+    $('pluginInstallRecompileBtn').addEventListener('click', runRecompileAffected);
+  }
+  if ($('pluginInstallResumeBtn')) {
+    $('pluginInstallResumeBtn').addEventListener('click', resumeOriginalInstall);
+  }
+  if ($('pluginInstallDoneResumeBtn')) {
+    $('pluginInstallDoneResumeBtn').addEventListener('click', resumeOriginalInstall);
+  }
+  if ($('pluginInstallResumeClearBtn')) {
+    $('pluginInstallResumeClearBtn').addEventListener('click', () => {
+      installState.pendingResumeUrl = '';
+      updateInstallResumeBar();
+    });
+  }
+  for (const closeId of ['pluginInstallCloseBtn', 'pluginInstallCancelBtn', 'pluginInstallDoneCloseBtn']) {
+    if ($(closeId)) {
+      $(closeId).addEventListener('click', () => {
+        discardInstallSessionSilent();
+        $('pluginInstallDialog').close();
+      });
+    }
   }
 
   boot();

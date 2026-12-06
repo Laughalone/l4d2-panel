@@ -13,6 +13,7 @@ const { createGit } = require('./gitops');
 const { createCompiler } = require('./compiler');
 const { createPlugins } = require('./plugins');
 const { createPluginFilesStore } = require('./plugin-files');
+const { createPluginInstaller } = require('./plugin-installer');
 const { createEditLockStore } = require('./edit-locks');
 const { createFileService } = require('./files');
 const { createLogs } = require('./logs');
@@ -167,6 +168,17 @@ async function buildContext(config, extras = {}) {
   });
   workshopRef = workshop;
   if (!extras.workshop) await workshop.load();
+  const pluginInstaller = extras.pluginInstaller || createPluginInstaller({
+    paths,
+    compiler,
+    plugins,
+    pluginFiles,
+    backups,
+    rcon,
+    audit,
+    fetchImpl: extras.pluginInstallerFetch || extras.fetchImpl,
+    now: extras.pluginInstallerNow,
+  });
   const runtime = extras.runtime || createServerRuntime({
     launch,
     killer,
@@ -202,6 +214,7 @@ async function buildContext(config, extras = {}) {
     compiler,
     plugins,
     pluginFiles,
+    pluginInstaller,
     editLocks,
     files,
     logs,

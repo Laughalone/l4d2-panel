@@ -1,0 +1,429 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs/promises');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+
+const { loadConfig } = require('../src/config');
+const { buildContext } = require('../src/server');
+const { hashPassword } = require('../src/password');
+const {
+  parseSourceUrl,
+  parseAlliedModdersHtml,
+  classifySingleFile,
+  extractSharedPluginFile,
+  classifyIncDiff,
+} = require('../src/plugin-installer');
+
+function makeZipBuffer(entries) {
+  // Minimal valid uncompressed (STORE) ZIP builder for tests
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const { name, content } of entries) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    const crc = zlib.crc32(dataBuf) >>> 0;
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+    locals.push(local, dataBuf);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centrals.push(central);
+
+    offset += local.length + dataBuf.length;
+  }
+
+  const centralSize = centrals.reduce((sum, b) => sum + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
+function request(port, { method = 'GET', path: urlPath, headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: urlPath, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(raw); } catch {}
+        resolve({ status: res.statusCode, headers: res.headers, raw, json });
+      });
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function cookieJar(res, jar) {
+  for (const h of res.headers['set-cookie'] || []) {
+    const [pair] = h.split(';');
+    const eq = pair.indexOf('=');
+    if (eq > 0) jar[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+  }
+}
+
+function cookieHeader(jar) {
+  return Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+test('parseSourceUrl handles GitHub repo/tree/blob/release/raw and AlliedModders, rejecting bad hosts', () => {
+  const tree = parseSourceUrl('https://github.com/Silvers/L4D2/tree/main/plugins/l4d_demo');
+  assert.equal(tree.kind, 'github_tree');
+  assert.equal(tree.owner, 'Silvers');
+  assert.equal(tree.repo, 'L4D2');
+  assert.equal(tree.ref, 'main');
+  assert.equal(tree.subpath, 'plugins/l4d_demo');
+
+  const rel = parseSourceUrl('https://github.com/owner/repo/releases/tag/v1.2.3');
+  assert.equal(rel.kind, 'github_release');
+  assert.equal(rel.tag, 'v1.2.3');
+
+  const am = parseSourceUrl('https://forums.alliedmods.net/showthread.php?t=321696');
+  assert.equal(am.kind, 'alliedmodders');
+  assert.equal(am.threadId, '321696');
+
+  assert.throws(() => parseSourceUrl('http://github.com/a/b'), /HTTPS/);
+  assert.throws(() => parseSourceUrl('https://evil.example.com/a/b'), /不支援的來源網域/);
+});
+
+test('parseAlliedModdersHtml extracts first-post attachments, ignores Get Plugin and .smx, finds GitHub links', () => {
+  const html = `
+    <html><head><title>[L4D2] Demo Plugin - AlliedModders</title></head><body>
+    <div id="post_message_1001">
+      Source on https://github.com/author/demo_repo
+      <a href="attachment.php?attachmentid=555&amp;d=1700000">Get Plugin</a>
+      <a href="attachment.php?attachmentid=556&amp;d=1700000">l4d2_demo.smx</a>
+      <a href="attachment.php?attachmentid=557&amp;d=1700000">l4d2_demo.sp</a>
+      <a href="attachment.php?attachmentid=558&amp;d=1700000">l4d2_demo.gamedata.txt</a>
+    </div>
+    <div id="post_message_1002">
+      <a href="attachment.php?attachmentid=999&amp;d=1700000">reply_file.sp</a>
+    </div>
+    </body></html>
+  `;
+  const parsed = parseAlliedModdersHtml(html);
+  assert.equal(parsed.title, '[L4D2] Demo Plugin');
+  assert.deepEqual(parsed.attachments.map((a) => a.name), ['l4d2_demo.sp', 'l4d2_demo.gamedata.txt']);
+  assert.deepEqual(parsed.githubLinks, ['https://github.com/author/demo_repo']);
+});
+
+test('classifySingleFile resolves gamedata, translations, data, cfg, ignores .smx and blocks .dll', () => {
+  const refs = {
+    gamedataNames: new Set(['my_sigs']),
+    translationNames: new Set(['my_plugin.phrases.txt']),
+    buildPaths: ['data/my_items.txt'],
+  };
+  assert.equal(classifySingleFile({ sourceRel: 'my_sigs.txt', text: '"Games"\n{\n}' }, refs).targetRel, 'addons/sourcemod/gamedata/my_sigs.txt');
+  assert.equal(classifySingleFile({ sourceRel: 'my_plugin.phrases.txt', text: '"Phrases"\n{\n}' }, refs).targetRel, 'addons/sourcemod/translations/my_plugin.phrases.txt');
+  assert.equal(classifySingleFile({ sourceRel: 'my_items.txt', text: 'item1\n' }, refs).targetRel, 'addons/sourcemod/data/my_items.txt');
+  assert.equal(classifySingleFile({ sourceRel: 'my_plugin.cfg', text: 'sm_my_cvar "1"\n' }, refs).targetRel, 'cfg/sourcemod/my_plugin.cfg');
+  assert.equal(classifySingleFile({ sourceRel: 'my_plugin.smx', text: null }, refs).category, 'ignored');
+  assert.equal(classifySingleFile({ sourceRel: 'ext.dll', text: null }, refs).category, 'ignored');
+  assert.equal(extractSharedPluginFile('public SharedPlugin __pl_l4dh = { file = "left4dhooks.smx" };'), 'left4dhooks.smx');
+  assert.equal(classifyIncDiff('stock void Foo() { return; }', 'stock void Foo() { PrintToServer("x"); }').changed, true);
+});
+
+test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, .inc impact & batch recompile', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-installer-'));
+  const gameDir = path.join(tmp, 'left4dead2');
+  const dataDir = path.join(tmp, 'data');
+  const spcomp = path.join(tmp, 'spcomp.exe');
+
+  await fs.mkdir(path.join(gameDir, 'addons', 'sourcemod', 'plugins'), { recursive: true });
+  await fs.mkdir(path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'include'), { recursive: true });
+  await fs.mkdir(path.join(gameDir, 'addons', 'sourcemod', 'gamedata'), { recursive: true });
+  await fs.mkdir(path.join(gameDir, 'addons', 'sourcemod', 'data'), { recursive: true });
+  await fs.mkdir(path.join(gameDir, 'cfg', 'sourcemod'), { recursive: true });
+  await fs.mkdir(dataDir, { recursive: true });
+  await fs.writeFile(spcomp, 'stub');
+
+  // Existing include & two existing plugins that depend on shared_lib.inc
+  await fs.writeFile(
+    path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'include', 'shared_lib.inc'),
+    'public SharedPlugin __pl_shared = {\n  name = "shared_lib",\n  file = "shared_lib.smx",\n};\nstock int OldHelper() { return 1; }\n',
+  );
+  await fs.writeFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'shared_lib.smx'), 'SMX_SHARED_OLD');
+  await fs.writeFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'dep_ok.smx'), 'SMX_DEP_OK_OLD');
+  await fs.writeFile(
+    path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'dep_ok.sp'),
+    '#include <shared_lib>\npublic void OnPluginStart() {}\n',
+  );
+  await fs.writeFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'dep_fail.smx'), 'SMX_DEP_FAIL_ORIG');
+  await fs.writeFile(
+    path.join(gameDir, 'addons', 'sourcemod', 'scripting', 'dep_fail.sp'),
+    '#include <shared_lib>\n// FORCE_FAIL\npublic void OnPluginStart() {}\n',
+  );
+  // Existing custom cfg that should be protected (not overwritten by default)
+  await fs.writeFile(path.join(gameDir, 'cfg', 'sourcemod', 'shared_lib.cfg'), 'sm_shared_val "99"\n');
+
+  // Build GitHub ZIP containing subfolder "plugins/shared_lib"
+  const ghZip = makeZipBuffer([
+    { name: 'repo-main/plugins/shared_lib/addons/sourcemod/scripting/shared_lib.sp', content: '#include <shared_lib>\npublic Plugin myinfo = { name = "Shared", version = "2.0" };\npublic void OnPluginStart() { LoadGameConfigFile("shared_sigs"); }\n' },
+    { name: 'repo-main/plugins/shared_lib/addons/sourcemod/scripting/include/shared_lib.inc', content: 'public SharedPlugin __pl_shared = {\n  name = "shared_lib",\n  file = "shared_lib.smx",\n};\nstock int OldHelper() { return 2; }\n' },
+    { name: 'repo-main/plugins/shared_lib/addons/sourcemod/gamedata/shared_sigs.txt', content: '"Games"\n{\n  "left4dead2" {}\n}\n' },
+    { name: 'repo-main/plugins/shared_lib/addons/sourcemod/data/shared_extra.txt', content: 'data=1\n' },
+    { name: 'repo-main/plugins/shared_lib/cfg/sourcemod/shared_lib.cfg', content: 'sm_shared_val "1"\n' },
+    { name: 'repo-main/plugins/shared_lib/addons/sourcemod/plugins/shared_lib.smx', content: 'UNTRUSTED_SMX' },
+  ]);
+
+  const missingDepZip = makeZipBuffer([
+    { name: 'repo-main/needs_missing.sp', content: '#include <totally_missing_lib>\npublic void OnPluginStart() {}\n' },
+  ]);
+
+  const rconCommands = [];
+  const mockFetch = async (url) => {
+    if (url.includes('codeload.github.com/author/repo/zip/main')) {
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/zip']]), arrayBuffer: async () => ghZip };
+    }
+    if (url.includes('codeload.github.com/author/missing/zip/main')) {
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/zip']]), arrayBuffer: async () => missingDepZip };
+    }
+    return { ok: false, status: 404, headers: new Map(), arrayBuffer: async () => Buffer.alloc(0) };
+  };
+
+  // Mock spcomp (callback-style execFileImpl): succeeds unless source contains "FORCE_FAIL"
+  const mockExecFile = (_bin, args, _opts, cb) => {
+    const srcAbs = args[0];
+    const outArg = args.find((a) => a.startsWith('-o'));
+    const outAbs = outArg.slice(2);
+    fs.readFile(srcAbs, 'utf8').then(async (srcText) => {
+      if (srcText.includes('FORCE_FAIL')) {
+        const err = new Error('compile failed');
+        err.stdout = 'error 017: undefined symbol "BROKEN"';
+        err.stderr = '';
+        cb(err, err.stdout, err.stderr);
+        return;
+      }
+      await fs.writeFile(outAbs, `COMPILED:${path.basename(srcAbs)}`);
+      cb(null, 'Compilation succeeded.', '');
+    }).catch((err) => cb(err, '', ''));
+  };
+
+  const panelRoot = path.join(tmp, 'panel');
+  const stagingDir = path.join(tmp, 'staging');
+  await fs.mkdir(panelRoot, { recursive: true });
+  await fs.mkdir(stagingDir, { recursive: true });
+  const config = loadConfig({
+    panelRoot,
+    skipEnv: true,
+    quiet: true,
+    overrides: {
+      host: '127.0.0.1',
+      port: 0,
+      server: {
+        root: gameDir,
+        gameDir,
+        spcomp,
+        rcon: {
+          host: '127.0.0.1',
+          port: 1,
+          password: 'test-rcon-password',
+          autoReadFromServerCfg: false,
+          timeoutMs: 1000,
+        },
+      },
+      dataDir,
+      stagingDir,
+    },
+  });
+  const ctx = await buildContext(config, {
+    pluginInstallerFetch: mockFetch,
+    execFileImpl: mockExecFile,
+    rcon: {
+      async exec(cmd) {
+        rconCommands.push(cmd);
+        return 'OK';
+      },
+    },
+  });
+
+  await ctx.users.setPassword('owner1', 'OwnerPass123!');
+  await ctx.users.createOperator({ username: 'op1', createdBy: 'owner1' });
+  await ctx.users.setPassword('op1', 'OperatorPass123!');
+
+  const server = http.createServer(ctx.app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    // Login as operator -> must be 403
+    const opJar = {};
+    cookieJar(await request(port, { path: '/api/setup-status' }), opJar);
+    const opLoginRes = await request(port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(opJar), 'x-csrf-token': opJar.l4d2_csrf },
+      body: JSON.stringify({ username: 'op1', password: 'OperatorPass123!' }),
+    });
+    cookieJar(opLoginRes, opJar);
+    const opCsrf = opLoginRes.json.csrfToken;
+    const opDenied = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-url',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(opJar), 'x-csrf-token': opCsrf },
+      body: JSON.stringify({ url: 'https://github.com/author/repo/tree/main/plugins/shared_lib' }),
+    });
+    assert.equal(opDenied.status, 403);
+    assert.equal(opDenied.json.code, 'FORBIDDEN');
+
+    // Login as owner
+    const jar = {};
+    cookieJar(await request(port, { path: '/api/setup-status' }), jar);
+    const ownerLoginRes = await request(port, {
+      method: 'POST',
+      path: '/api/login',
+      headers: { 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': jar.l4d2_csrf },
+      body: JSON.stringify({ username: 'owner1', password: 'OwnerPass123!' }),
+    });
+    cookieJar(ownerLoginRes, jar);
+    const ownerCsrf = ownerLoginRes.json.csrfToken;
+    const authHeaders = () => ({ 'content-type': 'application/json', cookie: cookieHeader(jar), 'x-csrf-token': ownerCsrf });
+
+    // 1. Missing dependency blocks deploy
+    const missRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-url',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://github.com/author/missing/tree/main' }),
+    });
+    assert.equal(missRes.status, 200, missRes.raw);
+    assert.equal(missRes.json.canDeploy, false);
+    assert.equal(missRes.json.dependencies.missingInc.length, 1);
+    assert.equal(missRes.json.dependencies.missingInc[0].name, 'totally_missing_lib');
+
+    // 2. Stage GitHub subfolder with .sp + .inc + gamedata + data + protected cfg + ignored .smx
+    const stageRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-url',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://github.com/author/repo/tree/main/plugins/shared_lib' }),
+    });
+    assert.equal(stageRes.status, 200);
+    const sess = stageRes.json;
+    assert.equal(sess.canDeploy, true);
+
+    const smxItem = sess.items.find((i) => i.baseName === 'shared_lib.smx');
+    assert.equal(smxItem.status, 'ignored');
+    assert.equal(smxItem.selected, false);
+
+    const cfgItem = sess.items.find((i) => i.baseName === 'shared_lib.cfg');
+    assert.equal(cfgItem.status, 'overwrite');
+    assert.equal(cfgItem.selected, false, 'existing user cfg must not be selected by default');
+    assert.equal(cfgItem.hasDiff, true);
+
+    // Check diff endpoint
+    const diffRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/diff',
+      headers: authHeaders(),
+      body: JSON.stringify({ sessionId: sess.sessionId, itemId: cfgItem.id }),
+    });
+    assert.equal(diffRes.status, 200);
+    assert.equal(diffRes.json.diff.changed, true);
+
+    // Check .inc impact scan found dep_ok.smx and dep_fail.smx
+    const affectedNames = sess.incImpact.affectedPlugins.map((p) => p.pluginRel).sort();
+    assert.deepEqual(affectedNames, ['dep_fail.smx', 'dep_ok.smx']);
+
+    // Apply deployment
+    const applyRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/apply',
+      headers: authHeaders(),
+      body: JSON.stringify({ sessionId: sess.sessionId }),
+    });
+    assert.equal(applyRes.status, 200);
+    assert.deepEqual(applyRes.json.deployedPlugins, ['shared_lib.smx']);
+    assert.ok(applyRes.json.gamedataUpdated.includes('addons/sourcemod/gamedata/shared_sigs.txt'));
+    assert.ok(applyRes.json.backupsCreated.length >= 2);
+
+    // Verify compiled .smx (NOT UNTRUSTED_SMX) was deployed and user cfg was preserved!
+    assert.equal(await fs.readFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'shared_lib.smx'), 'utf8'), 'COMPILED:shared_lib.sp');
+    assert.equal(await fs.readFile(path.join(gameDir, 'cfg', 'sourcemod', 'shared_lib.cfg'), 'utf8'), 'sm_shared_val "99"\n');
+    assert.ok(rconCommands.some((c) => c.includes('reload') && c.includes('shared_lib')));
+
+    // Verify data/shared_extra.txt was auto-linked to shared_lib.smx extra files
+    const linked = await ctx.pluginFiles.list('shared_lib.smx');
+    assert.ok(linked.some((l) => l.gameRel === 'addons/sourcemod/data/shared_extra.txt'));
+
+    // 3. Batch recompile affected plugins: dep_ok succeeds, dep_fail fails and keeps original .smx!
+    const recompRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/recompile-batch',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['dep_ok.smx', 'dep_fail.smx'] }),
+    });
+    assert.equal(recompRes.status, 200);
+    const byPlug = new Map(recompRes.json.results.map((r) => [r.plugin, r]));
+    assert.equal(byPlug.get('dep_ok.smx').ok, true);
+    assert.equal(byPlug.get('dep_fail.smx').ok, false);
+    assert.equal(await fs.readFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'dep_ok.smx'), 'utf8'), 'COMPILED:dep_ok.sp');
+    assert.equal(await fs.readFile(path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'dep_fail.smx'), 'utf8'), 'SMX_DEP_FAIL_ORIG');
+
+    // 4. Manual upload staging
+    const uploadRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-upload',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        files: [{
+          name: 'uploaded_demo.sp',
+          base64: Buffer.from('public void OnPluginStart() {}\n').toString('base64'),
+        }],
+      }),
+    });
+    assert.equal(uploadRes.status, 200);
+    assert.equal(uploadRes.json.canDeploy, true);
+    assert.equal(uploadRes.json.compileResults[0].smxName, 'uploaded_demo.smx');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

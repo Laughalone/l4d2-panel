@@ -222,7 +222,10 @@
         <section data-view="plugins" hidden>
           <div class="section-head">
             <h2>插件</h2>
-            <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
+            <div class="row">
+              <button id="pluginInstallOpenBtn" class="primary" type="button" hidden>新增／更新插件</button>
+              <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
+            </div>
           </div>
           <p class="muted small page-intro">管理 SourceMod 插件的啟用、停用與重載，並可點擊任一插件開啟右側面板：檢視／編輯／編譯與 Git 推送原始碼（.sp）、同步主設定檔參數、管理翻譯檔，以及在「備份與還原」還原舊版。若在「設定檔」分頁找不到相關設定，請至「其他設定檔」分頁從建議清單中尋找並連結，或從檔案樹自行加入。</p>
           <div class="row filters">
@@ -283,6 +286,7 @@
                 <h3 id="pluginDetailTitle">—</h3>
                 <span id="pluginDetailBadges"></span>
                 <button id="pluginDetailReloadBtn" class="ghost small-btn" type="button" hidden>重載</button>
+                <button id="pluginUpdateFromSourceBtn" class="ghost small-btn" type="button" hidden>從來源更新</button>
               </div>
               <button id="pluginDetailClose" class="ghost" type="button">關閉</button>
             </div>
@@ -906,6 +910,114 @@
         <button id="genPassCloseBtn" class="ghost" type="button">我已記下，關閉</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="pluginInstallDialog" class="install-dialog">
+    <div class="install-wrap">
+      <div class="section-head">
+        <h3>新增／更新插件</h3>
+        <button id="pluginInstallCloseBtn" class="ghost" type="button">關閉</button>
+      </div>
+
+      <div id="pluginInstallResumeBar" class="banner warn install-resume-bar" hidden>
+        <div class="row wrap">
+          <span id="pluginInstallResumeText"></span>
+          <button id="pluginInstallResumeBtn" class="primary small-btn" type="button">繼續安裝原插件</button>
+          <button id="pluginInstallResumeClearBtn" class="ghost small-btn" type="button">清除</button>
+        </div>
+      </div>
+
+      <div id="pluginInstallStep1" class="stack">
+        <p class="muted small">貼上 GitHub（專案／子資料夾／Release／單檔）或 AlliedModders 論壇主題網址，或直接上傳 .zip／散裝檔案。面板會自動分類附屬檔（gamedata、data、configs、translations、include、cfg）、檢查依賴，並在暫存區以本機 spcomp 試編譯驗證後才部署。</p>
+        <form id="pluginInstallUrlForm" class="stack">
+          <label for="pluginInstallUrl">來源網址（GitHub 或 AlliedModders）</label>
+          <div class="row install-url-row">
+            <input id="pluginInstallUrl" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo/tree/main/plugin 或 https://forums.alliedmods.net/showthread.php?t=...">
+            <button id="pluginInstallFetchBtn" class="primary" type="submit">擷取並檢查</button>
+          </div>
+        </form>
+        <div class="install-upload-box">
+          <label for="pluginInstallUploadInput">或手動上傳（.zip 或多個散裝檔 .sp / .inc / .txt / .cfg）</label>
+          <div class="row wrap">
+            <input id="pluginInstallUploadInput" type="file" multiple>
+            <button id="pluginInstallUploadBtn" class="ghost" type="button">上傳並檢查</button>
+          </div>
+        </div>
+        <p id="pluginInstallError" class="form-error" hidden></p>
+        <div id="pluginInstallGhHints" class="stack" hidden></div>
+      </div>
+
+      <div id="pluginInstallStep2" class="stack" hidden>
+        <div class="section-head">
+          <div>
+            <strong id="pluginInstallSourceTitle"></strong>
+            <div id="pluginInstallSourceMeta" class="muted small"></div>
+          </div>
+          <button id="pluginInstallBackBtn" class="ghost small-btn" type="button">更換來源</button>
+        </div>
+
+        <div id="pluginInstallDepsBox" class="stack" hidden></div>
+        <div id="pluginInstallImpactBox" class="banner warn stack" hidden></div>
+
+        <div class="install-section">
+          <div class="section-head">
+            <h4>檔案部署清單</h4>
+            <span class="muted small">既有的 cfg／configs／translations／data 預設不覆寫；.smx 一律由本機 spcomp 編譯</span>
+          </div>
+          <div class="table-wrap">
+            <table class="install-files-table">
+              <thead>
+                <tr>
+                  <th>套用</th>
+                  <th>來源檔案</th>
+                  <th>目標路徑</th>
+                  <th>狀態</th>
+                  <th>差異</th>
+                </tr>
+              </thead>
+              <tbody id="pluginInstallFilesBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="pluginInstallDiffBox" class="install-section" hidden>
+          <div class="section-head">
+            <h4 id="pluginInstallDiffTitle">檔案差異</h4>
+            <button id="pluginInstallDiffCloseBtn" class="ghost small-btn" type="button">關閉差異</button>
+          </div>
+          <div id="pluginInstallDiffBody" class="diff"></div>
+        </div>
+
+        <div id="pluginInstallCompileBox" class="install-section" hidden>
+          <h4>暫存編譯結果（spcomp）</h4>
+          <div id="pluginInstallCompileList" class="stack"></div>
+        </div>
+
+        <p id="pluginInstallBlockBanner" class="banner" hidden></p>
+        <div class="row end">
+          <button id="pluginInstallCancelBtn" class="ghost" type="button">取消</button>
+          <button id="pluginInstallApplyBtn" class="primary" type="button" disabled>備份並部署</button>
+        </div>
+      </div>
+
+      <div id="pluginInstallStep3" class="stack" hidden>
+        <p id="pluginInstallDoneBanner" class="banner ok"></p>
+        <div id="pluginInstallDoneDetails" class="stack"></div>
+        <div id="pluginInstallRecompileBox" class="install-section" hidden>
+          <h4>受影響插件重新編譯</h4>
+          <p class="muted small">本次更新改動了標頭檔（.inc），以下已安裝插件有引用到該依賴，建議重新編譯；若個別插件編譯失敗，將保留原本的 .smx 不覆蓋。</p>
+          <div id="pluginInstallRecompileList" class="stack"></div>
+          <div class="row">
+            <button id="pluginInstallRecompileBtn" class="primary" type="button">重新編譯所選插件</button>
+          </div>
+          <div id="pluginInstallRecompileResults" class="stack" hidden></div>
+        </div>
+        <div class="row end">
+          <button id="pluginInstallDoneResumeBtn" class="primary" type="button" hidden>繼續安裝原插件</button>
+          <button id="pluginInstallDoneCloseBtn" class="ghost" type="button">完成</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="workshopLinkDialog" class="narrow-dialog">
