@@ -94,7 +94,7 @@
         <button type="button" data-nav="logs">日誌</button>
         <button id="navTls" type="button" data-nav="tls" hidden>HTTPS 憑證</button>
         <button id="navAccounts" type="button" data-nav="accounts" hidden>帳號管理</button>
-        <button type="button" data-nav="audit">稽核</button>
+        <button type="button" data-nav="audit">操作紀錄</button>
       </nav>
       <main>
         <div id="updateBanner" class="banner warn update-banner" hidden>
@@ -226,6 +226,7 @@
             <h2>插件</h2>
             <button id="refreshPlugins" class="ghost" type="button">重新整理</button>
           </div>
+          <p class="muted small page-intro">管理 SourceMod 插件的啟用、停用與重載，並可點擊任一插件開啟右側面板：檢視／編輯／編譯與 Git 推送原始碼（.sp）、同步主設定檔參數、管理翻譯檔，以及在「備份與還原」還原舊版。若在「設定檔」分頁找不到相關設定，請至「其他設定檔」分頁從建議清單中尋找並連結，或從檔案樹自行加入。</p>
           <div class="row filters">
             <input id="pluginFilter" placeholder="篩選插件、名稱、作者、版本或原始碼（可搭配只顯示設定檔未同步）" autocomplete="off">
             <label class="check plugin-sync-filter"><input id="pluginSyncFilter" type="checkbox">只顯示設定檔未同步</label>
@@ -509,6 +510,7 @@
               <button id="workshopRefreshBtn" class="ghost" type="button">重新整理</button>
             </div>
           </div>
+          <p class="muted small page-intro">貼上 Steam 工作坊網址或項目 ID 即可下載地圖 VPK，並可點擊「檢查更新」比對 Steam 最新版本或啟用／停用、刪除現有 VPK；若是自行放入的 VPK，也能手動連結對應的工作坊 ID 以便追蹤更新與顯示地圖封面。下載可在開服時進行，但啟用、停用、更新或刪除需先停止伺服器，且新地圖需重啟伺服器後才會載入。</p>
           <p id="workshopServerBanner" class="banner" hidden></p>
 
           <form id="workshopSteamcmdForm" class="card workshop-card" hidden>
@@ -702,7 +704,7 @@
 
         <section data-view="audit" hidden>
           <div class="section-head">
-            <h2>稽核</h2>
+            <h2>操作紀錄</h2>
             <div class="row">
               <select id="auditUserFilter" class="compact-select" aria-label="篩選使用者">
                 <option value="">全部使用者</option>

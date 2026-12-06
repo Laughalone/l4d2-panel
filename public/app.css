@@ -167,6 +167,7 @@ h3 { font-size: 1.05rem; }
 .brand { display: flex; gap: 10px; align-items: center; }
 .top-meta, .row, .section-head { display: flex; gap: 8px; align-items: center; }
 .section-head { justify-content: space-between; flex-wrap: wrap; margin-bottom: 8px; }
+.page-intro { margin: 0 0 12px; line-height: 1.5; }
 .row { flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
 .wrap { flex-wrap: wrap; }
