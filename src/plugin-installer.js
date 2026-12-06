@@ -22,6 +22,7 @@ const ALLOWED_FETCH_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
   'forums.alliedmods.net',
+  'www.sourcemod.net',
 ]);
 
 const BLOCKED_EXTS = new Set([
@@ -452,6 +453,171 @@ function parseAlliedModdersHtml(html, { postId } = {}) {
   return { title, attachments, githubLinks };
 }
 
+
+const NEWSTATS_L4D2_MOD_ID = '1186';
+const NEWSTATS_INDEX_TTL_MS = 15 * 60 * 1000;
+const MATCH_STOP_WORDS = new Set([
+  'l4d', 'l4d2', 'l4d1', 'left', 'dead', 'any', 'plugin', 'plugins',
+  'mod', 'sourcemod', 'sm', 'the', 'for', 'and', 'with', 'fix', 'v',
+]);
+
+function normalizePluginMatchName(raw) {
+  let s = decodeHtmlEntities(String(raw || ''));
+  // Strip bracketed game/date/tag prefixes & suffixes like [L4D & L4D2], [05-May-2020], (1.13), (2.3 - 24/03/2013)
+  s = s.replace(/\[[^\]]*\]/g, ' ');
+  s = s.replace(/\([^)]*\d[^)]*\)/g, ' ');
+  s = s.replace(/\bv?\d+(?:\.\d+){1,3}[a-z]?\b/gi, ' ');
+  s = s.replace(/\.smx$/i, '').replace(/\.sp$/i, '');
+  s = s.replace(/^(?:l4d2?|sm)[_-]+/i, '');
+  s = s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return s;
+}
+
+function tokenizeMatchName(norm) {
+  return norm.split(/\s+/).filter((t) => t.length >= 2 && !MATCH_STOP_WORDS.has(t));
+}
+
+function parseNewstatsIndexHtml(html) {
+  const entries = [];
+  const re = /<td[^>]*><a\s+href=['"]([^'"]+)['"][^>]*>([^<]+)(?:<\/a>)?<\/td>\s*<td[^>]*><a\s+href=['"]newstats\.php\?mod_id=\d+&addon_id=(\d+)['"]>(\d+)<\/a><\/td>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const url = decodeHtmlEntities(m[1].trim());
+    const name = decodeHtmlEntities(m[2].trim());
+    const addonId = m[3];
+    const servers = Number(m[4]) || 0;
+    const pMatch = /[?&]p=(\d+)/i.exec(url);
+    const tMatch = /[?&]t=(\d+)/i.exec(url);
+    entries.push({
+      addonId,
+      name,
+      normName: normalizePluginMatchName(name),
+      url,
+      postId: pMatch ? pMatch[1] : '',
+      threadId: tMatch ? tMatch[1] : '',
+      servers,
+    });
+  }
+  return entries;
+}
+
+function matchNewstatsAddon(entries, { postId = '', threadId = '', pluginRel = '', myinfoName = '', title = '' } = {}) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  if (postId) {
+    const byPost = entries.find((e) => e.postId && e.postId === String(postId));
+    if (byPost) return byPost;
+  }
+  if (threadId) {
+    const byThread = entries.find((e) => e.threadId && e.threadId === String(threadId));
+    if (byThread) return byThread;
+  }
+
+  const stem = String(pluginRel || '').replace(/^.*\//, '').replace(/\.smx$/i, '');
+  const rawCandidates = [myinfoName, title, stem].filter((v) => typeof v === 'string' && v.trim());
+  const normCandidates = [...new Set(rawCandidates.map(normalizePluginMatchName).filter((s) => s.length >= 3))];
+  if (normCandidates.length === 0) return null;
+
+  let best = null;
+  let bestScore = 0;
+
+  for (const ent of entries) {
+    if (!ent.normName) continue;
+    const entCompact = ent.normName.replace(/\s+/g, '');
+    const entTokens = tokenizeMatchName(ent.normName);
+    let score = 0;
+
+    for (const cand of normCandidates) {
+      const candCompact = cand.replace(/\s+/g, '');
+      if (cand === ent.normName || (candCompact.length >= 5 && candCompact === entCompact)) {
+        score = Math.max(score, 1.0);
+        continue;
+      }
+      const candTokens = tokenizeMatchName(cand);
+      if (candTokens.length === 0 || entTokens.length === 0) continue;
+      const entSet = new Set(entTokens);
+      let shared = 0;
+      for (const tok of candTokens) {
+        if (entSet.has(tok)) shared += 1;
+      }
+      if (candCompact.length >= 8 && entCompact.includes(candCompact)) {
+        score = Math.max(score, 0.8);
+      }
+      if (shared === 0) continue;
+      const dice = (2 * shared) / (candTokens.length + entTokens.length);
+      if (shared >= 2 && dice >= 0.72) {
+        score = Math.max(score, dice);
+      } else if (shared === 1 && candTokens.length === 1 && entTokens.length === 1 && candTokens[0].length >= 6) {
+        score = Math.max(score, 0.9);
+      }
+    }
+
+    if (score > bestScore || (score > 0 && score === bestScore && ent.servers > (best ? best.servers : -1))) {
+      bestScore = score;
+      best = ent;
+    }
+  }
+
+  return bestScore >= 0.72 ? best : null;
+}
+
+function parseVersionTuple(raw) {
+  const s = String(raw || '').trim().replace(/^v/i, '');
+  const m = /^(\d+(?:\.\d+){1,3})(?:([a-z])(\d*))?$/i.exec(s);
+  if (!m) return null;
+  const nums = m[1].split('.').map((n) => Number(n));
+  if (nums.some((n) => !Number.isFinite(n) || n > 99999)) return null;
+  const letter = m[2] ? m[2].toLowerCase().charCodeAt(0) - 96 : 0;
+  const letterNum = m[3] ? Number(m[3]) : 0;
+  return { raw: s, nums, letter, letterNum };
+}
+
+function compareVersions(a, b) {
+  const pa = parseVersionTuple(a);
+  const pb = parseVersionTuple(b);
+  if (!pa || !pb) return null;
+  const len = Math.max(pa.nums.length, pb.nums.length);
+  for (let i = 0; i < len; i += 1) {
+    const na = pa.nums[i] || 0;
+    const nb = pb.nums[i] || 0;
+    if (na !== nb) return na > nb ? 1 : -1;
+  }
+  if (pa.letter !== pb.letter) return pa.letter > pb.letter ? 1 : -1;
+  if (pa.letterNum !== pb.letterNum) return pa.letterNum > pb.letterNum ? 1 : -1;
+  return 0;
+}
+
+function parseNewstatsAddonVersionsHtml(html) {
+  const rows = [];
+  const trRe = /<tr[^>]*>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>([^<]+)<\/td>\s*<td[^>]*>(\d+)<\/td>\s*<\/tr>/gi;
+  let m;
+  while ((m = trRe.exec(html)) !== null) {
+    const cvar = decodeHtmlEntities(m[1].trim());
+    const value = decodeHtmlEntities(m[2].trim());
+    const servers = Number(m[3]) || 0;
+    if (!cvar || /^variable$/i.test(cvar) || servers <= 0) continue;
+    const parsed = parseVersionTuple(value);
+    if (!parsed) continue;
+    rows.push({ cvar, version: parsed.raw, servers });
+  }
+  if (rows.length === 0) return null;
+  const totalServers = rows.reduce((sum, r) => sum + r.servers, 0);
+  const minServers = totalServers >= 10 ? 2 : 1;
+  const eligible = rows.filter((r) => r.servers >= minServers);
+  const pool = eligible.length > 0 ? eligible : rows;
+  pool.sort((a, b) => {
+    const cmp = compareVersions(b.version, a.version);
+    if (cmp !== null && cmp !== 0) return cmp;
+    return b.servers - a.servers;
+  });
+  const top = pool[0];
+  return {
+    latestVersion: top.version,
+    cvarName: top.cvar,
+    latestServers: top.servers,
+    totalServers,
+  };
+}
+
 function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups, rcon, audit, fetchImpl, now }) {
   const fetchFn = fetchImpl || global.fetch;
   const nowFn = now || (() => Date.now());
@@ -459,6 +625,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
   const sourcesFile = path.join(paths.dataDir, 'plugin-sources.json');
   const sourcesMutex = createMutex();
   const sessions = new Map();
+  let newstatsIndexCache = { fetchedAt: 0, entries: null };
   let sourcesData = null;
 
   async function loadSourcesStore() {
@@ -548,7 +715,56 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     };
   }
 
-  async function probeRemoteSource(parsed) {
+  async function getNewstatsL4d2Index() {
+    const now = nowFn();
+    if (newstatsIndexCache.entries && (now - newstatsIndexCache.fetchedAt) < NEWSTATS_INDEX_TTL_MS) {
+      return newstatsIndexCache.entries;
+    }
+    const url = `https://www.sourcemod.net/newstats.php?mod_id=${NEWSTATS_L4D2_MOD_ID}`;
+    const { buf } = await safeFetchBuffer(url, { maxBytes: 4 * 1024 * 1024 });
+    const entries = parseNewstatsIndexHtml(buf.toString('utf8'));
+    newstatsIndexCache = { fetchedAt: now, entries };
+    return entries;
+  }
+
+  async function readLocalPluginMyInfo(localItem) {
+    if (localItem && localItem.myinfo) return localItem.myinfo;
+    if (!localItem || !localItem.sourceRel) return null;
+    try {
+      const abs = path.resolve(paths.scripting, ...String(localItem.sourceRel).split('/'));
+      if (!isInside(paths.scripting, abs)) return null;
+      const text = await fs.readFile(abs, 'utf8');
+      return parseMyInfo(text);
+    } catch {
+      return null;
+    }
+  }
+
+  async function probeNewstatsForPlugin({ parsed, localItem, rec, localMyInfo }) {
+    const entries = await getNewstatsL4d2Index();
+    const matched = matchNewstatsAddon(entries, {
+      postId: parsed && parsed.postId,
+      threadId: parsed && parsed.threadId,
+      pluginRel: (rec && rec.plugin) || (localItem && localItem.binaryName) || '',
+      myinfoName: (localMyInfo && localMyInfo.name) || (rec && rec.installedName) || '',
+      title: (rec && rec.title) || '',
+    });
+    if (!matched) return null;
+    const detailUrl = `https://www.sourcemod.net/newstats.php?mod_id=${NEWSTATS_L4D2_MOD_ID}&addon_id=${encodeURIComponent(matched.addonId)}`;
+    const { buf } = await safeFetchBuffer(detailUrl, { maxBytes: 2 * 1024 * 1024 });
+    const verInfo = parseNewstatsAddonVersionsHtml(buf.toString('utf8'));
+    if (!verInfo || !verInfo.latestVersion) return null;
+    return {
+      fingerprint: `newstats:${matched.addonId}:${verInfo.latestVersion}`,
+      remoteVersion: verInfo.latestVersion,
+      remoteLabel: `v${verInfo.latestVersion}（newstats：${matched.name}）`,
+      remoteDate: null,
+      viaNewstats: true,
+      newstatsAddonId: matched.addonId,
+    };
+  }
+
+  async function probeRemoteSource(parsed, { localItem = null, rec = null, localMyInfo = null } = {}) {
     if (parsed.kind === 'github_release') {
       if (!parsed.tag) {
         try {
@@ -599,21 +815,36 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     }
 
     if (parsed.kind === 'alliedmodders') {
-      const { buf } = await safeFetchBuffer(parsed.url, { maxBytes: 4 * 1024 * 1024 });
-      const info = parseAlliedModdersHtml(buf.toString('utf8'), { postId: parsed.postId });
-      if (info.attachments.length === 0) {
-        throw new PanelError('AlliedModders 貼文未找到附件。', 'CHECK_REMOTE', 404);
+      try {
+        const { buf } = await safeFetchBuffer(parsed.url, { maxBytes: 4 * 1024 * 1024 });
+        const info = parseAlliedModdersHtml(buf.toString('utf8'), { postId: parsed.postId });
+        if (info.attachments.length === 0) {
+          throw new PanelError('AlliedModders 貼文未找到附件。', 'CHECK_REMOTE', 404);
+        }
+        const fp = `att:${info.attachments.map((a) => `${a.id}:${a.d || a.name}`).sort().join(',')}`;
+        const maxD = info.attachments.reduce((acc, a) => {
+          const n = Number(a.d);
+          return Number.isFinite(n) && n > acc ? n : acc;
+        }, 0);
+        return {
+          fingerprint: fp,
+          remoteLabel: `${info.attachments.length} 個附件`,
+          remoteDate: maxD > 0 ? maxD * 1000 : null,
+        };
+      } catch (err) {
+        if (err && (err.code === 'CLOUDFLARE_BLOCKED' || err.code === 'INSTALL_FETCH')) {
+          try {
+            const viaStats = await probeNewstatsForPlugin({ parsed, localItem, rec, localMyInfo });
+            if (viaStats) return viaStats;
+          } catch {
+            // Fall through to clear error message
+          }
+          if (err.code === 'CLOUDFLARE_BLOCKED') {
+            throw new PanelError('AlliedModders 受 Cloudflare 防護阻擋，且在 sourcemod.net/newstats.php 找不到對應插件紀錄。', 'CLOUDFLARE_BLOCKED', 502);
+          }
+        }
+        throw err;
       }
-      const fp = `att:${info.attachments.map((a) => `${a.id}:${a.d || a.name}`).sort().join(',')}`;
-      const maxD = info.attachments.reduce((acc, a) => {
-        const n = Number(a.d);
-        return Number.isFinite(n) && n > acc ? n : acc;
-      }, 0);
-      return {
-        fingerprint: fp,
-        remoteLabel: `${info.attachments.length} 個附件`,
-        remoteDate: maxD > 0 ? maxD * 1000 : null,
-      };
     }
 
     throw new PanelError('不支援的更新來源類型。', 'CHECK_REMOTE', 400);
@@ -642,6 +873,12 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         continue;
       }
       if (!resp.ok) {
+        const cfMitigated = resp.headers && typeof resp.headers.get === 'function' ? (resp.headers.get('cf-mitigated') || '') : '';
+        const srvHeader = resp.headers && typeof resp.headers.get === 'function' ? (resp.headers.get('server') || '') : '';
+        const hostNow = new URL(current).hostname.toLowerCase();
+        if (resp.status === 403 && (/challenge/i.test(cfMitigated) || (hostNow === 'forums.alliedmods.net' && /cloudflare/i.test(srvHeader)))) {
+          throw new PanelError('AlliedModders 目前啟用 Cloudflare 防護，面板無法自動抓取頁面。請開啟頁面下載附件後，直接拖放上傳。', 'CLOUDFLARE_BLOCKED', 502);
+        }
         throw new PanelError(`來源伺服器回應失敗（HTTP ${resp.status}）。`, 'INSTALL_FETCH', 502);
       }
       const lenHeader = resp.headers && typeof resp.headers.get === 'function' ? Number(resp.headers.get('content-length')) : 0;
@@ -1334,11 +1571,18 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
 
   async function stageUrl(rawUrl) {
     const parsed = parseSourceUrl(rawUrl);
-    const fetched = await fetchFromSource(parsed);
-    return createSessionFromRaw(fetched);
+    try {
+      const fetched = await fetchFromSource(parsed);
+      return createSessionFromRaw(fetched);
+    } catch (err) {
+      if (err && err.code === 'CLOUDFLARE_BLOCKED') {
+        err.details = { sourceUrl: parsed.url, kind: parsed.kind };
+      }
+      throw err;
+    }
   }
 
-  async function stageUpload(files) {
+  async function stageUpload(files, { sourceUrl = '' } = {}) {
     if (!Array.isArray(files) || files.length === 0) {
       throw new PanelError('請選擇至少一個檔案。', 'INSTALL_UPLOAD', 400);
     }
@@ -1372,9 +1616,29 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     if (rawFiles.length === 0) {
       throw new PanelError('上傳的內容中找不到任何檔案。', 'INSTALL_EMPTY', 400);
     }
+    let sourceMeta = { kind: 'upload', fileCount: files.length };
+    let sourceTitle = files.length === 1 ? files[0].name : `手動上傳（${files.length} 個檔案）`;
+    const trimmedSource = String(sourceUrl || '').trim();
+    if (trimmedSource) {
+      try {
+        const parsedSrc = parseSourceUrl(normalizeLinkUrl(trimmedSource));
+        sourceMeta = {
+          kind: parsedSrc.kind,
+          url: parsedSrc.url,
+          viaUpload: true,
+          fileCount: files.length,
+        };
+        if (parsedSrc.kind === 'alliedmodders') {
+          const refLabel = parsedSrc.threadId ? `#${parsedSrc.threadId}` : (parsedSrc.postId ? `p=${parsedSrc.postId}` : '');
+          sourceTitle = `AlliedModders ${refLabel}（${files.length === 1 ? files[0].name : `${files.length} 個檔案`}）`.trim();
+        }
+      } catch {
+        // Ignore invalid optional sourceUrl and fall back to plain upload
+      }
+    }
     return createSessionFromRaw({
-      sourceTitle: files.length === 1 ? files[0].name : `手動上傳（${files.length} 個檔案）`,
-      sourceMeta: { kind: 'upload', fileCount: files.length },
+      sourceTitle,
+      sourceMeta,
       githubLinks: [],
       rawFiles,
     });
@@ -1589,6 +1853,7 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
               kind: sourceSummary.kind || 'unknown',
               title: sourceSummary.title || smx,
               installedFingerprint: installedFp,
+              installedName: (matchedSp && matchedSp.myinfo && matchedSp.myinfo.name) || null,
               installedVersion: (matchedSp && matchedSp.myinfo && matchedSp.myinfo.version) || null,
               installedAt: nowIso,
               linkedBy: user || '',
@@ -1792,16 +2057,19 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
     let errors = 0;
 
     for (const rec of targets) {
-      let probeRes = probeCache.get(rec.url);
+      const localItem = byName.get(rec.plugin);
+      const localMyInfo = await readLocalPluginMyInfo(localItem);
+      const cacheKey = rec.kind === 'alliedmodders' ? `${rec.url}|${rec.plugin}` : rec.url;
+      let probeRes = probeCache.get(cacheKey);
       if (!probeRes) {
         try {
           const parsed = parseSourceUrl(normalizeLinkUrl(rec.url));
-          const data = await probeRemoteSource(parsed);
+          const data = await probeRemoteSource(parsed, { localItem, rec, localMyInfo });
           probeRes = { ok: true, data };
         } catch (err) {
           probeRes = { ok: false, error: err.message || '檢查失敗' };
         }
-        probeCache.set(rec.url, probeRes);
+        probeCache.set(cacheKey, probeRes);
       }
 
       if (!probeRes.ok) {
@@ -1816,12 +2084,15 @@ function createPluginInstaller({ paths, compiler, plugins, pluginFiles, backups,
         continue;
       }
 
-      const { fingerprint, remoteLabel, remoteDate } = probeRes.data;
+      const { fingerprint, remoteLabel, remoteDate, remoteVersion } = probeRes.data;
       let status = 'up_to_date';
-      if (rec.installedFingerprint) {
+      const localVersion = (localMyInfo && localMyInfo.version) || rec.installedVersion || '';
+      const verCmp = remoteVersion && localVersion ? compareVersions(remoteVersion, localVersion) : null;
+      if (verCmp !== null) {
+        status = verCmp > 0 ? 'update_available' : 'up_to_date';
+      } else if (rec.installedFingerprint) {
         status = rec.installedFingerprint !== fingerprint ? 'update_available' : 'up_to_date';
       } else {
-        const localItem = byName.get(rec.plugin);
         const localMtime = Math.max(
           (localItem && localItem.mtime) || 0,
           (localItem && localItem.sourceMtime) || 0,
@@ -1891,4 +2162,9 @@ module.exports = {
   classifyIncDiff,
   assertSafeTargetRel,
   TARGET_DIR_OPTIONS,
+  normalizePluginMatchName,
+  parseNewstatsIndexHtml,
+  matchNewstatsAddon,
+  parseNewstatsAddonVersionsHtml,
+  compareVersions,
 };

@@ -17,6 +17,11 @@ const {
   classifySingleFile,
   extractSharedPluginFile,
   classifyIncDiff,
+  normalizePluginMatchName,
+  parseNewstatsIndexHtml,
+  matchNewstatsAddon,
+  parseNewstatsAddonVersionsHtml,
+  compareVersions,
 } = require('../src/plugin-installer');
 
 function makeZipBuffer(entries) {
@@ -236,6 +241,30 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     }
     if (url.includes('forums.alliedmods.net/showthread.php?t=109797')) {
       const html = Buffer.from(`<title>Test AM</title><div id="post_message_1"><a href="attachment.php?attachmentid=${amAttId}&amp;d=1800000000">demo.sp</a></div>`);
+      return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
+    }
+    if (url.includes('forums.alliedmods.net/showthread.php?t=315602')) {
+      return {
+        ok: false,
+        status: 403,
+        headers: new Map([['cf-mitigated', 'challenge'], ['server', 'cloudflare']]),
+        arrayBuffer: async () => Buffer.from('<title>Just a moment...</title>'),
+      };
+    }
+    if (url === 'https://www.sourcemod.net/newstats.php?mod_id=1186') {
+      const html = Buffer.from(`
+        <tr><td><a href='http://forums.alliedmods.net/showthread.php?p=2684862'>[L4D &amp; L4D2] Left 4 DHooks Direct (1.13) [05-May-2020]</td><td><a href='newstats.php?mod_id=1186&addon_id=3169'>1657</a></td></tr>
+        <tr><td><a href='http://forums.alliedmods.net/showthread.php?p=2653896'>[L4D &amp; L4D2] Console Spam Patches (1.1)</td><td><a href='newstats.php?mod_id=1186&addon_id=3123'>599</a></td></tr>
+      `);
+      return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
+    }
+    if (url === 'https://www.sourcemod.net/newstats.php?mod_id=1186&addon_id=3169') {
+      const html = Buffer.from(`
+        <tr><td><b>Variable</b></td><td><b>Value</b></td><td><b>Servers</b></td></tr>
+        <tr><td>left4dhooks_version</td><td>1.174</td><td>449</td></tr>
+        <tr><td>left4dhooks_version</td><td>1.175</td><td>106</td></tr>
+        <tr><td>left4dhooks_version</td><td>99.9.9</td><td>1</td></tr>
+      `);
       return { ok: true, status: 200, headers: new Map([['content-type', 'text/html']]), arrayBuffer: async () => html };
     }
     if (url === 'https://github.com/webtree/pack/tree/master/drop_secondary') {
@@ -614,8 +643,99 @@ test('HTTP plugin installer: owner-only, GitHub subfolder, two-layer dep check, 
     assert.equal(zeroQuotaChk.json.errors, 0);
     assert.equal(zeroQuotaChk.json.sources['dep_ok.smx'].lastCheck.remoteFingerprint, 'sha:ef37eeeb37c67838d59dc8b76c2dfb7cd53769d3');
     assert.equal(zeroQuotaChk.json.sources['dep_fail.smx'].lastCheck.remoteFingerprint, 'tag:v3.4.5');
+
+    // 9. AlliedModders Cloudflare 403 returns CLOUDFLARE_BLOCKED with details.sourceUrl
+    const cfRes = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-url',
+      headers: authHeaders(),
+      body: JSON.stringify({ url: 'https://forums.alliedmods.net/showthread.php?t=315602' }),
+    });
+    assert.equal(cfRes.status, 502);
+    assert.equal(cfRes.json.code, 'CLOUDFLARE_BLOCKED');
+    assert.equal(cfRes.json.details.sourceUrl, 'https://forums.alliedmods.net/showthread.php?t=315602');
+
+    // 10. Guided upload preserves AlliedModders sourceUrl and records installedVersion
+    const dhooksSp = [
+      'public Plugin myinfo = {',
+      '  name = "[L4D & L4D2] Left 4 DHooks Direct",',
+      '  version = "1.174",',
+      '  url = "https://forums.alliedmods.net/showthread.php?t=315602"',
+      '};',
+      'public void OnPluginStart() {}',
+    ].join('\n');
+    const guidedStage = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/stage-upload',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        sourceUrl: 'https://forums.alliedmods.net/showthread.php?t=315602',
+        files: [{ name: 'left4dhooks.sp', base64: Buffer.from(dhooksSp).toString('base64') }],
+      }),
+    });
+    assert.equal(guidedStage.status, 200, guidedStage.raw);
+    assert.equal(guidedStage.json.sourceMeta.kind, 'alliedmodders');
+    assert.equal(guidedStage.json.sourceMeta.url, 'https://forums.alliedmods.net/showthread.php?t=315602');
+
+    const guidedApply = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/install/apply',
+      headers: authHeaders(),
+      body: JSON.stringify({ sessionId: guidedStage.json.sessionId }),
+    });
+    assert.equal(guidedApply.status, 200, guidedApply.raw);
+
+    // 11. Update check falls back to sourcemod.net/newstats.php by plugin name and detects 1.175 > 1.174
+    const nsChk = await request(port, {
+      method: 'POST',
+      path: '/api/plugins/sources/check',
+      headers: authHeaders(),
+      body: JSON.stringify({ plugins: ['left4dhooks.smx'] }),
+    });
+    assert.equal(nsChk.status, 200, nsChk.raw);
+    assert.equal(nsChk.json.errors, 0);
+    assert.equal(nsChk.json.updatesAvailable, 1);
+    assert.equal(nsChk.json.sources['left4dhooks.smx'].lastCheck.status, 'update_available');
+    assert.equal(nsChk.json.sources['left4dhooks.smx'].lastCheck.remoteFingerprint, 'newstats:3169:1.175');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test('newstats index/version parsing, name matching, and version comparison', () => {
+  assert.equal(normalizePluginMatchName('[L4D & L4D2] Left 4 DHooks Direct (1.13) [05-May-2020]'), 'left 4 dhooks direct');
+  assert.equal(compareVersions('1.175', '1.174'), 1);
+  assert.equal(compareVersions('1.174', '1.174'), 0);
+  assert.equal(compareVersions('1.9', '1.10'), -1);
+  assert.equal(compareVersions('2.1b', '2.1a'), 1);
+
+  const indexHtml = `
+    <tr><td><a href='http://forums.alliedmods.net/showthread.php?p=2684862'>[L4D &amp; L4D2] Left 4 DHooks Direct (1.13) [05-May-2020]</td><td><a href='newstats.php?mod_id=1186&addon_id=3169'>1657</a></td></tr>
+    <tr><td><a href='http://forums.alliedmods.net/showthread.php?p=2653896'>[L4D &amp; L4D2] Console Spam Patches (1.1)</td><td><a href='newstats.php?mod_id=1186&addon_id=3123'>599</a></td></tr>
+  `;
+  const entries = parseNewstatsIndexHtml(indexHtml);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].addonId, '3169');
+  assert.equal(entries[0].postId, '2684862');
+
+  const byPost = matchNewstatsAddon(entries, { postId: '2684862', pluginRel: 'something.smx' });
+  assert.equal(byPost && byPost.addonId, '3169');
+
+  const byName = matchNewstatsAddon(entries, { myinfoName: '[L4D & L4D2] Console Spam Patches', pluginRel: 'l4d_console_spam.smx' });
+  assert.equal(byName && byName.addonId, '3123');
+
+  const noMatch = matchNewstatsAddon(entries, { myinfoName: 'Completely Unrelated Custom Plugin', pluginRel: 'custom_xyz.smx' });
+  assert.equal(noMatch, null);
+
+  const verHtml = `
+    <tr><td><b>Variable</b></td><td><b>Value</b></td><td><b>Servers</b></td></tr>
+    <tr><td>left4dhooks_version</td><td>1.174</td><td>449</td></tr>
+    <tr><td>left4dhooks_version</td><td>1.175</td><td>106</td></tr>
+    <tr><td>left4dhooks_version</td><td>99.0</td><td>1</td></tr>
+    <tr><td>left4dhooks_version</td><td>custom</td><td>5</td></tr>
+  `;
+  const parsedVer = parseNewstatsAddonVersionsHtml(verHtml);
+  assert.equal(parsedVer.latestVersion, '1.175');
+  assert.equal(parsedVer.cvarName, 'left4dhooks_version');
 });

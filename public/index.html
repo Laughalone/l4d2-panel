@@ -938,8 +938,20 @@
             <button id="pluginInstallFetchBtn" class="primary" type="submit">擷取並檢查</button>
           </div>
         </form>
-        <div class="install-upload-box">
-          <label for="pluginInstallUploadInput">或手動上傳（.zip 或多個散裝檔 .sp / .inc / .txt / .cfg）</label>
+        <div id="pluginInstallAmGuide" class="install-am-guide stack" hidden>
+          <div class="section-head">
+            <strong>AlliedModders 受 Cloudflare 驗證保護，改由半自動引導更新</strong>
+            <button id="pluginInstallAmDismissBtn" class="ghost small-btn" type="button">取消引導</button>
+          </div>
+          <p class="muted small">步驟 1：點下方按鈕以瀏覽器開啟主題並下載所需附件（.zip、.sp、gamedata 等）。步驟 2：直接將下載好的檔案從瀏覽器下載列拖放到下方區域，放手即自動試編譯並保留此來源網址。</p>
+          <div class="row wrap">
+            <a id="pluginInstallAmOpenLink" class="btn-link primary small-btn" href="#" target="_blank" rel="noopener noreferrer">開啟 AlliedModders 頁面</a>
+            <span id="pluginInstallAmUrlText" class="muted small cell-ellipsis"></span>
+          </div>
+        </div>
+        <div id="pluginInstallDropZone" class="install-upload-box">
+          <label for="pluginInstallUploadInput">或拖放／手動上傳（.zip 或多個散裝檔 .sp / .inc / .txt / .cfg）</label>
+          <p class="muted small install-drop-hint">可直接將檔案拖放至此區塊，放手立即自動擷取與試編譯。</p>
           <div class="row wrap">
             <input id="pluginInstallUploadInput" type="file" multiple>
             <button id="pluginInstallUploadBtn" class="ghost" type="button">上傳並檢查</button>

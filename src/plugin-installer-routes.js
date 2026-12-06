@@ -28,7 +28,8 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
   api.post('/plugins/install/stage-upload', requireOwner, wrap(async (req, res) => {
     const installer = ensureInstaller();
     const files = req.body?.files;
-    const data = await installer.stageUpload(files);
+    const sourceUrl = typeof req.body?.sourceUrl === 'string' ? req.body.sourceUrl.trim() : '';
+    const data = await installer.stageUpload(files, { sourceUrl });
     res.json({ ok: true, ...data });
   }));
 

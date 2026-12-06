@@ -200,6 +200,7 @@
       const err = new Error(data.error || '請求失敗');
       err.status = res.status;
       err.code = data.code;
+      if (data.details) err.details = data.details;
       throw err;
     }
     return data;
@@ -7084,7 +7085,21 @@
     session: null,
     busy: false,
     pendingResumeUrl: '',
+    guidedSourceUrl: '',
   };
+
+  function setInstallAmGuide(url) {
+    const clean = typeof url === 'string' && /^https:\/\/forums\.alliedmods\.net\//i.test(url.trim())
+      ? url.trim()
+      : '';
+    installState.guidedSourceUrl = clean;
+    const box = $('pluginInstallAmGuide');
+    const link = $('pluginInstallAmOpenLink');
+    const txt = $('pluginInstallAmUrlText');
+    if (box) box.hidden = !clean;
+    if (link) link.href = clean || '#';
+    if (txt) txt.textContent = clean;
+  }
 
   function installShowError(msg, githubLinks) {
     const errEl = $('pluginInstallError');
@@ -7141,6 +7156,7 @@
   function openPluginInstallDialog(prefillUrl = '') {
     if (!canEditFiles()) return;
     discardInstallSessionSilent();
+    setInstallAmGuide('');
     installShowError('');
     $('pluginInstallDiffBox').hidden = true;
     if (prefillUrl) $('pluginInstallUrl').value = prefillUrl;
@@ -7399,6 +7415,7 @@
       return;
     }
     installState.busy = true;
+    setInstallAmGuide('');
     installShowError('');
     const btn = $('pluginInstallFetchBtn');
     const prevText = btn.textContent;
@@ -7410,7 +7427,13 @@
       renderInstallSession(data);
       setInstallStep(2);
     } catch (err) {
-      installShowError(err.message, err.details && err.details.githubLinks);
+      if (err && err.code === 'CLOUDFLARE_BLOCKED') {
+        const targetUrl = (err.details && err.details.sourceUrl) || url;
+        setInstallAmGuide(targetUrl);
+        installShowError('');
+      } else {
+        installShowError(err.message, err.details && err.details.githubLinks);
+      }
     } finally {
       installState.busy = false;
       btn.disabled = false;
@@ -7431,13 +7454,16 @@
     });
   }
 
-  async function runInstallStageUpload() {
+  async function runInstallStageUpload(overrideFiles) {
     const input = $('pluginInstallUploadInput');
-    const fileList = input && input.files ? Array.from(input.files) : [];
+    const fileList = Array.isArray(overrideFiles)
+      ? overrideFiles
+      : (input && input.files ? Array.from(input.files) : []);
     if (fileList.length === 0) {
       installShowError('請先選擇要上傳的檔案或 .zip。');
       return;
     }
+    if (installState.busy) return;
     installState.busy = true;
     installShowError('');
     const btn = $('pluginInstallUploadBtn');
@@ -7450,8 +7476,12 @@
         const base64 = await readFileAsBase64(f);
         files.push({ name: f.name, base64 });
       }
-      const data = await api('/api/plugins/install/stage-upload', { method: 'POST', body: { files } });
+      const body = { files };
+      if (installState.guidedSourceUrl) body.sourceUrl = installState.guidedSourceUrl;
+      const data = await api('/api/plugins/install/stage-upload', { method: 'POST', body });
       installState.busy = false;
+      setInstallAmGuide('');
+      if (input) input.value = '';
       renderInstallSession(data);
       setInstallStep(2);
     } catch (err) {
@@ -7786,7 +7816,43 @@
     });
   }
   if ($('pluginInstallUploadBtn')) {
-    $('pluginInstallUploadBtn').addEventListener('click', runInstallStageUpload);
+    $('pluginInstallUploadBtn').addEventListener('click', () => runInstallStageUpload());
+  }
+  if ($('pluginInstallAmDismissBtn')) {
+    $('pluginInstallAmDismissBtn').addEventListener('click', () => setInstallAmGuide(''));
+  }
+  if ($('pluginInstallUploadInput')) {
+    $('pluginInstallUploadInput').addEventListener('change', () => {
+      const input = $('pluginInstallUploadInput');
+      if (installState.guidedSourceUrl && input && input.files && input.files.length > 0) {
+        runInstallStageUpload(Array.from(input.files));
+      }
+    });
+  }
+  if ($('pluginInstallDropZone')) {
+    const dz = $('pluginInstallDropZone');
+    let dragDepth = 0;
+    dz.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragDepth += 1;
+      dz.classList.add('is-dragover');
+    });
+    dz.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    dz.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dz.classList.remove('is-dragover');
+    });
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dz.classList.remove('is-dragover');
+      const dropped = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+      if (dropped.length > 0) runInstallStageUpload(dropped);
+    });
   }
   if ($('pluginInstallBackBtn')) {
     $('pluginInstallBackBtn').addEventListener('click', () => {

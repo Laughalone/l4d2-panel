@@ -3,6 +3,12 @@
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## 版本號 - 日期` 區段，
 發布流程會把該版本的區段放進 GitHub 發布說明，面板的「檢查更新」也會顯示新於目前版本的所有區段。
 
+## Unreleased
+
+### 新增與改進
+- **AlliedModders 半自動更新引導與拖放自動試編譯**：當 `forums.alliedmods.net` 受 Cloudflare 驗證防護攔截（HTTP 403）時，安裝對話框自動切換為引導卡片，提供「開啟 AlliedModders 頁面」按鈕與拖放上傳區；於瀏覽器下載附件後直接拖入（或選取檔案）即可自動試編譯、差異比對，並在部署後自動保留原 AlliedModders 來源網址。
+- **AlliedModders 更新檢查自動改查 `sourcemod.net/newstats.php`**：當「檢查插件更新」遇到 AlliedModders Cloudflare 攔截時，自動查詢 L4D2 公開統計頁並依貼文 ID、插件名稱（`myinfo.name`）或檔名嘗試配對對應插件，擷取全球伺服器回報的最高有效版本號（過濾單台雜訊）與本機版本進行語意化比對，不需使用者手動查詢 `addon_id`。
+
 ## 1.0.34 - 2026-12-06
 
 ### 修正

@@ -1112,7 +1112,7 @@ function createApp(ctx) {
       }
     }
     if (res.headersSent) return;
-    res.status(error.status || 500).json({ ok: false, error: error.message, code: error.code || 'INTERNAL' });
+    res.status(error.status || 500).json({ ok: false, error: error.message, code: error.code || 'INTERNAL', ...(error.details ? { details: error.details } : {}) });
   });
   return app;
 }
