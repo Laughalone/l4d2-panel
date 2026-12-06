@@ -467,15 +467,16 @@ th { color: var(--faint); font-weight: 600; }
   box-shadow: -12px 0 40px rgba(0, 0, 0, 0.45);
 }
 .plugin-drawer .code-editor-wrap { height: clamp(280px, 50vh, 520px); }
-table.plugins { table-layout: fixed; width: 100%; min-width: 720px; }
-table.plugins th:nth-child(1), table.plugins td:nth-child(1) { width: 24%; }
-table.plugins th:nth-child(2), table.plugins td:nth-child(2) { width: 14%; }
-table.plugins th:nth-child(3), table.plugins td:nth-child(3) { width: 10%; }
-table.plugins th:nth-child(4), table.plugins td:nth-child(4) { width: 20%; }
-table.plugins th:nth-child(5), table.plugins td:nth-child(5) { width: 14%; }
-table.plugins th:nth-child(6), table.plugins td:nth-child(6) { width: 18%; }
-.plugin-row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.plugin-row-actions button, .small-btn { min-height: 32px; padding: 4px 10px; font-size: 0.85rem; }
+table.plugins { table-layout: fixed; width: 100%; min-width: 860px; }
+table.plugins .col-plugin { width: 21%; }
+table.plugins .col-author { width: 12%; }
+table.plugins .col-version { width: 8%; }
+table.plugins .col-source { width: 18%; }
+table.plugins .col-checked { width: 12%; }
+table.plugins .col-status { width: 15%; }
+table.plugins .col-actions { width: 14%; white-space: nowrap; }
+.plugin-row-actions { display: flex; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+.plugin-row-actions button, .small-btn { min-height: 32px; padding: 4px 10px; font-size: 0.85rem; white-space: nowrap; flex: 0 0 auto; }
 .plugin-action-out {
   margin: 10px 0 0;
   padding: 10px 12px;

@@ -241,13 +241,13 @@
               <table class="plugins">
                 <thead>
                   <tr>
-                    <th aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="name">插件 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
-                    <th aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="author">作者 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
-                    <th>版本</th>
-                    <th aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="sourceMtime">原始碼 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
-                    <th id="pluginCheckedColHead" aria-sort="none" hidden><button type="button" class="th-sort-btn" data-plugin-sort="checkedAt">上次檢查 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
-                    <th>狀態</th>
-                    <th>操作</th>
+                    <th class="col-plugin" aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="name">插件 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
+                    <th class="col-author" aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="author">作者 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
+                    <th class="col-version">版本</th>
+                    <th class="col-source" aria-sort="none"><button type="button" class="th-sort-btn" data-plugin-sort="sourceMtime">原始碼 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
+                    <th id="pluginCheckedColHead" class="col-checked" aria-sort="none" hidden><button type="button" class="th-sort-btn" data-plugin-sort="checkedAt">上次檢查 <span class="sort-ind" aria-hidden="true">⇅</span></button></th>
+                    <th class="col-status">狀態</th>
+                    <th class="col-actions">操作</th>
                   </tr>
                 </thead>
                 <tbody id="pluginRows"></tbody>

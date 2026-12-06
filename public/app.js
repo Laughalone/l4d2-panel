@@ -4493,6 +4493,7 @@
       tr.addEventListener('click', () => selectPlugin(item));
 
       const binary = document.createElement('td');
+      binary.className = 'col-plugin';
       const binaryNameEl = document.createElement('div');
       binaryNameEl.className = 'cell-ellipsis';
       binaryNameEl.textContent = item.binaryName;
@@ -4503,6 +4504,7 @@
       binary.append(binaryNameEl, binaryTimeEl);
 
       const authorTd = document.createElement('td');
+      authorTd.className = 'col-author';
       const authorEl = document.createElement('div');
       authorEl.className = 'cell-ellipsis';
       if (infoAuthor) {
@@ -4520,6 +4522,7 @@
       authorTd.appendChild(authorEl);
 
       const versionTd = document.createElement('td');
+      versionTd.className = 'col-version';
       const versionEl = document.createElement('div');
       versionEl.className = 'cell-ellipsis';
       if (infoVersion) {
@@ -4537,6 +4540,7 @@
       versionTd.appendChild(versionEl);
 
       const source = document.createElement('td');
+      source.className = 'col-source';
       const sourceEl = document.createElement('div');
       sourceEl.className = 'cell-ellipsis';
       const sourceText = item.hasSource && item.sourceRel ? item.sourceRel : '—';
@@ -4551,6 +4555,7 @@
       }
 
       const status = document.createElement('td');
+      status.className = 'col-status';
       for (const [label, kind, title] of pluginBadges(item)) {
         const badge = document.createElement('span');
         badge.className = kind ? `badge ${kind}` : 'badge';
@@ -4560,6 +4565,7 @@
       }
 
       const actions = document.createElement('td');
+      actions.className = 'col-actions';
       if (item.where === 'enabled' || item.where === 'disabled') {
         const wrap = document.createElement('div');
         wrap.className = 'plugin-row-actions';
@@ -4588,6 +4594,7 @@
 
       if (canEditFiles()) {
         const checkedTd = document.createElement('td');
+        checkedTd.className = 'col-checked';
         const chk = getPluginLastCheckInfo(item.binaryName);
         const chkEl = document.createElement('div');
         chkEl.className = 'muted small';

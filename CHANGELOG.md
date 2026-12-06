@@ -5,6 +5,9 @@
 
 ## Unreleased
 
+### 修正
+- 修正插件列表加入「上次檢查」欄位後，因固定 6 欄 `nth-child` 寬度加總為 100% 導致第 7 欄「操作」按鈕被擠壓換行的版面問題：改用語意化欄位寬度並讓操作按鈕保持單行不換行。
+
 ### 調整與文件
 - 新增 GNU General Public License v3.0（`LICENSE`）授權檔案並於 `package.json` 標記 `GPL-3.0-or-later`。
 - 清理範例設定與程式碼中的個人預設值：將 RCON 預設主機改為 `127.0.0.1`、移除寫死的個人 `steamcmd.exe` 預設路徑。
