@@ -1485,32 +1485,6 @@
     el.scrollTop = el.scrollHeight;
   }
 
-  const QUICK_COMMANDS = [
-    { id: 'btnPluginList', label: '插件清單', command: 'sm plugins list' },
-    { label: 'SourceMod 版本', command: 'sm version' },
-    { label: 'Metamod 版本', command: 'meta version' },
-    { label: 'Metamod 插件清單', command: 'meta list' },
-    { label: '擴充模組清單', command: 'sm exts list' },
-  ];
-
-  function renderQuickCommands() {
-    const container = $('quickCommands');
-    if (!container) return;
-    container.replaceChildren();
-    for (const item of QUICK_COMMANDS) {
-      const btn = document.createElement('button');
-      if (item.id) btn.id = item.id;
-      btn.type = 'button';
-      btn.className = 'ghost';
-      btn.textContent = item.label;
-      btn.title = item.command;
-      btn.addEventListener('click', () => {
-        sendRcon(item.command, $('quickOut')).catch((err) => toast(err.message, 'bad'));
-      });
-      container.appendChild(btn);
-    }
-  }
-
   const CONSOLE_PRESET_GROUPS = [
     {
       label: '伺服器狀態與地圖',
@@ -5636,7 +5610,7 @@
     if (!ok) return;
     try {
       const data = await api('/api/server/stop', { method: 'POST', body: { confirm: true } });
-      $('quickOut').textContent = data.output || '已送出 quit。';
+      appendConsole('quit', data.output || '已送出 quit。', true);
       toast('已送出停止指令。', 'ok');
       setTimeout(loadLaunch, 1200);
     } catch (err) {
@@ -5862,7 +5836,7 @@
     if (!ok) return;
     try {
       const data = await api('/api/actions/changelevel', { method: 'POST', body: { map: name, confirm: true } });
-      $('quickOut').textContent = data.output || '已送出。';
+      appendConsole(`${method} ${name}`, data.output || '已送出。', true);
       if (state.mapsData) {
         state.mapsData.changelevel = {
           ...(state.mapsData.changelevel || {}),
@@ -5882,7 +5856,6 @@
       toast(err.message, 'bad');
     }
   });
-  renderQuickCommands();
   renderConsolePresets();
   $('consoleForm').addEventListener('submit', async (event) => {
     event.preventDefault();
