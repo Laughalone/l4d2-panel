@@ -34,7 +34,17 @@
       <p id="publicBanner" class="banner" hidden></p>
       <div class="cards">
         <article class="card stat"><span>主機名稱</span><strong id="publicHostname">—</strong></article>
-        <article class="card stat"><span>目前地圖</span><strong id="publicMap">—</strong></article>
+        <article class="card stat stat-map">
+          <span>目前地圖</span>
+          <div class="map-card-body">
+            <img id="publicMapCover" class="map-card-cover" alt="" hidden>
+            <div class="map-card-text">
+              <strong id="publicMap">—</strong>
+              <span id="publicMapSub" class="muted small" hidden></span>
+              <a id="publicMapLink" class="map-card-link small" target="_blank" rel="noopener noreferrer" hidden>工作坊訂閱頁面</a>
+            </div>
+          </div>
+        </article>
         <article class="card stat"><span>線上人數</span><strong id="publicPlayers">—</strong></article>
         <article class="card stat"><span>伺服器狀態</span><strong id="publicOnlineText">檢查中</strong></article>
       </div>
@@ -108,7 +118,17 @@
           </div>
           <div class="cards">
             <article class="card stat"><span>伺服器名稱</span><strong id="hostname">—</strong></article>
-            <article class="card stat"><span>地圖</span><strong id="mapName">—</strong></article>
+            <article class="card stat stat-map">
+              <span>地圖</span>
+              <div class="map-card-body">
+                <img id="mapCover" class="map-card-cover" alt="" hidden>
+                <div class="map-card-text">
+                  <strong id="mapName">—</strong>
+                  <span id="mapSub" class="muted small" hidden></span>
+                  <a id="mapLink" class="map-card-link small" target="_blank" rel="noopener noreferrer" hidden>工作坊訂閱頁面</a>
+                </div>
+              </div>
+            </article>
             <article class="card stat"><span>玩家</span><strong id="playerCount">—</strong></article>
             <article class="card stat"><span>狀態</span><strong id="onlineText">—</strong></article>
           </div>

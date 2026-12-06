@@ -30,6 +30,32 @@ const OFFICIAL_MAP_CODES = Object.freeze(
 );
 
 const OFFICIAL_CODE_SET = new Set(OFFICIAL_MAP_CODES.map((code) => code.toLowerCase()));
+const OFFICIAL_CHAPTER_MAP = new Map();
+for (const campaign of OFFICIAL_CAMPAIGNS) {
+  for (const ch of campaign.chapters) {
+    OFFICIAL_CHAPTER_MAP.set(ch.code.toLowerCase(), {
+      code: ch.code,
+      campaign: campaign.title,
+      chapter: ch.name,
+    });
+  }
+}
+
+function resolveOfficialMap(code) {
+  const key = String(code || '').trim().toLowerCase();
+  if (!key) return null;
+  const hit = OFFICIAL_CHAPTER_MAP.get(key);
+  if (!hit) return null;
+  return {
+    code: hit.code,
+    campaign: hit.campaign,
+    chapter: hit.chapter,
+    official: true,
+    workshopId: null,
+    workshopUrl: null,
+    previewUrl: null,
+  };
+}
 
 const OFFICIAL_OTHER_RE = /^(credits|curling_stadium|motionprimingtest(_rev)?|navigationtest_a|styleguide_[a-z0-9_]+|test_[a-z0-9_]+|tutorial_standards(_vs)?|zoo_[a-z0-9_]+|c5m1_waterfront_sndscape)$/i;
 
@@ -325,6 +351,7 @@ module.exports = {
   SCAN_FALLBACK_WARNING,
   STALE_CACHE_WARNING,
   parseMapsOutput,
+  resolveOfficialMap,
   groupMaps,
   scanBsp,
   listMaps,

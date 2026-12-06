@@ -6,7 +6,7 @@ const { PanelError, explainFsError } = require('./errors');
 const { normalizeRelative, isInside, assertPluginRel } = require('./safe-path');
 const { buildPluginCommand } = require('./plugin-actions');
 const { redactLaunchArgs, redactLaunchRecord } = require('./launch');
-const { listMaps } = require('./maps');
+const { listMaps, resolveOfficialMap } = require('./maps');
 const { verifyReauth } = require('./reauth');
 const { registerAccountRoutes } = require('./accounts-routes');
 const { registerPluginDetailRoutes } = require('./plugin-routes');
@@ -166,7 +166,63 @@ function createApp(ctx) {
   publicApi.get('/health', (_req, res) => {
     res.json({ ok: true, version: ctx.version });
   });
-  publicApi.get('/public/status', (req, res) => {
+  async function resolveStatusMapInfo(mapCode) {
+    const code = typeof mapCode === 'string' ? mapCode.trim() : '';
+    if (!code) return null;
+    const official = resolveOfficialMap(code);
+    if (official) return official;
+    if (ctx.workshop && typeof ctx.workshop.getMapIndex === 'function') {
+      try {
+        const idx = await ctx.workshop.getMapIndex();
+        const entry = idx && typeof idx.get === 'function' ? idx.get(code.toLowerCase()) : null;
+        if (entry) {
+          return {
+            code,
+            campaign: entry.title || null,
+            chapter: entry.label || null,
+            official: false,
+            workshopId: entry.workshopId || null,
+            workshopUrl: entry.workshopUrl || null,
+            previewUrl: entry.workshopId ? `/api/public/map-preview?id=${encodeURIComponent(entry.workshopId)}` : null,
+          };
+        }
+      } catch {
+        // Fall back to raw code if VPK index lookup fails.
+      }
+    }
+    return {
+      code,
+      campaign: null,
+      chapter: null,
+      official: false,
+      workshopId: null,
+      workshopUrl: null,
+      previewUrl: null,
+    };
+  }
+
+  publicApi.get('/public/map-preview', wrap(async (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!/^[1-9][0-9]{0,19}$/.test(id)) {
+      res.status(400).json({ ok: false, error: '工作坊 ID 不合法。', code: 'BAD_ID' });
+      return;
+    }
+    if (!ctx.workshop || typeof ctx.workshop.getPreviewImage !== 'function') {
+      res.status(404).end();
+      return;
+    }
+    const img = await ctx.workshop.getPreviewImage(id);
+    if (!img) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', img.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(img.buffer);
+  }));
+
+  publicApi.get('/public/status', wrap(async (req, res) => {
     if (ctx.publicRateLimit) {
       const limit = ctx.publicRateLimit.check(clientIp(req));
       if (!limit.allowed) {
@@ -175,8 +231,10 @@ function createApp(ctx) {
         return;
       }
     }
-    res.json(ctx.publicStatus.get());
-  });
+    const payload = ctx.publicStatus.get();
+    payload.mapInfo = await resolveStatusMapInfo(payload.map);
+    res.json(payload);
+  }));
   publicApi.get('/setup-status', wrap(async (_req, res) => {
     res.json({ ok: true, needsPasswordSetup: !ctx.users.hasUsers(), version: ctx.version });
   }));
@@ -295,11 +353,15 @@ function createApp(ctx) {
   }));
   registerAccountRoutes(api, ctx, { record, wrap, lockMessage });
 
-  api.get('/status', (_req, res) => {
-    res.json(ctx.publicStatus.getAdmin());
-  });
+  api.get('/status', wrap(async (_req, res) => {
+    const payload = ctx.publicStatus.getAdmin();
+    payload.mapInfo = await resolveStatusMapInfo(payload.map);
+    res.json(payload);
+  }));
   api.post('/status/refresh', wrap(async (_req, res) => {
-    res.json(await ctx.publicStatus.forceRefresh());
+    const payload = await ctx.publicStatus.forceRefresh();
+    payload.mapInfo = await resolveStatusMapInfo(payload.map);
+    res.json(payload);
   }));
   async function handlePlayerAction(req, res, mode) {
     const auditAction = mode === 'ban' ? 'player.ban' : 'player.kick';

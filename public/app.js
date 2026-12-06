@@ -375,13 +375,86 @@
     return { start, stop, refresh, handleVisibilityChange };
   }
 
+  function renderCurrentMapCard({ nameEl, subEl, linkEl, coverEl, data }) {
+    const rawMap = data && typeof data.map === 'string' ? data.map : '';
+    const info = data && data.mapInfo && typeof data.mapInfo === 'object' ? data.mapInfo : null;
+    let titleText = rawMap || '—';
+    if (info) {
+      if (info.campaign && info.chapter) titleText = `${info.campaign} — ${info.chapter}`;
+      else if (info.campaign) titleText = info.campaign;
+      else if (info.chapter) titleText = info.chapter;
+    }
+    if (nameEl) nameEl.textContent = titleText;
+    if (subEl) {
+      if (rawMap && titleText !== rawMap) {
+        subEl.textContent = rawMap;
+        subEl.hidden = false;
+      } else {
+        subEl.textContent = '';
+        subEl.hidden = true;
+      }
+    }
+    if (linkEl) {
+      const safeUrl = info && typeof info.workshopUrl === 'string'
+        && info.workshopUrl.startsWith('https://steamcommunity.com/')
+        ? info.workshopUrl
+        : '';
+      if (safeUrl) {
+        linkEl.href = safeUrl;
+        linkEl.hidden = false;
+      } else {
+        linkEl.removeAttribute('href');
+        linkEl.hidden = true;
+      }
+    }
+    if (coverEl) {
+      const previewUrl = info && typeof info.previewUrl === 'string'
+        && info.previewUrl.startsWith('/api/public/map-preview?')
+        ? info.previewUrl
+        : '';
+      if (previewUrl) {
+        if (coverEl.dataset.src !== previewUrl) {
+          coverEl.dataset.src = previewUrl;
+          coverEl.src = previewUrl;
+        }
+        coverEl.alt = titleText;
+        coverEl.hidden = coverEl.dataset.failed === previewUrl;
+      } else {
+        coverEl.hidden = true;
+        coverEl.removeAttribute('src');
+        delete coverEl.dataset.src;
+        delete coverEl.dataset.failed;
+      }
+    }
+  }
+
+  for (const imgId of ['publicMapCover', 'mapCover']) {
+    const imgEl = $(imgId);
+    if (imgEl) {
+      imgEl.addEventListener('error', () => {
+        if (imgEl.dataset.src) imgEl.dataset.failed = imgEl.dataset.src;
+        imgEl.hidden = true;
+      });
+      imgEl.addEventListener('load', () => {
+        delete imgEl.dataset.failed;
+        if (imgEl.dataset.src) imgEl.hidden = false;
+      });
+    }
+  }
+
   function renderPublicStatus(data) {
     const pill = $('publicStatusPill');
     if (data.online === true) {
       pill.textContent = '線上';
       pill.className = 'pill ok';
       $('publicHostname').textContent = data.hostname || '—';
-      $('publicMap').textContent = data.map || '—';
+      renderCurrentMapCard({
+        nameEl: $('publicMap'),
+        subEl: $('publicMapSub'),
+        linkEl: $('publicMapLink'),
+        coverEl: $('publicMapCover'),
+        data,
+      });
       if (data.players != null && data.maxPlayers != null) {
         $('publicPlayers').textContent = `${data.players} / ${data.maxPlayers}`;
       } else if (data.players != null) {
@@ -394,14 +467,26 @@
       pill.textContent = '離線';
       pill.className = 'pill bad';
       $('publicHostname').textContent = '—';
-      $('publicMap').textContent = '—';
+      renderCurrentMapCard({
+        nameEl: $('publicMap'),
+        subEl: $('publicMapSub'),
+        linkEl: $('publicMapLink'),
+        coverEl: $('publicMapCover'),
+        data: null,
+      });
       $('publicPlayers').textContent = '—';
       $('publicOnlineText').textContent = '離線';
     } else {
       pill.textContent = '檢查中';
       pill.className = 'pill';
       $('publicHostname').textContent = '—';
-      $('publicMap').textContent = '—';
+      renderCurrentMapCard({
+        nameEl: $('publicMap'),
+        subEl: $('publicMapSub'),
+        linkEl: $('publicMapLink'),
+        coverEl: $('publicMapCover'),
+        data: null,
+      });
       $('publicPlayers').textContent = '—';
       $('publicOnlineText').textContent = '檢查中';
     }
@@ -1020,7 +1105,13 @@
       pill.textContent = '線上';
       pill.className = 'pill ok';
       $('hostname').textContent = data.hostname || '—';
-      $('mapName').textContent = data.map || '—';
+      renderCurrentMapCard({
+        nameEl: $('mapName'),
+        subEl: $('mapSub'),
+        linkEl: $('mapLink'),
+        coverEl: $('mapCover'),
+        data,
+      });
       const humans = data.humans == null ? '?' : data.humans;
       const max = data.maxPlayers == null ? '?' : data.maxPlayers;
       $('playerCount').textContent = `${humans} / ${max}`;

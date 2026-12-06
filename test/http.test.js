@@ -309,6 +309,7 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
       online: null,
       hostname: '',
       map: '',
+      mapInfo: null,
       players: null,
       maxPlayers: null,
       list: [],
@@ -340,7 +341,7 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
     const data = r1.json;
     assert.deepEqual(
       Object.keys(data).sort(),
-      ['hostname', 'list', 'map', 'maxPlayers', 'nextUpdateAt', 'ok', 'online', 'players', 'serverNow', 'updatedAt'],
+      ['hostname', 'list', 'map', 'mapInfo', 'maxPlayers', 'nextUpdateAt', 'ok', 'online', 'players', 'serverNow', 'updatedAt'],
     );
     assert.equal(data.ok, true);
     assert.equal(data.online, true);
@@ -419,7 +420,7 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
     assert.equal(rconCalls, 2);
     assert.deepEqual(
       Object.keys(offline.json).sort(),
-      ['hostname', 'list', 'map', 'maxPlayers', 'nextUpdateAt', 'ok', 'online', 'players', 'serverNow', 'updatedAt'],
+      ['hostname', 'list', 'map', 'mapInfo', 'maxPlayers', 'nextUpdateAt', 'ok', 'online', 'players', 'serverNow', 'updatedAt'],
     );
     assert.equal(offline.json.ok, true);
     assert.equal(offline.json.online, false);

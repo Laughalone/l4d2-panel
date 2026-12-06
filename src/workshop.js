@@ -28,6 +28,41 @@ const MAX_ADDONINFO_TEXT_BYTES = 256 * 1024;
 const SERVER_RUNNING_MSG = '伺服器執行中會鎖住載入中的 VPK，請先停止伺服器再操作。';
 const FILE_LOCKED_MSG = '檔案目前被其他程式鎖定或權限不足，請確認伺服器已完全停止後再試。';
 
+const ALLOWED_STEAM_IMAGE_HOSTS = new Set([
+  'steamuserimages-a.akamaihd.net',
+  'images.steamusercontent.com',
+  'cdn.steamusercontent.com',
+  'steamcdn-a.akamaihd.net',
+  'shared.akamai.steamstatic.com',
+  'shared.fastly.steamstatic.com',
+]);
+const PREVIEW_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_PREVIEW_IMAGE_BYTES = 2 * 1024 * 1024;
+
+function detectImageContentType(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (buf.subarray(0, 4).toString('ascii') === 'GIF8') return 'image/gif';
+  return null;
+}
+
+function isAllowedSteamImageUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  return ALLOWED_STEAM_IMAGE_HOSTS.has(host)
+    || host.endsWith('.steamusercontent.com')
+    || host.endsWith('.steamstatic.com');
+}
+
 const ALLOWED_STEAM_HOSTS_EXACT = new Set([
   'steamusercontent.com',
   'steamcontent.com',
@@ -1287,6 +1322,8 @@ function createWorkshopService({
 
   // In-memory check cache: publishedfileid -> { result, title, timeUpdated, previewUrl, consumerAppId, removed, checkedAt }
   const checkCache = new Map();
+  const previewDir = path.join(paths.dataDir, 'workshop-previews');
+  const previewInflight = new Map();
   let lastCheck = null;
 
   let currentJob = null;
@@ -2190,6 +2227,91 @@ function createWorkshopService({
     return byMap;
   }
 
+  async function isInstalledWorkshopId(id) {
+    if (mapping.findByPublishedId(id)) return true;
+    const enabled = await listVpkDir(addonsDir);
+    for (const item of enabled) {
+      if (inferWorkshopId(item.file) === id) return true;
+    }
+    return false;
+  }
+
+  async function getPreviewImage(rawId) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!/^[1-9][0-9]{0,19}$/.test(id)) return null;
+    if (!(await isInstalledWorkshopId(id))) return null;
+
+    const metaFile = path.join(previewDir, `${id}.json`);
+    const binFile = path.join(previewDir, `${id}.bin`);
+    try {
+      const metaRaw = JSON.parse(await fsp.readFile(metaFile, 'utf8'));
+      if (
+        metaRaw
+        && typeof metaRaw.contentType === 'string'
+        && Number.isFinite(metaRaw.fetchedAt)
+        && (Date.now() - metaRaw.fetchedAt) < PREVIEW_CACHE_TTL_MS
+      ) {
+        const buffer = await fsp.readFile(binFile);
+        if (detectImageContentType(buffer)) {
+          return { buffer, contentType: metaRaw.contentType };
+        }
+      }
+    } catch {
+      // Cache miss or corrupt cache entry; fetch fresh below.
+    }
+
+    if (previewInflight.has(id)) return previewInflight.get(id);
+    const task = (async () => {
+      try {
+        const mapped = mapping.findByPublishedId(id);
+        const cached = checkCache.get(id);
+        let previewUrl = (mapped && mapped.previewUrl)
+          || (cached && !cached.removed && cached.previewUrl)
+          || '';
+        if (!previewUrl) {
+          const detailsMap = await fetchWorkshopDetails([id], { fetchImpl, timeoutMs: apiTimeoutMs });
+          const d = detailsMap.get(id);
+          if (d && d.result === 1 && d.previewUrl) {
+            previewUrl = d.previewUrl;
+            checkCache.set(id, {
+              result: 1,
+              title: d.title,
+              timeUpdated: d.timeUpdated,
+              previewUrl: d.previewUrl,
+              consumerAppId: d.consumerAppId,
+              removed: false,
+              checkedAt: new Date().toISOString(),
+            });
+          }
+        }
+        if (!isAllowedSteamImageUrl(previewUrl)) return null;
+        const response = await fetchImpl(previewUrl, {
+          method: 'GET',
+          redirect: 'error',
+          headers: { 'User-Agent': 'l4d2-panel' },
+          signal: AbortSignal.timeout(apiTimeoutMs),
+        });
+        if (!response || !response.ok) return null;
+        const arrBuf = await response.arrayBuffer();
+        const buffer = Buffer.from(arrBuf);
+        if (buffer.length === 0 || buffer.length > MAX_PREVIEW_IMAGE_BYTES) return null;
+        const contentType = detectImageContentType(buffer);
+        if (!contentType) return null;
+        await fsp.mkdir(previewDir, { recursive: true });
+        await fsp.writeFile(binFile, buffer);
+        await fsp.writeFile(metaFile, `${JSON.stringify({ contentType, fetchedAt: Date.now() })}
+`);
+        return { buffer, contentType };
+      } catch {
+        return null;
+      }
+    })().finally(() => {
+      previewInflight.delete(id);
+    });
+    previewInflight.set(id, task);
+    return task;
+  }
+
   async function waitForCurrentJob() {
     if (currentJobPromise) await currentJobPromise;
     return getJobSnapshot();
@@ -2213,6 +2335,7 @@ function createWorkshopService({
     waitForCurrentJob,
     clearPendingRestartFlags,
     getMapIndex,
+    getPreviewImage,
     settings,
     mapping,
   };

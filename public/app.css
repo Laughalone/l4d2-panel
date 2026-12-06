@@ -203,6 +203,34 @@ textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-h
 .launch-grid { margin-top: 0; }
 .stat span { color: var(--faint); font-size: 0.85rem; }
 .stat strong { display: block; margin-top: 6px; font-size: 1.15rem; word-break: break-word; }
+.map-card-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+.map-card-cover {
+  width: 72px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  flex: 0 0 auto;
+  background: #10150e;
+}
+.map-card-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.map-card-text strong {
+  margin-top: 0;
+}
+.map-card-link {
+  color: var(--accent-2);
+  text-decoration: underline;
+  justify-self: start;
+}
 .pill { border-radius: 999px; padding: 4px 10px; background: var(--bg-3); }
 .pill.ok { color: var(--ink); background: var(--ok); }
 .pill.bad { color: #2a0906; background: var(--danger); }

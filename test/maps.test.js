@@ -651,3 +651,135 @@ test('multi-part workshop VPKs prefer workshop title (with part label) and share
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('public and admin status include mapInfo and /api/public/map-preview caches Steam cover safely', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-status-mapinfo-'));
+  try {
+    const game = path.join(root, 'game');
+    const panel = path.join(root, 'panel');
+    await fs.mkdir(path.join(game, 'cfg'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'plugins', 'disabled'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'scripting'), { recursive: true });
+    await fs.mkdir(path.join(game, 'addons', 'sourcemod', 'configs'), { recursive: true });
+    await fs.mkdir(path.join(panel, 'data'), { recursive: true });
+
+    await fs.writeFile(path.join(game, 'addons', '634688101.vpk'), buildTestVpk([
+      { ext: 'txt', dir: ' ', name: 'addoninfo', data: '"AddonInfo" { "addontitle" "Yama" }' },
+      { ext: 'txt', dir: 'missions', name: 'yama', data: '"mission" { "DisplayTitle" "Yama" "modes" { "coop" { "1" { "Map" "l4d2_yama_1" "DisplayName" "1. 清水寺" } } } }' },
+      { ext: 'bsp', dir: 'maps', name: 'l4d2_yama_1', data: 'bsp1' },
+    ]));
+
+    const fakeJpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('FAKEJPEGDATA')]);
+    let imgFetches = 0;
+    const workshopFetch = async (url) => {
+      const href = String(url);
+      if (href.includes('GetPublishedFileDetails')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            response: {
+              publishedfiledetails: [{
+                publishedfileid: '634688101',
+                result: 1,
+                title: 'Yama',
+                consumer_app_id: 550,
+                preview_url: 'https://images.steamusercontent.com/ugc/test/cover.jpg',
+                time_updated: 1700000000,
+              }],
+            },
+          }),
+        };
+      }
+      if (href === 'https://images.steamusercontent.com/ugc/test/cover.jpg') {
+        imgFetches += 1;
+        return { ok: true, status: 200, arrayBuffer: async () => fakeJpg };
+      }
+      throw new Error(`unexpected fetch ${href}`);
+    };
+
+    let currentMap = 'c1m1_hotel';
+    const config = loadConfig({
+      panelRoot: panel,
+      skipEnv: true,
+      quiet: true,
+      overrides: {
+        host: '127.0.0.1',
+        port: 0,
+        server: {
+          root: game,
+          gameDir: game,
+          rcon: { host: '127.0.0.1', port: 1, password: 'x', autoReadFromServerCfg: false, timeoutMs: 1000 },
+        },
+        dataDir: path.join(panel, 'data'),
+        stagingDir: path.join(panel, 'staging'),
+      },
+    });
+    const ctx = await buildContext(config, {
+      workshopFetch,
+      rconExecImpl: async () => `hostname: Test\nmap     : ${currentMap} at: 0 x, 0 y, 0 z\nplayers : 0 humans, 0 bots (4 max)\n`,
+    });
+    await ctx.users.setPassword('admin', 'correcthorsebattery');
+    const { server } = await listen(ctx);
+    const port = server.address().port;
+    const jar = {};
+    try {
+      await ctx.publicStatus.poll();
+      const pubOfficial = await request(port, { path: '/api/public/status' });
+      assert.equal(pubOfficial.status, 200);
+      assert.equal(pubOfficial.json.mapInfo.campaign, '死亡都心');
+      assert.equal(pubOfficial.json.mapInfo.chapter, '飯店');
+      assert.equal(pubOfficial.json.mapInfo.official, true);
+
+      currentMap = 'l4d2_yama_1';
+      await ctx.publicStatus.poll();
+      const pubWs = await request(port, { path: '/api/public/status' });
+      assert.equal(pubWs.status, 200);
+      assert.equal(pubWs.json.mapInfo.campaign, 'Yama');
+      assert.equal(pubWs.json.mapInfo.chapter, '1. 清水寺');
+      assert.equal(pubWs.json.mapInfo.workshopId, '634688101');
+      assert.equal(pubWs.json.mapInfo.previewUrl, '/api/public/map-preview?id=634688101');
+
+      // Public preview proxy fetches once and caches on disk
+      const img1 = await request(port, { path: '/api/public/map-preview?id=634688101' });
+      assert.equal(img1.status, 200);
+      assert.equal(img1.headers['content-type'], 'image/jpeg');
+      assert.equal(imgFetches, 1);
+
+      const img2 = await request(port, { path: '/api/public/map-preview?id=634688101' });
+      assert.equal(img2.status, 200);
+      assert.equal(imgFetches, 1);
+
+      // Uninstalled ID returns 404; invalid ID returns 400
+      const notInstalled = await request(port, { path: '/api/public/map-preview?id=123456789' });
+      assert.equal(notInstalled.status, 404);
+      const badId = await request(port, { path: '/api/public/map-preview?id=abc' });
+      assert.equal(badId.status, 400);
+
+      // Admin /api/status also includes mapInfo
+      const setup = await request(port, { path: '/api/setup-status' });
+      cookieJar(setup, jar);
+      const login = await request(port, {
+        method: 'POST',
+        path: '/api/login',
+        headers: {
+          'content-type': 'application/json',
+          cookie: cookieHeader(jar),
+          'x-csrf-token': jar.l4d2_csrf,
+        },
+        body: JSON.stringify({ username: 'admin', password: 'correcthorsebattery' }),
+      });
+      cookieJar(login, jar);
+      const adm = await request(port, { path: '/api/status', headers: { cookie: cookieHeader(jar) } });
+      assert.equal(adm.status, 200);
+      assert.equal(adm.json.mapInfo.campaign, 'Yama');
+      assert.equal(adm.json.mapInfo.chapter, '1. 清水寺');
+    } finally {
+      ctx.publicStatus.stop();
+      ctx.tls.stop();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
