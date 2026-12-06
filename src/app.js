@@ -12,6 +12,7 @@ const { registerAccountRoutes } = require('./accounts-routes');
 const { registerPluginDetailRoutes } = require('./plugin-routes');
 const { registerPluginInstallerRoutes } = require('./plugin-installer-routes');
 const { registerServerBackupRoutes } = require('./server-backup-routes');
+const { registerPlatformRoutes } = require('./platform-routes');
 const { registerWorkshopRoutes } = require('./workshop-routes');
 const {
   parseUserId,
@@ -650,6 +651,7 @@ function createApp(ctx) {
   registerPluginDetailRoutes(api, ctx, { record, wrap, lockMessage, asGitError, tryRcon, requireConfirm, requireFileOwner });
   registerPluginInstallerRoutes(api, ctx, { record, wrap });
   registerServerBackupRoutes(api, ctx, { record, wrap });
+  registerPlatformRoutes(api, ctx, { record, wrap });
   if (ctx.workshop) {
     registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requireWorkshopOwner });
   }

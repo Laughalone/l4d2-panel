@@ -650,6 +650,62 @@
           </div>
 
           <div class="card stack">
+            <div class="section-head">
+              <h3>SourceMod／Metamod／Extensions 平台管理</h3>
+              <button id="platformCheckBtn" class="ghost small-btn" type="button">檢查平台更新</button>
+            </div>
+            <p class="muted small">查詢官方最新 Windows 版本（免 API 額度）；升級時強制要求停服、預設先自動建立完整備份，並保留既有的 <code>addons/sourcemod/configs/</code> 與 <code>cfg/sourcemod/</code> 設定檔不覆寫。</p>
+            <div class="cards">
+              <div class="card stack">
+                <div class="section-head">
+                  <strong>SourceMod</strong>
+                  <span id="platformSmBadge" class="badge">—</span>
+                </div>
+                <div id="platformSmCurrent" class="muted small">本機版本：—</div>
+                <div id="platformSmLatest" class="muted small">官方最新：尚未檢查</div>
+                <div class="row wrap">
+                  <select id="platformSmBranch" class="compact-select" aria-label="SourceMod 分支">
+                    <option value="1.12">分支 1.12（穩定／建議）</option>
+                    <option value="1.11">分支 1.11</option>
+                  </select>
+                  <button id="platformSmUpgradeBtn" class="primary small-btn" type="button">安全升級 SourceMod</button>
+                </div>
+              </div>
+              <div class="card stack">
+                <div class="section-head">
+                  <strong>Metamod:Source</strong>
+                  <span id="platformMmsBadge" class="badge">—</span>
+                </div>
+                <div id="platformMmsCurrent" class="muted small">本機版本：—</div>
+                <div id="platformMmsLatest" class="muted small">官方最新：尚未檢查</div>
+                <div class="row wrap">
+                  <select id="platformMmsBranch" class="compact-select" aria-label="Metamod 分支">
+                    <option value="1.12">分支 1.12（建議）</option>
+                    <option value="1.11">分支 1.11</option>
+                  </select>
+                  <button id="platformMmsUpgradeBtn" class="primary small-btn" type="button">安全升級 Metamod</button>
+                </div>
+              </div>
+            </div>
+            <details id="platformExtsDetails">
+              <summary id="platformExtsSummary">Extensions 擴充套件清單（0）</summary>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>檔案／名稱</th>
+                      <th>載入狀態</th>
+                      <th>版本／說明</th>
+                      <th>GitHub 來源</th>
+                    </tr>
+                  </thead>
+                  <tbody id="platformExtsRows"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+
+          <div class="card stack">
             <h3>建立伺服器完整遷移備份</h3>
             <p id="serverBackupEstimate" class="muted small">正在計算伺服器備份範圍…</p>
             <form id="serverBackupCreateForm" class="stack">
@@ -1150,6 +1206,22 @@
       <p id="pluginSourceReposEmpty" class="muted small" hidden>尚未加入任何更新來源庫。</p>
       <div id="pluginSourceReposList" class="stack"></div>
     </div>
+  </dialog>
+
+  <dialog id="platformUpgradeDialog" class="narrow-dialog">
+    <form id="platformUpgradeForm" class="stack">
+      <h3 id="platformUpgradeTitle">安全升級平台核心</h3>
+      <p id="platformUpgradeDesc" class="muted small"></p>
+      <p id="platformUpgradeWarn" class="banner warn" hidden></p>
+      <label class="check"><input id="platformUpgradeBackupFirst" type="checkbox" checked>升級前自動建立伺服器完整備份（強烈建議）</label>
+      <label for="platformUpgradePwd">請輸入面板密碼確認升級</label>
+      <input id="platformUpgradePwd" type="password" autocomplete="current-password" required>
+      <p id="platformUpgradeError" class="form-error" hidden></p>
+      <div class="row end">
+        <button id="platformUpgradeCancel" class="ghost" type="button">取消</button>
+        <button id="platformUpgradeSubmit" class="primary" type="submit">確認升級</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="serverBackupRestoreDialog" class="narrow-dialog">

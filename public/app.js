@@ -1106,7 +1106,7 @@
       loadFileRoots();
     }
     if (view === 'logs') loadLogList();
-    if (view === 'maintenance') loadServerBackups();
+    if (view === 'maintenance') { loadPlatformStatus(); loadServerBackups(); }
     if (view === 'tls') loadTls();
     if (view === 'accounts') loadAccounts();
     if (view === 'audit') loadAudit();
@@ -8759,6 +8759,238 @@
       } finally {
         serverBackupState.downloadingWorkshop = false;
         btn.disabled = false;
+      }
+    });
+  }
+
+
+  // --- SourceMod / Metamod / Extensions Platform Manager (Phase 2) ---
+  const platformState = {
+    status: null,
+    pendingUpgrade: null,
+  };
+
+  function renderPlatformStatus(data) {
+    platformState.status = data;
+    const sm = data.sourcemod || {};
+    const mms = data.metamod || {};
+    const lc = data.lastCheck || {};
+    const lcSm = lc.sourcemod || null;
+    const lcMms = lc.metamod || null;
+
+    if ($('platformSmBranch') && sm.branch) $('platformSmBranch').value = sm.branch;
+    if ($('platformMmsBranch') && mms.branch) $('platformMmsBranch').value = mms.branch;
+
+    const smBadge = $('platformSmBadge');
+    if (smBadge) {
+      if (!sm.installed) { smBadge.className = 'badge warn'; smBadge.textContent = '未安裝'; }
+      else if (lcSm && lcSm.updateAvailable) { smBadge.className = 'badge warn'; smBadge.textContent = '有新版'; }
+      else { smBadge.className = 'badge ok'; smBadge.textContent = '已安裝'; }
+    }
+    const mmsBadge = $('platformMmsBadge');
+    if (mmsBadge) {
+      if (!mms.installed) { mmsBadge.className = 'badge warn'; mmsBadge.textContent = '未安裝'; }
+      else if (lcMms && lcMms.updateAvailable) { mmsBadge.className = 'badge warn'; mmsBadge.textContent = '有新版'; }
+      else { mmsBadge.className = 'badge ok'; mmsBadge.textContent = '已安裝'; }
+    }
+
+    if ($('platformSmCurrent')) {
+      $('platformSmCurrent').textContent = `本機版本：${sm.version || (sm.installed ? '已安裝（停服狀態未知 Build）' : '尚未安裝')}`;
+    }
+    if ($('platformSmLatest')) {
+      $('platformSmLatest').textContent = lcSm && lcSm.latest
+        ? `官方最新：${lcSm.latest.version}（${formatTime(lc.checkedAt)}）`
+        : (lcSm && lcSm.error ? `檢查失敗：${lcSm.error}` : '官方最新：尚未檢查');
+    }
+    if ($('platformMmsCurrent')) {
+      $('platformMmsCurrent').textContent = `本機版本：${mms.version || (mms.installed ? '已安裝（停服狀態未知 Build）' : '尚未安裝')}`;
+    }
+    if ($('platformMmsLatest')) {
+      $('platformMmsLatest').textContent = lcMms && lcMms.latest
+        ? `官方最新：${lcMms.latest.version}（${formatTime(lc.checkedAt)}）`
+        : (lcMms && lcMms.error ? `檢查失敗：${lcMms.error}` : '官方最新：尚未檢查');
+    }
+
+    const exts = Array.isArray(data.extensions) ? data.extensions : [];
+    const failedCount = exts.filter((e) => e.runtimeStatus === 'failed').length;
+    if ($('platformExtsSummary')) {
+      $('platformExtsSummary').textContent = `Extensions 擴充套件清單（${exts.length}${failedCount ? `，${failedCount} 個載入失敗` : ''}）`;
+    }
+    const rows = $('platformExtsRows');
+    if (rows) {
+      rows.replaceChildren();
+      for (const ext of exts) {
+        const tr = document.createElement('tr');
+        const tdName = document.createElement('td');
+        const nTop = document.createElement('div');
+        nTop.textContent = ext.file;
+        tdName.appendChild(nTop);
+        if (ext.runtimeName) {
+          const nSub = document.createElement('div');
+          nSub.className = 'muted small';
+          nSub.textContent = ext.runtimeName;
+          tdName.appendChild(nSub);
+        }
+
+        const tdSt = document.createElement('td');
+        const stB = document.createElement('span');
+        if (ext.runtimeStatus === 'loaded') { stB.className = 'badge ok'; stB.textContent = '已載入'; }
+        else if (ext.runtimeStatus === 'failed') { stB.className = 'badge bad'; stB.textContent = '載入失敗'; }
+        else if (ext.runtimeStatus === 'unloaded') { stB.className = 'badge'; stB.textContent = '未載入'; }
+        else { stB.className = 'badge'; stB.textContent = '停服／未偵測'; }
+        tdSt.appendChild(stB);
+
+        const tdDet = document.createElement('td');
+        tdDet.className = 'muted small';
+        tdDet.textContent = [ext.runtimeVersion, ext.runtimeDetail].filter(Boolean).join(' · ') || '—';
+
+        const tdSrc = document.createElement('td');
+        const srcWrap = document.createElement('div');
+        srcWrap.className = 'row wrap';
+        if (ext.source && ext.source.url) {
+          const a = document.createElement('a');
+          a.href = ext.source.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = ext.source.latestTag ? `最新 ${ext.source.latestTag}` : `${ext.source.owner}/${ext.source.repo}`;
+          const unBtn = document.createElement('button');
+          unBtn.type = 'button';
+          unBtn.className = 'ghost small-btn';
+          unBtn.textContent = '解除';
+          unBtn.addEventListener('click', async () => {
+            try {
+              await api('/api/platform/extensions/unlink', { method: 'POST', body: { key: ext.key } });
+              loadPlatformStatus();
+            } catch (err) {
+              toast(err.message, 'bad');
+            }
+          });
+          srcWrap.append(a, unBtn);
+        } else {
+          const linkBtn = document.createElement('button');
+          linkBtn.type = 'button';
+          linkBtn.className = 'ghost small-btn';
+          linkBtn.textContent = '綁定 GitHub';
+          linkBtn.addEventListener('click', async () => {
+            const url = window.prompt(`請輸入 ${ext.file} 的 GitHub 專案網址（例如 https://github.com/owner/repo）：`, '');
+            if (!url || !url.trim()) return;
+            try {
+              await api('/api/platform/extensions/link', { method: 'POST', body: { key: ext.key, url: url.trim() } });
+              toast('已綁定擴充套件 GitHub 來源。', 'ok');
+              loadPlatformStatus();
+            } catch (err) {
+              toast(err.message, 'bad');
+            }
+          });
+          srcWrap.appendChild(linkBtn);
+        }
+        tdSrc.appendChild(srcWrap);
+        tr.append(tdName, tdSt, tdDet, tdSrc);
+        rows.appendChild(tr);
+      }
+    }
+  }
+
+  async function loadPlatformStatus() {
+    if (!canEditFiles()) return;
+    try {
+      const data = await api('/api/platform/status');
+      renderPlatformStatus(data);
+    } catch (err) {
+      if (err.status !== 401) toast(err.message, 'bad');
+    }
+  }
+
+  function openPlatformUpgradeDialog(target) {
+    if (!canEditFiles()) return;
+    const branch = target === 'sourcemod'
+      ? ($('platformSmBranch') ? $('platformSmBranch').value : '1.12')
+      : ($('platformMmsBranch') ? $('platformMmsBranch').value : '1.12');
+    const label = target === 'sourcemod' ? 'SourceMod' : 'Metamod:Source';
+    platformState.pendingUpgrade = { target, branch };
+    $('platformUpgradeTitle').textContent = `安全升級 ${label}（分支 ${branch}）`;
+    $('platformUpgradeDesc').textContent = `將從官方下載最新 ${label} ${branch} Windows 版本並覆寫核心檔案，既有的 configs/ 與 cfg/sourcemod/ 設定檔將保留不覆蓋。`;
+    const running = Boolean(platformState.status && platformState.status.serverRunning);
+    const warn = $('platformUpgradeWarn');
+    if (running) {
+      warn.hidden = false;
+      warn.textContent = '伺服器目前正在運行中，請先回到「總覽」停止伺服器後再執行升級。';
+    } else {
+      warn.hidden = true;
+      warn.textContent = '';
+    }
+    $('platformUpgradeBackupFirst').checked = true;
+    $('platformUpgradePwd').value = '';
+    $('platformUpgradeError').hidden = true;
+    $('platformUpgradeSubmit').disabled = running;
+    const dlg = $('platformUpgradeDialog');
+    if (dlg && !dlg.open) dlg.showModal();
+  }
+
+  if ($('platformCheckBtn')) {
+    $('platformCheckBtn').addEventListener('click', async () => {
+      if (!canEditFiles()) return;
+      const btn = $('platformCheckBtn');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '檢查中…';
+      try {
+        const data = await api('/api/platform/check', {
+          method: 'POST',
+          body: {
+            smBranch: $('platformSmBranch') ? $('platformSmBranch').value : '1.12',
+            mmsBranch: $('platformMmsBranch') ? $('platformMmsBranch').value : '1.12',
+          },
+        });
+        renderPlatformStatus(data);
+        toast('已完成 SourceMod／Metamod 與擴充套件版本檢查。', 'ok');
+      } catch (err) {
+        toast(err.message, 'bad');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($('platformSmUpgradeBtn')) {
+    $('platformSmUpgradeBtn').addEventListener('click', () => openPlatformUpgradeDialog('sourcemod'));
+  }
+  if ($('platformMmsUpgradeBtn')) {
+    $('platformMmsUpgradeBtn').addEventListener('click', () => openPlatformUpgradeDialog('metamod'));
+  }
+  if ($('platformUpgradeCancel')) {
+    $('platformUpgradeCancel').addEventListener('click', () => $('platformUpgradeDialog').close());
+  }
+  if ($('platformUpgradeForm')) {
+    $('platformUpgradeForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!canEditFiles() || !platformState.pendingUpgrade) return;
+      const errEl = $('platformUpgradeError');
+      errEl.hidden = true;
+      const btn = $('platformUpgradeSubmit');
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '備份與升級中…';
+      try {
+        const res = await api('/api/platform/upgrade', {
+          method: 'POST',
+          body: {
+            target: platformState.pendingUpgrade.target,
+            branch: platformState.pendingUpgrade.branch,
+            backupFirst: Boolean($('platformUpgradeBackupFirst').checked),
+            password: $('platformUpgradePwd').value,
+          },
+        });
+        $('platformUpgradeDialog').close();
+        toast(`已升級至 ${res.version}（更新 ${res.filesUpdated} 檔，保留 ${(res.filesPreserved || []).length} 個既有設定檔）。`, 'ok');
+        loadPlatformStatus();
+        loadServerBackups();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
       }
     });
   }
