@@ -1,4 +1,4 @@
-# L4D2 指揮面板（L4D2 Admin Panel）
+# L4D2 伺服器面板（L4D2 Admin Panel）
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 

@@ -4,22 +4,28 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>L4D2 指揮面板</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <title>L4D2 伺服器面板</title>
+  <link rel="icon" href="/favicon.ico" type="image/x-icon">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
   <div id="publicView">
     <header class="top public-top">
       <div class="brand">
-        <img src="/favicon.svg" alt="" width="36" height="36">
+        <img class="brand-icon" src="/brand-icon.png" alt="Left 4 Dead 2" width="36" height="36">
         <div>
-          <strong>L4D2 伺服器狀態</strong>
+          <strong>L4D2 伺服器面板</strong>
           <div class="muted small">Left 4 Dead 2</div>
         </div>
       </div>
       <div class="top-meta">
-        <span id="publicStatusPill" class="pill">檢查中</span>
+        <span id="publicStatusPill" class="pill status-dot">檢查中</span>
+        <select id="publicThemeSelect" class="theme-select" aria-label="切換配色主題">
+          <option value="modern">現代冷藍</option>
+          <option value="emerald">極光翡翠</option>
+          <option value="classic">經典軍綠</option>
+        </select>
+        <button id="publicModeToggle" class="ghost icon-btn" type="button" aria-label="切換深色或淺色模式" title="切換深色／淺色模式"></button>
         <button id="publicAdminBtn" class="primary" type="button">管理員登入</button>
       </div>
     </header>
@@ -69,22 +75,65 @@
   <div id="appView" hidden>
     <header class="top">
       <div class="brand">
-        <img src="/favicon.svg" alt="" width="36" height="36">
+        <img class="brand-icon" src="/brand-icon.png" alt="Left 4 Dead 2" width="36" height="36">
         <div>
-          <strong>L4D2 指揮面板</strong>
+          <strong>L4D2 伺服器面板</strong>
         </div>
       </div>
       <div class="top-meta">
-        <span id="versionPill" class="pill">版本 —</span>
-        <button id="updateCheckBtn" class="ghost" type="button">檢查更新</button>
-        <button id="updateRollbackBtn" class="ghost" type="button" hidden>退回上一版</button>
-        <span id="connPill" class="pill">連線中</span>
-        <span id="who" class="muted"></span>
-        <button id="changePasswordBtn" class="ghost" type="button">變更密碼</button>
-        <button id="publicHomeBtn" class="ghost" type="button">離開後台</button>
-        <button id="logoutBtn" class="ghost" type="button">登出</button>
+        <span id="connPill" class="pill status-dot" hidden>連線中</span>
+        <button id="modeToggle" class="ghost icon-btn" type="button" aria-label="切換深色或淺色模式" title="切換深色／淺色模式"></button>
+        <div id="accountMenuWrap" class="account-menu">
+          <button id="accountMenuBtn" class="ghost account-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="accountDropdown">
+            <span id="accountTriggerIcon" class="account-trigger-icon" aria-hidden="true"></span>
+            <span id="who" class="account-trigger-name">帳號</span>
+            <span id="accountTriggerCaret" class="account-trigger-caret" aria-hidden="true"></span>
+          </button>
+          <div id="accountDropdown" class="account-dropdown" role="menu" hidden>
+            <div class="menu-section">
+              <div class="menu-label">外觀主題</div>
+              <div class="menu-field">
+                <select id="themeSelect" class="theme-select menu-select" aria-label="切換配色主題">
+                  <option value="modern">現代冷藍</option>
+                  <option value="emerald">極光翡翠</option>
+                  <option value="classic">經典軍綠</option>
+                </select>
+              </div>
+            </div>
+            <div class="menu-divider" role="separator"></div>
+            <div class="menu-section">
+              <div class="menu-version-row">
+                <span class="menu-label">面板版本</span>
+                <span id="versionPill" class="pill version-pill">版本 —</span>
+              </div>
+              <button id="updateCheckBtn" class="menu-item" type="button" role="menuitem">檢查更新</button>
+              <button id="updateRollbackBtn" class="menu-item" type="button" role="menuitem" hidden>退回上一版</button>
+            </div>
+            <div class="menu-divider" role="separator"></div>
+            <div class="menu-section">
+              <button id="publicHomeBtn" class="menu-item" type="button" role="menuitem">切換至前台公開頁</button>
+              <button id="changePasswordBtn" class="menu-item" type="button" role="menuitem">變更密碼</button>
+              <button id="logoutBtn" class="menu-item danger-item" type="button" role="menuitem">登出</button>
+            </div>
+          </div>
+        </div>
       </div>
     </header>
+    <div id="serverQuickBar" class="server-bar" aria-label="伺服器快捷控制列">
+      <div class="server-bar-inner">
+        <div class="server-bar-info">
+          <strong id="quickServerName" class="server-bar-name">L4D2 專用伺服器</strong>
+          <span id="quickServerBadge" class="badge status-dot">連線中</span>
+          <span id="quickServerMeta" class="muted small server-bar-meta"></span>
+        </div>
+        <div class="server-bar-actions">
+          <button id="quickStartBtn" class="primary small-btn" type="button">啟動</button>
+          <button id="quickStopBtn" class="danger small-btn" type="button" hidden>停止</button>
+          <button id="quickLogsBtn" class="ghost small-btn" type="button">日誌</button>
+          <button id="quickRconBtn" class="ghost small-btn" type="button">RCON</button>
+        </div>
+      </div>
+    </div>
     <div class="shell">
       <nav class="nav" aria-label="主要">
         <button type="button" data-nav="dashboard" class="active">總覽</button>
@@ -151,7 +200,7 @@
               </details>
             </div>
           </div>
-          <p class="muted">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。伺服器執行中時，「重啟伺服器」會先正常停止，停不下來再強制結束後啟動。停止會送出 RCON quit。</p>
+          <p id="launchCardIntro" class="muted small">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。伺服器執行中時，「重啟伺服器」會先正常停止，停不下來再強制結束後啟動。停止會送出 RCON quit。</p>
           <form id="launchForm" class="card">
             <div class="section-head">
               <h3>伺服器</h3>
@@ -517,49 +566,8 @@
               <button id="workshopRefreshBtn" class="ghost" type="button">重新整理</button>
             </div>
           </div>
-          <p class="muted small page-intro">貼上 Steam 工作坊網址或項目 ID 即可下載地圖 VPK，並可點擊「檢查更新」比對 Steam 最新版本或啟用／停用、刪除現有 VPK；若是自行放入的 VPK，也能手動連結對應的工作坊 ID 以便追蹤更新與顯示地圖封面。下載可在開服時進行，但啟用、停用、更新或刪除需先停止伺服器，且新地圖需重啟伺服器後才會載入。</p>
+          <p class="muted small page-intro">管理已安裝的自訂地圖 VPK、從 Steam 工作坊下載單張地圖或批次匯入合集。</p>
           <p id="workshopServerBanner" class="banner" hidden></p>
-
-          <form id="workshopSteamcmdForm" class="card workshop-card" hidden>
-            <div class="section-head">
-              <h3>steamcmd 設定</h3>
-              <span id="workshopSteamcmdBadge" class="badge muted">讀取中</span>
-            </div>
-            <label for="workshopSteamcmdPath">steamcmd 執行檔路徑</label>
-            <div class="row workshop-input-row">
-              <input id="workshopSteamcmdPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="C:\steamcmd\steamcmd.exe">
-              <button id="workshopSteamcmdSaveBtn" class="ghost" type="submit">儲存</button>
-            </div>
-            <p class="muted small">下載與更新工作坊地圖時優先呼叫此 steamcmd；若失敗且項目提供 Steam 檔案網址，會自動改用備援下載。</p>
-          </form>
-
-          <form id="workshopDownloadForm" class="card workshop-card" hidden>
-            <h3>下載工作坊地圖</h3>
-            <div class="row workshop-input-row">
-              <input id="workshopDownloadInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊網址或 ID">
-              <button id="workshopDownloadBtn" class="primary" type="submit">下載</button>
-            </div>
-            <p class="muted small">新地圖可在伺服器執行中下載，但需重新啟動伺服器才會載入（換圖不會載入新的 VPK）；更新、啟用、停用、刪除需要先停止伺服器。</p>
-          </form>
-
-          <div class="card workshop-card stack">
-            <h3>匯入工作坊合集（批次下載）</h3>
-            <form id="workshopCollectionForm" class="row workshop-input-row">
-              <input id="workshopCollectionInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊合集（Collection）網址或 ID">
-              <button id="workshopCollectionInspectBtn" class="ghost" type="submit">解析合集</button>
-            </form>
-            <p id="workshopCollectionError" class="form-error" hidden></p>
-            <div id="workshopCollectionPreview" class="stack" hidden>
-              <div class="section-head">
-                <strong id="workshopCollectionTitle"></strong>
-                <div class="row wrap">
-                  <button id="workshopCollectionSelectUninstalled" class="ghost small-btn" type="button">勾選全部未安裝</button>
-                  <button id="workshopCollectionDownloadBtn" class="primary small-btn" type="button">批次下載已勾選項目</button>
-                </div>
-              </div>
-              <div id="workshopCollectionList" class="stack"></div>
-            </div>
-          </div>
 
           <div id="workshopJobCard" class="card workshop-card" hidden>
             <div class="section-head">
@@ -574,17 +582,76 @@
             <pre id="workshopJobLog" class="terminal"></pre>
           </div>
 
-          <div class="card workshop-card">
-            <div class="section-head">
-              <h3>已安裝的 VPK</h3>
-              <span id="workshopLastCheck" class="muted small">尚未檢查更新</span>
+          <div class="subtabs" role="tablist" aria-label="工作坊地圖分頁">
+            <button id="workshopTabInstalled" class="subtab active" type="button" role="tab" aria-selected="true" data-workshop-tab="installed">
+              <span>已安裝地圖</span>
+              <span id="workshopInstalledCount" class="subtab-count" hidden>0</span>
+            </button>
+            <button id="workshopTabDownload" class="subtab" type="button" role="tab" aria-selected="false" data-workshop-tab="download">下載與合集</button>
+            <button id="workshopTabSettings" class="subtab" type="button" role="tab" aria-selected="false" data-workshop-tab="settings" hidden>
+              <span>SteamCMD 設定</span>
+              <span id="workshopSteamcmdTabWarn" class="badge bad" hidden>未設定</span>
+            </button>
+          </div>
+
+          <div data-workshop-panel="installed">
+            <div class="card workshop-card">
+              <div class="section-head">
+                <h3>已安裝的 VPK</h3>
+                <span id="workshopLastCheck" class="muted small">尚未檢查更新</span>
+              </div>
+              <div class="row filters">
+                <input id="workshopFilter" type="search" placeholder="篩選標題、檔名或工作坊 ID…" autocomplete="off" spellcheck="false">
+                <label class="check workshop-update-filter"><input id="workshopOnlyUpdates" type="checkbox">只顯示有更新</label>
+              </div>
+              <div id="workshopList" class="stack workshop-list"></div>
+              <p id="workshopEmpty" class="muted" hidden>目前 addons 目錄中沒有 VPK 檔案。</p>
             </div>
-            <div class="row filters">
-              <input id="workshopFilter" type="search" placeholder="篩選標題、檔名或工作坊 ID…" autocomplete="off" spellcheck="false">
-              <label class="check workshop-update-filter"><input id="workshopOnlyUpdates" type="checkbox">只顯示有更新</label>
+          </div>
+
+          <div data-workshop-panel="download" hidden>
+            <form id="workshopDownloadForm" class="card workshop-card" hidden>
+              <h3>下載單一工作坊地圖</h3>
+              <div class="row workshop-input-row">
+                <input id="workshopDownloadInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊網址或 ID">
+                <button id="workshopDownloadBtn" class="primary" type="submit">下載</button>
+              </div>
+              <p class="muted small">開服中亦可下載新地圖，重啟伺服器後即自動載入。</p>
+            </form>
+
+            <div class="card workshop-card stack">
+              <h3>匯入工作坊合集（批次下載）</h3>
+              <form id="workshopCollectionForm" class="row workshop-input-row">
+                <input id="workshopCollectionInput" autocomplete="off" spellcheck="false" placeholder="貼上 Steam 工作坊合集（Collection）網址或 ID">
+                <button id="workshopCollectionInspectBtn" class="ghost" type="submit">解析合集</button>
+              </form>
+              <p id="workshopCollectionError" class="form-error" hidden></p>
+              <div id="workshopCollectionPreview" class="stack" hidden>
+                <div class="section-head">
+                  <strong id="workshopCollectionTitle"></strong>
+                  <div class="row wrap">
+                    <button id="workshopCollectionSelectUninstalled" class="ghost small-btn" type="button">勾選全部未安裝</button>
+                    <button id="workshopCollectionDownloadBtn" class="primary small-btn" type="button">批次下載已勾選項目</button>
+                  </div>
+                </div>
+                <div id="workshopCollectionList" class="stack"></div>
+              </div>
             </div>
-            <div id="workshopList" class="stack workshop-list"></div>
-            <p id="workshopEmpty" class="muted" hidden>目前 addons 目錄中沒有 VPK 檔案。</p>
+          </div>
+
+          <div data-workshop-panel="settings" hidden>
+            <form id="workshopSteamcmdForm" class="card workshop-card" hidden>
+              <div class="section-head">
+                <h3>steamcmd 設定</h3>
+                <span id="workshopSteamcmdBadge" class="badge muted">讀取中</span>
+              </div>
+              <label for="workshopSteamcmdPath">steamcmd 執行檔路徑</label>
+              <div class="row workshop-input-row">
+                <input id="workshopSteamcmdPath" class="mono-input" autocomplete="off" spellcheck="false" placeholder="C:\steamcmd\steamcmd.exe">
+                <button id="workshopSteamcmdSaveBtn" class="ghost" type="submit">儲存</button>
+              </div>
+              <p class="muted small">優先使用 steamcmd 下載與更新；若失敗且項目提供直連網址則自動切換備援。</p>
+            </form>
           </div>
         </section>
 

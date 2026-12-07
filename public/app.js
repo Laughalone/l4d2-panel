@@ -447,7 +447,7 @@
     const pill = $('publicStatusPill');
     if (data.online === true) {
       pill.textContent = '線上';
-      pill.className = 'pill ok';
+      pill.className = 'pill status-dot ok';
       $('publicHostname').textContent = data.hostname || '—';
       renderCurrentMapCard({
         nameEl: $('publicMap'),
@@ -466,7 +466,7 @@
       $('publicOnlineText').textContent = '線上';
     } else if (data.online === false) {
       pill.textContent = '離線';
-      pill.className = 'pill bad';
+      pill.className = 'pill status-dot bad';
       $('publicHostname').textContent = '—';
       renderCurrentMapCard({
         nameEl: $('publicMap'),
@@ -479,7 +479,7 @@
       $('publicOnlineText').textContent = '離線';
     } else {
       pill.textContent = '檢查中';
-      pill.className = 'pill';
+      pill.className = 'pill status-dot';
       $('publicHostname').textContent = '—';
       renderCurrentMapCard({
         nameEl: $('publicMap'),
@@ -799,10 +799,20 @@
       saveBtn.disabled = !canSettings;
     }
     if (dlForm) dlForm.hidden = !canManage;
+    const dlTab = $('workshopTabDownload');
+    const stTab = $('workshopTabSettings');
+    if (dlTab) dlTab.hidden = !canManage;
+    if (stTab) stTab.hidden = !canSettings;
+    if (state.workshopSubtab === 'download' && !canManage) setWorkshopSubtab('installed');
+    if (state.workshopSubtab === 'settings' && !canSettings) setWorkshopSubtab('installed');
   }
 
   function applyLaunchPermissions() {
     const canManage = canManageLaunch();
+    const formEl = $('launchForm');
+    const introEl = $('launchCardIntro');
+    if (formEl) formEl.hidden = !canManage;
+    if (introEl) introEl.hidden = !canManage;
     const cmdEl = $('launchCommandLine');
     const saveBtn = $('launchSave');
     const noteEl = $('launchReadOnlyNote');
@@ -1152,6 +1162,7 @@
       $('mapName').textContent = '—';
       $('playerCount').textContent = '—';
     }
+    updateQuickBarFromStatus(data);
     $('statusRaw').textContent = data.raw || data.error || '';
     const body = $('playerRows');
     body.replaceChildren();
@@ -5746,6 +5757,7 @@
     if (stopBtn) stopBtn.disabled = busy;
     if (killBtn) killBtn.disabled = busy;
     if ($('launchSave') && canManageLaunch()) $('launchSave').disabled = busy;
+    syncQuickLaunchButtons(running, busy);
   }
 
   function renderLaunchProgress(job) {
@@ -6370,7 +6382,7 @@
     state.workshopJob = job || null;
     const card = $('workshopJobCard');
     if (!card) return;
-    if (!job) {
+    if (!job || !job.state) {
       card.hidden = true;
       return;
     }
@@ -6679,6 +6691,16 @@
         : (data.serverRunning ? '伺服器執行中會鎖住載入中的 VPK，請先停止伺服器再操作。' : '');
     }
 
+    const countEl = $('workshopInstalledCount');
+    if (countEl) {
+      const cnt = Array.isArray(data.items) ? data.items.length : 0;
+      countEl.textContent = String(cnt);
+      countEl.hidden = cnt === 0;
+    }
+    const warnEl = $('workshopSteamcmdTabWarn');
+    if (warnEl) {
+      warnEl.hidden = !canSettings || Boolean(steamcmd.exists);
+    }
     renderWorkshopList();
   }
 
@@ -9359,5 +9381,249 @@
     });
   }
 
+
+  // ===== Modern UI: Themes, Inline SVG Icons & Sticky Quick Server Bar =====
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICON_PATHS = {
+    dashboard: [['rect', { x: 3, y: 3, width: 7, height: 9, rx: 1.5 }], ['rect', { x: 14, y: 3, width: 7, height: 5, rx: 1.5 }], ['rect', { x: 14, y: 12, width: 7, height: 9, rx: 1.5 }], ['rect', { x: 3, y: 16, width: 7, height: 5, rx: 1.5 }]],
+    plugins: [['path', { d: 'M12 2v5' }], ['path', { d: 'M7 7h10l-1 6a4 4 0 0 1-8 0L7 7Z' }], ['path', { d: 'M12 17v5' }]],
+    workshop: [['path', { d: 'M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20V6.5Z' }], ['path', { d: 'M9 4v13.5' }], ['path', { d: 'M15 6.5V20' }]],
+    files: [['path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z' }]],
+    logs: [['path', { d: 'M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z' }], ['path', { d: 'M8 9h8' }], ['path', { d: 'M8 13h8' }], ['path', { d: 'M8 17h5' }]],
+    maintenance: [['path', { d: 'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.5-2.5 2.3-2.3Z' }]],
+    tls: [['rect', { x: 5, y: 11, width: 14, height: 9, rx: 2 }], ['path', { d: 'M8 11V7a4 4 0 0 1 8 0v4' }]],
+    accounts: [['circle', { cx: 9, cy: 8, r: 3.5 }], ['path', { d: 'M3 19a6 6 0 0 1 12 0' }], ['circle', { cx: 17, cy: 9, r: 2.5 }], ['path', { d: 'M16 14.5a4.5 4.5 0 0 1 5 4.5' }]],
+    audit: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M12 7v5l3 2' }]],
+    sun: [['circle', { cx: 12, cy: 12, r: 4 }], ['path', { d: 'M12 2v2' }], ['path', { d: 'M12 20v2' }], ['path', { d: 'm4.93 4.93 1.41 1.41' }], ['path', { d: 'm17.66 17.66 1.41 1.41' }], ['path', { d: 'M2 12h2' }], ['path', { d: 'M20 12h2' }], ['path', { d: 'm6.34 17.66-1.41 1.41' }], ['path', { d: 'm19.07 4.93-1.41 1.41' }]],
+    moon: [['path', { d: 'M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11Z' }]],
+    play: [['polygon', { points: '6 4 20 12 6 20 6 4' }]],
+    stop: [['rect', { x: 5, y: 5, width: 14, height: 14, rx: 2 }]],
+    refresh: [['path', { d: 'M20 11a8 8 0 1 0 2 5.3' }], ['path', { d: 'M20 4v7h-7' }]],
+    terminal: [['polyline', { points: '5 8 10 12 5 16' }], ['line', { x1: 12, y1: 16, x2: 19, y2: 16 }]],
+    logout: [['path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4' }], ['polyline', { points: '16 17 21 12 16 7' }], ['line', { x1: 21, y1: 12, x2: 9, y2: 12 }]],
+    user: [['circle', { cx: 12, cy: 8, r: 4 }], ['path', { d: 'M4 20a8 8 0 0 1 16 0' }]],
+    chevronDown: [['polyline', { points: '6 9 12 15 18 9' }]],
+    key: [['circle', { cx: 8, cy: 15, r: 4 }], ['path', { d: 'm11 12 8-8' }], ['path', { d: 'm16 7 3 3' }], ['path', { d: 'm18 5 2 2' }]],
+    globe: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', { d: 'M3 12h18' }], ['path', { d: 'M12 3a13 13 0 0 1 0 18' }], ['path', { d: 'M12 3a13 13 0 0 0 0 18' }]],
+    download: [['path', { d: 'M12 3v12' }], ['polyline', { points: '7 10 12 15 17 10' }], ['path', { d: 'M5 20h14' }]],
+  };
+
+  function createUiIcon(name) {
+    const spec = ICON_PATHS[name];
+    if (!spec) return null;
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'ui-icon');
+    for (const [tag, attrs] of spec) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  function setButtonIconAndLabel(btn, iconName, label) {
+    if (!btn) return;
+    btn.classList.add('btn-with-icon');
+    btn.replaceChildren();
+    const ic = createUiIcon(iconName);
+    if (ic) btn.appendChild(ic);
+    if (label) {
+      const span = document.createElement('span');
+      span.textContent = label;
+      btn.appendChild(span);
+    }
+  }
+
+  const THEME_STORAGE_KEY = 'l4d2_ui_theme';
+  const MODE_STORAGE_KEY = 'l4d2_ui_mode';
+  const VALID_THEMES = new Set(['modern', 'emerald', 'classic']);
+  const VALID_MODES = new Set(['light', 'dark']);
+
+  function getSavedTheme() {
+    try {
+      const v = localStorage.getItem(THEME_STORAGE_KEY);
+      if (VALID_THEMES.has(v)) return v;
+    } catch {}
+    return 'modern';
+  }
+
+  function getSavedMode() {
+    try {
+      const v = localStorage.getItem(MODE_STORAGE_KEY);
+      if (VALID_MODES.has(v)) return v;
+    } catch {}
+    return 'light';
+  }
+
+  function applyTheme(theme, mode) {
+    const t = VALID_THEMES.has(theme) ? theme : 'modern';
+    const m = VALID_MODES.has(mode) ? mode : 'light';
+    document.documentElement.dataset.theme = t;
+    document.documentElement.dataset.mode = m;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, t);
+      localStorage.setItem(MODE_STORAGE_KEY, m);
+    } catch {}
+    for (const id of ['themeSelect', 'publicThemeSelect']) {
+      const sel = $(id);
+      if (sel && sel.value !== t) sel.value = t;
+    }
+    for (const id of ['modeToggle', 'publicModeToggle']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.replaceChildren();
+      const ic = createUiIcon(m === 'dark' ? 'sun' : 'moon');
+      if (ic) btn.appendChild(ic);
+      btn.title = m === 'dark' ? '切換為淺色模式' : '切換為深色模式';
+      btn.setAttribute('aria-label', btn.title);
+    }
+  }
+
+  function initThemeAndIcons() {
+    applyTheme(getSavedTheme(), getSavedMode());
+
+    for (const id of ['themeSelect', 'publicThemeSelect']) {
+      const sel = $(id);
+      if (!sel) continue;
+      sel.addEventListener('change', () => {
+        applyTheme(sel.value, document.documentElement.dataset.mode || 'light');
+      });
+    }
+    for (const id of ['modeToggle', 'publicModeToggle']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.addEventListener('click', () => {
+        const cur = document.documentElement.dataset.mode === 'dark' ? 'dark' : 'light';
+        applyTheme(document.documentElement.dataset.theme || 'modern', cur === 'dark' ? 'light' : 'dark');
+      });
+    }
+
+    document.querySelectorAll('.nav button[data-nav]').forEach((btn) => {
+      const navKey = btn.dataset.nav;
+      const text = btn.textContent.trim();
+      setButtonIconAndLabel(btn, navKey, text);
+    });
+    setButtonIconAndLabel($('quickStartBtn'), 'play', '啟動');
+    setButtonIconAndLabel($('quickStopBtn'), 'stop', '停止');
+    setButtonIconAndLabel($('quickLogsBtn'), 'logs', '日誌');
+    setButtonIconAndLabel($('quickRconBtn'), 'terminal', 'RCON');
+    setButtonIconAndLabel($('updateCheckBtn'), 'download', '檢查更新');
+    setButtonIconAndLabel($('publicHomeBtn'), 'globe', '切換至前台公開頁');
+    setButtonIconAndLabel($('changePasswordBtn'), 'key', '變更密碼');
+    setButtonIconAndLabel($('logoutBtn'), 'logout', '登出');
+
+    const trigIcon = $('accountTriggerIcon');
+    if (trigIcon) { trigIcon.replaceChildren(); trigIcon.appendChild(createUiIcon('user')); }
+    const trigCaret = $('accountTriggerCaret');
+    if (trigCaret) { trigCaret.replaceChildren(); trigCaret.appendChild(createUiIcon('chevronDown')); }
+
+    const menuWrap = $('accountMenuWrap');
+    const menuBtn = $('accountMenuBtn');
+    const dropdown = $('accountDropdown');
+    function setAccountMenuOpen(open) {
+      if (!menuBtn || !dropdown) return;
+      dropdown.hidden = !open;
+      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if (menuBtn && dropdown) {
+      menuBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setAccountMenuOpen(dropdown.hidden);
+      });
+      dropdown.addEventListener('click', (e) => {
+        if (e.target.closest('button.menu-item')) setAccountMenuOpen(false);
+      });
+      document.addEventListener('click', (e) => {
+        if (menuWrap && !menuWrap.contains(e.target)) setAccountMenuOpen(false);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !dropdown.hidden) {
+          setAccountMenuOpen(false);
+          menuBtn.focus();
+        }
+      });
+    }
+  }
+
+  function updateQuickBarFromStatus(data) {
+    const nameEl = $('quickServerName');
+    const badgeEl = $('quickServerBadge');
+    const metaEl = $('quickServerMeta');
+    if (!nameEl || !badgeEl || !metaEl) return;
+    if (data && data.online === true) {
+      nameEl.textContent = data.hostname || 'L4D2 專用伺服器';
+      badgeEl.textContent = '運作中';
+      badgeEl.className = 'badge status-dot ok';
+      const humans = data.humans == null ? '?' : data.humans;
+      const max = data.maxPlayers == null ? '?' : data.maxPlayers;
+      const mapLabel = (data.mapInfo && data.mapInfo.campaignName)
+        ? `${data.mapInfo.campaignName} (${data.map})`
+        : (data.map || '—');
+      metaEl.textContent = `${humans} / ${max} 人 · ${mapLabel}`;
+    } else if (data && data.online === false) {
+      badgeEl.textContent = '已停止／離線';
+      badgeEl.className = 'badge status-dot bad';
+      metaEl.textContent = 'RCON 未連線';
+    } else {
+      badgeEl.textContent = '檢查中';
+      badgeEl.className = 'badge status-dot';
+      metaEl.textContent = '';
+    }
+  }
+
+  function syncQuickLaunchButtons(running, busy) {
+    const startBtn = $('quickStartBtn');
+    const stopBtn = $('quickStopBtn');
+    if (startBtn) {
+      startBtn.hidden = false;
+      startBtn.disabled = Boolean(busy);
+      setButtonIconAndLabel(startBtn, running ? 'refresh' : 'play', running ? '重啟' : '啟動');
+    }
+    if (stopBtn) {
+      stopBtn.hidden = !running;
+      stopBtn.disabled = Boolean(busy);
+    }
+  }
+
+  if ($('quickStartBtn')) {
+    $('quickStartBtn').addEventListener('click', () => restartServer());
+  }
+  if ($('quickStopBtn')) {
+    $('quickStopBtn').addEventListener('click', stopServer);
+  }
+  if ($('quickLogsBtn')) {
+    $('quickLogsBtn').addEventListener('click', () => showView('logs'));
+  }
+  if ($('quickRconBtn')) {
+    $('quickRconBtn').addEventListener('click', () => {
+      showView('dashboard');
+      const input = $('consoleIn');
+      if (input) {
+        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setTimeout(() => input.focus(), 200);
+      }
+    });
+  }
+
+  function setWorkshopSubtab(tab) {
+    const key = tab === 'download' || tab === 'settings' ? tab : 'installed';
+    state.workshopSubtab = key;
+    document.querySelectorAll('[data-workshop-tab]').forEach((btn) => {
+      const active = btn.dataset.workshopTab === key;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('[data-workshop-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.workshopPanel !== key;
+    });
+  }
+  document.querySelectorAll('[data-workshop-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => setWorkshopSubtab(btn.dataset.workshopTab));
+  });
+  setWorkshopSubtab('installed');
+
+  initThemeAndIcons();
   boot();
 })();
