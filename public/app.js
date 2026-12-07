@@ -8877,6 +8877,12 @@
             }
           });
           srcWrap.append(a, unBtn);
+        } else if (ext.isBundled) {
+          const b = document.createElement('span');
+          b.className = 'muted small';
+          b.textContent = 'SourceMod 內建';
+          b.title = '隨 SourceMod 核心一併更新，無需單獨綁定 GitHub';
+          srcWrap.appendChild(b);
         } else {
           const linkBtn = document.createElement('button');
           linkBtn.type = 'button';

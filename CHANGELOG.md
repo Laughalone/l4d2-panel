@@ -3,6 +3,11 @@
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## 版本號 - 日期` 區段，
 發布流程會把該版本的區段放進 GitHub 發布說明，面板的「檢查更新」也會顯示新於目前版本的所有區段。
 
+## Unreleased
+
+### 改進
+- **SourceMod 內建 Extensions 免綁定 GitHub**：自動辨識版本與 SourceMod 一致或屬於 SourceMod 內建核心的擴充套件（如 `Automatic Updater`、`Webternet`、`SDK Hooks`、`SDK Tools`、`BinTools`、`Top Menus` 等），於清單「GitHub 來源」欄改顯示「SourceMod 內建」，不再顯示「綁定 GitHub」按鈕，僅保留第三方擴充（如 `Accelerator`、`Actions` 等）可綁定追更。
+
 ## 1.0.51 - 2026-12-07
 
 ### 改進

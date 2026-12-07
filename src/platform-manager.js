@@ -14,6 +14,19 @@ const ALLOWED_PLATFORM_HOSTS = new Set([
   'github.com',
 ]);
 const BRANCH_RE = /^(?:1\.(?:1[0-9]|2[0-9])|2\.\d+)$/;
+const BUNDLED_SM_EXT_NAMES = new Set([
+  'automatic updater',
+  'webternet',
+  'sdk hooks',
+  'sdk tools',
+  'bintools',
+  'top menus',
+  'client preferences',
+  'geoip',
+  'regex',
+  'sqlite',
+  'mysql-dbi',
+]);
 const SM_PROTECTED_PREFIXES = [
   'addons/sourcemod/configs/',
   'cfg/sourcemod/',
@@ -386,9 +399,16 @@ function createPlatformManager({
       .replace(/[^a-z0-9._-]+/g, '_')
       .replace(/^_+|_+$/g, '') || 'ext';
 
+    const smVer = smInfo && smInfo.version ? String(smInfo.version).trim() : '';
     const extensions = effectiveExts.map((r) => {
       const key = toExtKey(r);
       const src = extSources[key] || null;
+      const rVer = String(r.version || '').trim();
+      const rNameLower = String(r.name || '').trim().toLowerCase();
+      const isBundled = Boolean(
+        (smVer && rVer && rVer === smVer)
+        || BUNDLED_SM_EXT_NAMES.has(rNameLower),
+      );
       return {
         index: r.index || 0,
         key,
@@ -397,6 +417,7 @@ function createPlatformManager({
         runtimeStatus: r.status || 'loaded',
         runtimeVersion: r.version || '',
         runtimeDetail: r.detail || '',
+        isBundled,
         source: src,
       };
     });

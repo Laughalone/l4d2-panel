@@ -211,7 +211,10 @@ test('HTTP platform manager: owner-only, check updates, auto-backup before upgra
       assert.equal(chkRes.json.sourcemod.build, 7177);
       assert.equal(chkRes.json.lastCheck.sourcemod.updateAvailable, true);
       assert.equal(chkRes.json.lastCheck.sourcemod.latest.build, 7264);
+      const autoExt = chkRes.json.extensions.find((e) => e.key === 'automatic_updater');
+      assert.equal(autoExt && autoExt.isBundled, true);
       const actExt = chkRes.json.extensions.find((e) => e.key === 'actions');
+      assert.equal(actExt && actExt.isBundled, false);
       assert.equal(actExt.source.latestTag, 'v3.5.0');
 
       // 3. Upgrade rejects running server (409) and wrong password (401)
