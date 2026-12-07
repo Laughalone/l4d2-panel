@@ -141,7 +141,20 @@ test('HTTP platform manager: owner-only, check updates, auto-backup before upgra
     const config = await loadConfig({ panelRoot: tmp, env: {} });
     const ctx = await buildContext(config, {
       launch: { isRunning: async () => ({ running: serverRunning }), readArgs: async () => ({}) },
-      rcon: { exec: async () => { throw new Error('offline'); } },
+      rcon: {
+        exec: async (cmd) => {
+          if (cmd === 'sm version') return 'SourceMod Version: 1.12.0.7177\n';
+          if (cmd === 'meta version') return 'Metamod:Source version 1.12.0-dev+1219\n';
+          if (cmd === 'sm exts list') {
+            return [
+              '[SM] Displaying 2 extensions:',
+              '[01] Automatic Updater (1.12.0.7177): Updates SourceMod gamedata files',
+              '[02] <FAILED> file "actions.ext.2.l4d2.dll": Could not find interface',
+            ].join('\n');
+          }
+          return '';
+        },
+      },
       publicStatus: { getPublic: async () => ({}), getAdmin: async () => ({}), refresh: async () => ({}) },
       platformFetch: mockFetch,
     });

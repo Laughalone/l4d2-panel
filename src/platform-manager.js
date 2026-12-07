@@ -210,6 +210,8 @@ function createPlatformManager({
           sourcemod: parsed.sourcemod || null,
           metamod: parsed.metamod || null,
           lastCheck: parsed.lastCheck || null,
+          lastExts: Array.isArray(parsed.lastExts) ? parsed.lastExts : [],
+          lastExtsAt: parsed.lastExtsAt || null,
           extensionSources: parsed.extensionSources && typeof parsed.extensionSources === 'object' ? parsed.extensionSources : {},
         };
         return stateCache;
@@ -224,6 +226,8 @@ function createPlatformManager({
       sourcemod: null,
       metamod: null,
       lastCheck: null,
+      lastExts: [],
+      lastExtsAt: null,
       extensionSources: {},
     };
     return stateCache;
@@ -361,51 +365,47 @@ function createPlatformManager({
     if (!smInfo && st.sourcemod) smInfo = st.sourcemod;
     if (!mmsInfo && st.metamod) mmsInfo = st.metamod;
 
-    const diskExts = await scanLocalExtensions();
     const extSources = st.extensionSources || {};
+    let extsFromCache = false;
+    let effectiveExts = rconExts;
 
-    // Combine disk extensions with RCON runtime info & linked GitHub sources
-    const extensions = diskExts.map((f) => {
-      const rconMatch = rconExts.find((r) => (
-        (r.file && r.file.toLowerCase() === f.file.toLowerCase())
-        || (r.name && r.name.toLowerCase().includes(f.key))
-      ));
-      const src = extSources[f.key] || null;
+    if (rconAvailable && rconExts.length > 0) {
+      const ts = nowFn();
+      st.lastExts = rconExts;
+      st.lastExtsAt = ts;
+      await saveState().catch(() => {});
+    } else if (!rconAvailable && Array.isArray(st.lastExts) && st.lastExts.length > 0) {
+      effectiveExts = st.lastExts;
+      extsFromCache = true;
+    }
+
+    const toExtKey = (r) => String(r.file || r.name || '')
+      .toLowerCase()
+      .replace(/\.ext(?:\.[^.]+)*\.dll$/i, '')
+      .replace(/\.dll$/i, '')
+      .replace(/[^a-z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'ext';
+
+    const extensions = effectiveExts.map((r) => {
+      const key = toExtKey(r);
+      const src = extSources[key] || null;
       return {
-        key: f.key,
-        file: f.file,
-        size: f.size,
-        autoload: f.autoload,
-        runtimeStatus: rconMatch ? rconMatch.status : (rconAvailable ? 'unloaded' : 'unknown'),
-        runtimeName: rconMatch ? rconMatch.name : '',
-        runtimeVersion: rconMatch ? rconMatch.version : '',
-        runtimeDetail: rconMatch ? rconMatch.detail : '',
+        index: r.index || 0,
+        key,
+        name: r.name || r.file || key,
+        file: r.file || '',
+        runtimeStatus: r.status || 'loaded',
+        runtimeVersion: r.version || '',
+        runtimeDetail: r.detail || '',
         source: src,
       };
     });
 
-    // Also include any FAILED RCON extension whose file wasn't matched on disk
-    for (const r of rconExts) {
-      if (r.status !== 'failed') continue;
-      const already = extensions.some((e) => r.file && e.file.toLowerCase() === r.file.toLowerCase());
-      if (!already) {
-        extensions.push({
-          key: (r.file || r.name || 'unknown').toLowerCase(),
-          file: r.file || r.name,
-          size: 0,
-          autoload: false,
-          runtimeStatus: 'failed',
-          runtimeName: r.name,
-          runtimeVersion: '',
-          runtimeDetail: r.detail,
-          source: null,
-        });
-      }
-    }
-
     return {
       serverRunning: running,
       rconAvailable,
+      extsFromCache,
+      lastExtsAt: st.lastExtsAt || null,
       sourcemod: {
         installed: smInstalled,
         branch: (st.lastCheck && st.lastCheck.sourcemod && st.lastCheck.sourcemod.branch) || (smInfo && smInfo.branch) || '1.12',

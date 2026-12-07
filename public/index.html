@@ -690,6 +690,7 @@
               <button id="platformCheckBtn" class="ghost small-btn" type="button">檢查平台更新</button>
             </div>
             <p class="muted small">查詢官方最新 Windows 版本（免 API 額度）；升級時強制要求停服、預設先自動建立完整備份，並保留既有的 <code>addons/sourcemod/configs/</code> 與 <code>cfg/sourcemod/</code> 設定檔不覆寫。</p>
+            <p class="banner warn">提醒：若目前伺服器與所有插件運作正常，<strong>不建議隨意升級 SourceMod 或 Metamod:Source</strong>，新版核心可能導致部分既有插件、擴充套件或 gamedata 不相容。</p>
             <div class="cards">
               <div class="card stack">
                 <div class="section-head">
@@ -725,12 +726,13 @@
               </div>
             </div>
             <details id="platformExtsDetails">
-              <summary id="platformExtsSummary">Extensions 擴充套件清單（0）</summary>
+              <summary id="platformExtsSummary">Extensions 已載入清單（sm exts list）</summary>
+              <p id="platformExtsNote" class="muted small" hidden></p>
               <div class="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th>檔案／名稱</th>
+                      <th>擴充名稱</th>
                       <th>載入狀態</th>
                       <th>版本／說明</th>
                       <th>GitHub 來源</th>
@@ -1279,6 +1281,7 @@
     <form id="platformUpgradeForm" class="stack">
       <h3 id="platformUpgradeTitle">安全升級平台核心</h3>
       <p id="platformUpgradeDesc" class="muted small"></p>
+      <p class="banner warn">警語：若伺服器目前運作正常，不建議升級 SourceMod／Metamod，升級後可能造成舊插件或擴充不相容。</p>
       <p id="platformUpgradeWarn" class="banner warn" hidden></p>
       <label class="check"><input id="platformUpgradeBackupFirst" type="checkbox" checked>升級前自動建立伺服器完整備份（強烈建議）</label>
       <label for="platformUpgradePwd">請輸入面板密碼確認升級</label>

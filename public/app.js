@@ -8812,7 +8812,20 @@
     const exts = Array.isArray(data.extensions) ? data.extensions : [];
     const failedCount = exts.filter((e) => e.runtimeStatus === 'failed').length;
     if ($('platformExtsSummary')) {
-      $('platformExtsSummary').textContent = `Extensions 擴充套件清單（${exts.length}${failedCount ? `，${failedCount} 個載入失敗` : ''}）`;
+      $('platformExtsSummary').textContent = `Extensions 已載入清單（${exts.length}${failedCount ? `，${failedCount} 個載入失敗` : ''}）`;
+    }
+    const extNote = $('platformExtsNote');
+    if (extNote) {
+      if (exts.length === 0 && !data.rconAvailable) {
+        extNote.hidden = false;
+        extNote.textContent = '伺服器目前未啟動或 RCON 無法連線，請啟動伺服器後重新整理以讀取 sm exts list。';
+      } else if (data.extsFromCache && data.lastExtsAt) {
+        extNote.hidden = false;
+        extNote.textContent = `伺服器目前未啟動，以下顯示上次 RCON（sm exts list）記錄（${formatTime(data.lastExtsAt)}）。`;
+      } else {
+        extNote.hidden = true;
+        extNote.textContent = '';
+      }
     }
     const rows = $('platformExtsRows');
     if (rows) {
@@ -8821,12 +8834,12 @@
         const tr = document.createElement('tr');
         const tdName = document.createElement('td');
         const nTop = document.createElement('div');
-        nTop.textContent = ext.file;
+        nTop.textContent = ext.name || ext.file || ext.key;
         tdName.appendChild(nTop);
-        if (ext.runtimeName) {
+        if (ext.file && ext.file !== ext.name) {
           const nSub = document.createElement('div');
           nSub.className = 'muted small';
-          nSub.textContent = ext.runtimeName;
+          nSub.textContent = ext.file;
           tdName.appendChild(nSub);
         }
 
@@ -8870,7 +8883,7 @@
           linkBtn.className = 'ghost small-btn';
           linkBtn.textContent = '綁定 GitHub';
           linkBtn.addEventListener('click', async () => {
-            const url = window.prompt(`請輸入 ${ext.file} 的 GitHub 專案網址（例如 https://github.com/owner/repo）：`, '');
+            const url = window.prompt(`請輸入 ${ext.name || ext.file} 的 GitHub 專案網址（例如 https://github.com/owner/repo）：`, '');
             if (!url || !url.trim()) return;
             try {
               await api('/api/platform/extensions/link', { method: 'POST', body: { key: ext.key, url: url.trim() } });
