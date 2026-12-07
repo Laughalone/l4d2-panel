@@ -8863,7 +8863,20 @@
           a.href = ext.source.url;
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
-          a.textContent = ext.source.latestTag ? `最新 ${ext.source.latestTag}` : `${ext.source.owner}/${ext.source.repo}`;
+          const fallbackLabel = ext.source.kind === 'limetech'
+            ? `Limetech (${ext.source.project})`
+            : (ext.source.owner && ext.source.repo ? `${ext.source.owner}/${ext.source.repo}` : '來源頁面');
+          a.textContent = ext.source.latestTag ? `最新 ${ext.source.latestTag}` : fallbackLabel;
+          srcWrap.appendChild(a);
+          if (ext.source.downloadUrl) {
+            const dlA = document.createElement('a');
+            dlA.className = 'btn-link ghost small-btn';
+            dlA.href = ext.source.downloadUrl;
+            dlA.target = '_blank';
+            dlA.rel = 'noopener noreferrer';
+            dlA.textContent = '下載';
+            srcWrap.appendChild(dlA);
+          }
           const unBtn = document.createElement('button');
           unBtn.type = 'button';
           unBtn.className = 'ghost small-btn';
@@ -8876,7 +8889,7 @@
               toast(err.message, 'bad');
             }
           });
-          srcWrap.append(a, unBtn);
+          srcWrap.appendChild(unBtn);
         } else if (ext.isBundled) {
           const b = document.createElement('span');
           b.className = 'muted small';
@@ -8887,9 +8900,9 @@
           const linkBtn = document.createElement('button');
           linkBtn.type = 'button';
           linkBtn.className = 'ghost small-btn';
-          linkBtn.textContent = '綁定 GitHub';
+          linkBtn.textContent = '綁定來源';
           linkBtn.addEventListener('click', async () => {
-            const url = window.prompt(`請輸入 ${ext.name || ext.file} 的 GitHub 專案網址（例如 https://github.com/owner/repo）：`, '');
+            const url = window.prompt(`請輸入 ${ext.name || ext.file} 的來源網址（支援 GitHub、builds.limetech.io/?p=... 或 AlliedModders 主題）：`, '');
             if (!url || !url.trim()) return;
             try {
               await api('/api/platform/extensions/link', { method: 'POST', body: { key: ext.key, url: url.trim() } });

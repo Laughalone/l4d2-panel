@@ -16,6 +16,8 @@ const {
   parseSmExtsListOutput,
   parseDropFilename,
   isProtectedUpgradePath,
+  parseLimetechBuildHtml,
+  parseExtensionSourceUrl,
 } = require('../src/platform-manager');
 
 function request(port, { method = 'GET', path: reqPath = '/', headers = {}, body = null } = {}) {
@@ -78,6 +80,13 @@ test('platform-manager parsers and protected config path checks', () => {
   assert.equal(isProtectedUpgradePath('sourcemod', 'cfg/sourcemod/sourcemod.cfg'), true);
   assert.equal(isProtectedUpgradePath('sourcemod', 'addons/sourcemod/bin/sourcemod.dll'), false);
   assert.equal(isProtectedUpgradePath('metamod', 'addons/metamod/metaplugins.ini'), true);
+
+  const lt = parseLimetechBuildHtml('<tr class="success"><td><a href="files/accelerator-2.6.0-git167-64931dd-windows.zip">2.6.0-64931dd</a></td></tr>');
+  assert.equal(lt.latestTag, '2.6.0-git167 (64931dd)');
+  assert.equal(lt.downloadUrl, 'https://builds.limetech.io/files/accelerator-2.6.0-git167-64931dd-windows.zip');
+  assert.equal(parseExtensionSourceUrl('https://builds.limetech.io/?p=accelerator').kind, 'limetech');
+  assert.equal(parseExtensionSourceUrl('https://github.com/asherkin/accelerator').kind, 'github');
+  assert.equal(parseExtensionSourceUrl('https://forums.alliedmods.net/showthread.php?t=315602').kind, 'alliedmodders');
   assert.deepEqual(
     parseDropFilename('sourcemod', 'sourcemod-1.13.0-git7499-windows.zip'),
     { fileName: 'sourcemod-1.13.0-git7499-windows.zip', branch: '1.13', version: '1.13.0.7499', build: 7499 },
@@ -129,6 +138,10 @@ test('HTTP platform manager: owner-only, check updates, auto-backup before upgra
       if (url === 'https://github.com/BHaType/L4D2-Actions/releases/latest') {
         return { ok: false, status: 302, headers: new Map([['location', 'https://github.com/BHaType/L4D2-Actions/releases/tag/v3.5.0']]), arrayBuffer: async () => Buffer.alloc(0) };
       }
+      if (url === 'https://builds.limetech.io/?p=accelerator') {
+        const ltHtml = '<tr class="success"><td><a href="files/accelerator-2.6.0-git167-64931dd-windows.zip">2.6.0-64931dd</a></td></tr>';
+        return { ok: true, status: 200, headers: new Map(), arrayBuffer: async () => Buffer.from(ltHtml) };
+      }
       return { ok: false, status: 404, headers: new Map(), arrayBuffer: async () => Buffer.alloc(0) };
     };
 
@@ -149,7 +162,8 @@ test('HTTP platform manager: owner-only, check updates, auto-backup before upgra
             return [
               '[SM] Displaying 2 extensions:',
               '[01] Automatic Updater (1.12.0.7177): Updates SourceMod gamedata files',
-              '[02] <FAILED> file "actions.ext.2.l4d2.dll": Could not find interface',
+              '[02] Accelerator (2.6.0-manual): SRCDS Crash Handler',
+              '[03] <FAILED> file "actions.ext.2.l4d2.dll": Could not find interface',
             ].join('\n');
           }
           return '';
@@ -200,6 +214,13 @@ test('HTTP platform manager: owner-only, check updates, auto-backup before upgra
         body: JSON.stringify({ key: 'actions', url: 'https://github.com/BHaType/L4D2-Actions' }),
       });
       assert.equal(linkExt.status, 200, linkExt.raw);
+      const linkLt = await request(port, {
+        method: 'POST',
+        path: '/api/platform/extensions/link',
+        headers: ownerPost(),
+        body: JSON.stringify({ key: 'accelerator', url: 'https://builds.limetech.io/?p=accelerator' }),
+      });
+      assert.equal(linkLt.status, 200, linkLt.raw);
 
       const chkRes = await request(port, {
         method: 'POST',
@@ -216,6 +237,10 @@ test('HTTP platform manager: owner-only, check updates, auto-backup before upgra
       const actExt = chkRes.json.extensions.find((e) => e.key === 'actions');
       assert.equal(actExt && actExt.isBundled, false);
       assert.equal(actExt.source.latestTag, 'v3.5.0');
+      const accExt = chkRes.json.extensions.find((e) => e.key === 'accelerator');
+      assert.equal(accExt.isBundled, false);
+      assert.equal(accExt.source.latestTag, '2.6.0-git167 (64931dd)');
+      assert.equal(accExt.source.downloadUrl, 'https://builds.limetech.io/files/accelerator-2.6.0-git167-64931dd-windows.zip');
 
       // 3. Upgrade rejects running server (409) and wrong password (401)
       serverRunning = true;

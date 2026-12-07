@@ -12,6 +12,7 @@ const ALLOWED_PLATFORM_HOSTS = new Set([
   'sm.alliedmods.net',
   'mms.alliedmods.net',
   'github.com',
+  'builds.limetech.io',
 ]);
 const BRANCH_RE = /^(?:1\.(?:1[0-9]|2[0-9])|2\.\d+)$/;
 const BUNDLED_SM_EXT_NAMES = new Set([
@@ -157,27 +158,74 @@ function isProtectedUpgradePath(target, relPath) {
   return false;
 }
 
-function parseGitHubReleaseRepoUrl(rawUrl) {
+function parseLimetechBuildHtml(html, baseUrl = 'https://builds.limetech.io/') {
+  const s = String(html || '');
+  const m = /<a\b[^>]*href=["']([^"']*-windows\.zip)["'][^>]*>([^<]*)<\/a>/i.exec(s);
+  if (!m) return null;
+  const href = m[1].trim();
+  const label = m[2].replace(/<[^>]+>/g, '').trim();
+  let downloadUrl = '';
+  try {
+    downloadUrl = new URL(href, baseUrl).toString();
+  } catch {
+    return null;
+  }
+  const gitMatch = /-(\d+\.\d+(?:\.\d+)?)-git(\d+)-([0-9a-f]{6,12})-windows\.zip$/i.exec(href);
+  const tag = gitMatch
+    ? `${gitMatch[1]}-git${gitMatch[2]} (${gitMatch[3]})`
+    : (label || path.posix.basename(href));
+  return {
+    latestTag: tag,
+    downloadUrl,
+  };
+}
+
+function parseExtensionSourceUrl(rawUrl) {
   let u;
   try {
     u = new URL(String(rawUrl || '').trim());
   } catch {
-    throw new PanelError('請輸入有效的 GitHub 網址。', 'EXT_URL', 400);
+    throw new PanelError('請輸入有效的網址。', 'EXT_URL', 400);
   }
-  if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'github.com') {
-    throw new PanelError('擴充套件更新來源僅支援 https://github.com/<owner>/<repo> 網址。', 'EXT_URL', 400);
+  if (u.protocol !== 'https:') {
+    throw new PanelError('擴充套件更新來源僅支援 https:// 網址。', 'EXT_URL', 400);
   }
-  const segs = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
-  if (segs.length < 2) {
-    throw new PanelError('請輸入完整的 GitHub 專案網址（https://github.com/owner/repo）。', 'EXT_URL', 400);
+  const host = u.hostname.toLowerCase();
+  if (host === 'github.com') {
+    const segs = u.pathname.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
+    if (segs.length < 2) {
+      throw new PanelError('請輸入完整的 GitHub 專案網址（https://github.com/owner/repo）。', 'EXT_URL', 400);
+    }
+    const owner = segs[0];
+    const repo = segs[1].replace(/\.git$/i, '');
+    return {
+      kind: 'github',
+      owner,
+      repo,
+      url: `https://github.com/${owner}/${repo}`,
+    };
   }
-  const owner = segs[0];
-  const repo = segs[1].replace(/\.git$/i, '');
-  return {
-    owner,
-    repo,
-    url: `https://github.com/${owner}/${repo}/releases`,
-  };
+  if (host === 'builds.limetech.io') {
+    const proj = (u.searchParams.get('p') || '').trim();
+    if (!proj || !/^[a-z0-9._-]+$/i.test(proj)) {
+      throw new PanelError('請輸入完整的 Limetech 建置頁面網址（例如 https://builds.limetech.io/?p=accelerator）。', 'EXT_URL', 400);
+    }
+    return {
+      kind: 'limetech',
+      project: proj,
+      url: `https://builds.limetech.io/?p=${encodeURIComponent(proj)}`,
+    };
+  }
+  if (host === 'forums.alliedmods.net') {
+    if (!/showthread\.php$/i.test(u.pathname) || (!u.searchParams.get('t') && !u.searchParams.get('p'))) {
+      throw new PanelError('請輸入有效的 AlliedModders 主題網址（showthread.php?t=...）。', 'EXT_URL', 400);
+    }
+    return {
+      kind: 'alliedmodders',
+      url: u.toString(),
+    };
+  }
+  throw new PanelError('擴充套件來源支援 GitHub（github.com）、Limetech（builds.limetech.io/?p=...）或 AlliedModders 主題網址。', 'EXT_URL', 400);
 }
 
 async function fileExistsRegular(absPath) {
@@ -503,19 +551,47 @@ function createPlatformManager({
       ),
     );
 
-    // Also check any linked GitHub Release URLs for extensions (zero API quota via redirect)
+    // Also check linked extension sources (GitHub Releases / commits Atom, or builds.limetech.io)
     const st = await loadState();
     const extSources = st.extensionSources || {};
     for (const [key, rec] of Object.entries(extSources)) {
-      if (!rec || !rec.owner || !rec.repo) continue;
+      if (!rec) continue;
+      const kind = rec.kind || (rec.owner && rec.repo ? 'github' : '');
       try {
-        const latestUrl = `https://github.com/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/releases/latest`;
-        const resp = await safeFetch(latestUrl, { followRedirects: false, maxBytes: 64 * 1024 });
-        const m = /\/releases\/tag\/([^/?#]+)/i.exec(resp.location || '');
-        if (m && m[1]) {
-          rec.latestTag = decodeURIComponent(m[1]);
-          rec.checkedAt = checkedAt;
-          rec.error = null;
+        if (kind === 'limetech' && rec.url) {
+          const { buf } = await safeFetch(rec.url, { maxBytes: 512 * 1024 });
+          const parsed = parseLimetechBuildHtml(buf.toString('utf8'), rec.url);
+          if (parsed) {
+            rec.latestTag = parsed.latestTag;
+            rec.downloadUrl = parsed.downloadUrl;
+            rec.checkedAt = checkedAt;
+            rec.error = null;
+          } else {
+            rec.checkedAt = checkedAt;
+            rec.error = '頁面找不到 Windows 下載連結';
+          }
+        } else if (kind === 'github' && rec.owner && rec.repo) {
+          const latestUrl = `https://github.com/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/releases/latest`;
+          const resp = await safeFetch(latestUrl, { followRedirects: false, maxBytes: 64 * 1024 });
+          const m = /\/releases\/tag\/([^/?#]+)/i.exec(resp.location || '');
+          if (m && m[1]) {
+            rec.latestTag = decodeURIComponent(m[1]);
+            rec.checkedAt = checkedAt;
+            rec.error = null;
+          } else {
+            // Repo without GitHub Releases: fall back to public commits.atom
+            const atomUrl = `https://github.com/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/commits.atom`;
+            const { buf } = await safeFetch(atomUrl, { maxBytes: 512 * 1024 });
+            const xml = buf.toString('utf8');
+            const shaMatch = /Grit::Commit\/([0-9a-f]{40})/i.exec(xml);
+            if (shaMatch) {
+              const updMatch = /<updated>([^<]+)<\/updated>/i.exec(xml);
+              const shortDate = updMatch ? updMatch[1].trim().slice(0, 10) : '';
+              rec.latestTag = shortDate ? `${shaMatch[1].slice(0, 7)} (${shortDate})` : shaMatch[1].slice(0, 7);
+              rec.checkedAt = checkedAt;
+              rec.error = null;
+            }
+          }
         }
       } catch (err) {
         rec.checkedAt = checkedAt;
@@ -663,12 +739,15 @@ function createPlatformManager({
   async function linkExtensionSource({ key, url, user = '' } = {}) {
     const cleanKey = String(key || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
     if (!cleanKey) throw new PanelError('無效的擴充套件名稱。', 'EXT_KEY', 400);
-    const parsed = parseGitHubReleaseRepoUrl(url);
+    const parsed = parseExtensionSourceUrl(url);
     const rec = {
       key: cleanKey,
-      owner: parsed.owner,
-      repo: parsed.repo,
+      kind: parsed.kind,
+      owner: parsed.owner || '',
+      repo: parsed.repo || '',
+      project: parsed.project || '',
       url: parsed.url,
+      downloadUrl: null,
       latestTag: null,
       checkedAt: null,
       error: null,
@@ -718,4 +797,6 @@ module.exports = {
   parseSmExtsListOutput,
   parseDropFilename,
   isProtectedUpgradePath,
+  parseLimetechBuildHtml,
+  parseExtensionSourceUrl,
 };

@@ -6,6 +6,7 @@
 ## Unreleased
 
 ### 改進
+- **Extensions 來源綁定擴充支援 `builds.limetech.io`、無 Release 的 GitHub 專案與 AlliedModders 主題**：除了 GitHub Releases 外，現在可直接綁定 `https://builds.limetech.io/?p=accelerator` 等 Limetech 建置頁面（檢查更新時自動抓取最新 Windows `.zip` 版本並提供「下載」按鈕）；若綁定的 GitHub 專案沒有 Releases，亦會自動回退讀取公開 `commits.atom` 顯示最新提交。
 - **SourceMod 內建 Extensions 免綁定 GitHub**：自動辨識版本與 SourceMod 一致或屬於 SourceMod 內建核心的擴充套件（如 `Automatic Updater`、`Webternet`、`SDK Hooks`、`SDK Tools`、`BinTools`、`Top Menus` 等），於清單「GitHub 來源」欄改顯示「SourceMod 內建」，不再顯示「綁定 GitHub」按鈕，僅保留第三方擴充（如 `Accelerator`、`Actions` 等）可綁定追更。
 
 ## 1.0.51 - 2026-12-07
