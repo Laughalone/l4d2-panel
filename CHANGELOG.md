@@ -3,7 +3,7 @@
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## 版本號 - 日期` 區段，
 發布流程會把該版本的區段放進 GitHub 發布說明，面板的「檢查更新」也會顯示新於目前版本的所有區段。
 
-## Unreleased
+## 1.0.52 - 2026-12-07
 
 ### 改進
 - **Extensions 來源綁定擴充支援 `builds.limetech.io`、無 Release 的 GitHub 專案與 AlliedModders 主題**：除了 GitHub Releases 外，現在可直接綁定 `https://builds.limetech.io/?p=accelerator` 等 Limetech 建置頁面（檢查更新時自動抓取最新 Windows `.zip` 版本並提供「下載」按鈕）；若綁定的 GitHub 專案沒有 Releases，亦會自動回退讀取公開 `commits.atom` 顯示最新提交。
