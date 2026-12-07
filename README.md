@@ -2,9 +2,25 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-專為 **Left 4 Dead 2 專用伺服器（SourceMod）** 打造的繁體中文自架網頁管理面板。直接執行於伺服器所在的 **Windows 10 / 11** 主機上，純 Node.js、免資料庫、免 Docker，開瀏覽器就能完成開關服、換圖、RCON、插件安裝與更新、設定檔／翻譯檔編輯、Steam 工作坊地圖管理與自動備份還原。
+專為 **Left 4 Dead 2 專用伺服器（SourceMod）** 打造的繁體中文自架網頁管理面板。直接執行於伺服器所在的 **Windows 10 / 11** 主機上，純 Node.js、免資料庫、免 Docker，開瀏覽器就能完成開關服、換圖、RCON、插件安裝與更新、設定檔／翻譯檔編輯、Steam 工作坊地圖管理、SourceMod／Metamod 升級與自動備份還原。
 
 > 完整進階設定（開機自啟、DuckDNS HTTPS、帳號權限細節、API 與測試說明）請見 [進階使用手冊（docs/GUIDE.md）](docs/GUIDE.md)，各版本變更紀錄請見 [更新日誌（CHANGELOG.md）](CHANGELOG.md)。
+
+---
+
+## 畫面預覽
+
+### 總覽與即時玩家管理
+![總覽與即時玩家管理](docs/screenshots/dashboard.png)
+
+### 插件管理、原始碼編譯與更新檢查
+![插件管理與更新檢查](docs/screenshots/plugins.png)
+
+### Steam 工作坊地圖與合集批次下載
+![Steam 工作坊地圖與合集管理](docs/screenshots/workshop.png)
+
+### 系統與備份（SourceMod／Metamod／Extensions 平台管理）
+![系統與備份及平台管理](docs/screenshots/maintenance.png)
 
 ---
 
@@ -16,8 +32,11 @@
   - **AlliedModders 半自動引導 + 多檔拖放**：遇到 Cloudflare 防護自動切換引導流程，支援持續拖放追加 `.sp`、`gamedata`、翻譯檔、`.cfg`、`.inc` 或 `.zip`，合併至同一次試編譯與部署；檢查更新亦自動回退至 `sourcemod.net/newstats.php` 比對版本。
   - **安全本機編譯與差異比對**：絕不直接套用來源預編譯 `.smx`，一律在暫存區以本機 `spcomp.exe` 試編譯、兩層依賴檢查（`.inc` 與執行期 `SharedPlugin`）、`.inc` 異動影響範圍批次重編，並內建 **Myers／Patience／LCS** 三種可切換檔案差異比對演算法（自動正規化 CRLF／LF）。
   - **插件清單進階操作**：支援篩選、依「插件名稱／作者／原始碼時間／上次檢查時間」表頭排序，並可在右側編輯 `.sp` 原始碼、同步 `AutoExecConfig` 設定檔、編修多語系翻譯檔與一鍵重載。
-- **Steam 工作坊地圖（VPK）管理**：輸入工作坊網址或 ID 即可透過 `steamcmd`（含備援下載）安裝自訂地圖，支援批次檢查工作坊更新、單項或全部更新、啟用／停用與自動關聯換圖清單。
-- **檔案編輯與操作紀錄**：全遊戲目錄安全瀏覽、編輯前自動備份與一鍵還原、多人軟鎖定提示、RCON 快捷命令選單、日誌檢視與自動清理，以及完整操作紀錄稽核。
+- **Steam 工作坊地圖（VPK）與合集管理**：輸入單一工作坊網址／ID 或**工作坊合集（Collection）**即可批次解析並透過 `steamcmd`（含備援下載）安裝自訂地圖，支援批次檢查更新、單項或全部更新、啟用／停用與自動關聯換圖清單。
+- **系統維護、核心升級與跨機備份還原**（限擁有者）：
+  - **SourceMod／Metamod／Extensions 管理**：支援穩定版（Stable）與開發版（Dev）分支切換與安全升級（升級前自動備份並保留既有設定檔）；以 `sm exts list` 列出已載入擴充，自動辨識 SourceMod 內建擴充，第三方擴充支援綁定 GitHub、LimeTech（`builds.limetech.io`）或 AlliedModders 追蹤新版。
+  - **可攜式快照備份與 `server.cfg` 視覺化編輯**：一鍵打包／跨機還原伺服器設定與插件（自動排除敏感密碼與 VPK），內建無損 `server.cfg` 視覺化表單與 SteamCMD 伺服器本體安裝／更新。
+- **檔案編輯與操作紀錄**：全遊戲目錄安全瀏覽、編輯前自動備份與一鍵還原、多人軟鎖定提示與樂觀鎖防覆蓋、RCON 快捷命令選單、日誌檢視與自動清理，以及完整操作紀錄稽核。
 - **權限分級與安全防護**：區分**擁有者（Owner）**與**操作員（Operator）**權限；內建登入失敗鎖定、CSRF 防護、嚴格 CSP、自簽或 **DuckDNS + Let's Encrypt 自動續簽 HTTPS**，並支援面板線上自我更新與一鍵回滾舊版。
 
 ---
