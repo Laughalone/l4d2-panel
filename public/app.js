@@ -1168,13 +1168,13 @@
       const humans = data.humans == null ? '?' : data.humans;
       const max = data.maxPlayers == null ? '?' : data.maxPlayers;
       $('playerCount').textContent = `${humans} / ${max}`;
-      $('onlineText').textContent = 'RCON 已連線';
-      $('onlineText').className = 'muted small stat-sub';
+      $('onlineText').textContent = '已連線';
+      $('onlineText').className = 'stat-status-pill compact status-dot ok';
     } else if (data.online === false) {
       pill.textContent = '離線';
       pill.className = 'pill bad';
-      $('onlineText').textContent = 'RCON 未連線';
-      $('onlineText').className = 'muted small stat-sub';
+      $('onlineText').textContent = '未連線';
+      $('onlineText').className = 'stat-status-pill compact status-dot bad';
       $('hostname').textContent = '—';
       $('mapName').textContent = '—';
       $('playerCount').textContent = '—';
@@ -1183,8 +1183,8 @@
       banner('');
       pill.textContent = '檢查中';
       pill.className = 'pill';
-      $('onlineText').textContent = 'RCON 未連線';
-      $('onlineText').className = 'muted small stat-sub';
+      $('onlineText').textContent = '未連線';
+      $('onlineText').className = 'stat-status-pill compact status-dot bad';
       $('hostname').textContent = '—';
       $('mapName').textContent = '—';
       $('playerCount').textContent = '—';
@@ -9587,7 +9587,7 @@
     const cardBadge = $('serverStatusBadge');
     if (cardBadge) {
       cardBadge.textContent = label;
-      cardBadge.className = `stat-status-pill status-dot ${isUp ? 'ok' : 'bad'}`;
+      cardBadge.className = `stat-status-pill compact status-dot ${isUp ? 'ok' : 'bad'}`;
     }
     const quickBadge = $('quickServerBadge');
     if (quickBadge) {

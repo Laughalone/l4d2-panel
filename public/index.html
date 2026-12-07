@@ -169,10 +169,15 @@
           <div class="cards cards-3">
             <article class="card stat"><span>伺服器名稱</span><strong id="hostname">—</strong></article>
             <article class="card stat"><span>線上人數</span><strong id="playerCount">—</strong></article>
-            <article class="card stat">
-              <span>伺服器狀態</span>
-              <span id="serverStatusBadge" class="stat-status-pill status-dot bad">已離線</span>
-              <div id="onlineText" class="muted small stat-sub">RCON 未連線</div>
+            <article class="card stat stat-status-card">
+              <div class="stat-status-row">
+                <span class="stat-row-label">伺服器狀態</span>
+                <span id="serverStatusBadge" class="stat-status-pill compact status-dot bad">已離線</span>
+              </div>
+              <div class="stat-status-row">
+                <span class="stat-row-label">RCON 連線</span>
+                <span id="onlineText" class="stat-status-pill compact status-dot bad">未連線</span>
+              </div>
             </article>
           </div>
           <div class="overview-main">

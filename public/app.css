@@ -1824,3 +1824,34 @@ dialog form { display: grid; gap: 10px; }
   font-weight: 600;
   color: var(--muted);
 }
+
+.stat-status-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+.stat-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stat-status-row + .stat-status-row {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.stat-row-label {
+  color: var(--faint);
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+.stat-status-pill.compact {
+  margin-top: 0;
+  padding: 4px 12px 4px 10px;
+  font-size: 0.86rem;
+}
+.stat-status-pill.compact.status-dot::before {
+  width: 7px;
+  height: 7px;
+}
