@@ -4,6 +4,7 @@ const { PanelError } = require('./errors');
 const { selectKillPids, defaultListProcesses, defaultPortPids } = require('./kill');
 
 const DEFAULT_STOP_TIMEOUT_MS = 20 * 1000;
+const DEFAULT_STOP_FALLBACK_TIMEOUT_MS = 10 * 1000;
 const DEFAULT_FORCE_WAIT_MS = 3 * 1000;
 const DEFAULT_CRASH_DELAY_MS = 8 * 1000;
 const DEFAULT_POLL_INTERVAL_MS = 3 * 1000;
@@ -24,6 +25,7 @@ function createServerRuntime({
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = Date.now,
   stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS,
+  stopFallbackTimeoutMs = DEFAULT_STOP_FALLBACK_TIMEOUT_MS,
   forceWaitMs = DEFAULT_FORCE_WAIT_MS,
   crashDelayMs = DEFAULT_CRASH_DELAY_MS,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
@@ -491,6 +493,37 @@ function createServerRuntime({
     }
   }
 
+  async function stopServer({ timeoutMs = stopFallbackTimeoutMs } = {}) {
+    assertIdleForControl('stop');
+    markExpectedDown();
+    let output = '';
+    let quitErr = null;
+    try {
+      if (rcon && typeof rcon.exec === 'function') {
+        output = await rcon.exec('quit', { allowStop: true });
+      }
+    } catch (err) {
+      quitErr = err;
+    }
+
+    let afterStop = await waitUntilStopped(timeoutMs);
+    if (!afterStop.running) {
+      return { output, forceUsed: false, pids: [] };
+    }
+
+    if (!killer || typeof killer.killMatching !== 'function') {
+      if (quitErr) throw quitErr;
+      throw new PanelError('伺服器在 10 秒內未關閉，且無法強制結束程序。', 'KILL', 500);
+    }
+    const killed = await killer.killMatching();
+    const pids = killed && Array.isArray(killed.pids) ? killed.pids : [];
+    afterStop = await waitUntilStopped(forceWaitMs);
+    if (afterStop.running) {
+      throw new PanelError('強制結束後伺服器仍在執行。', 'STILL_RUNNING', 502);
+    }
+    return { output, forceUsed: true, pids };
+  }
+
   return {
     withStartLock,
     isRestarting,
@@ -502,6 +535,7 @@ function createServerRuntime({
     startWithInput,
     waitForJob,
     runRestart,
+    stopServer,
     assertIdleForControl,
     holdAutoStart,
     releaseAutoStartHold,
@@ -515,6 +549,7 @@ function createServerRuntime({
 
 module.exports = {
   DEFAULT_STOP_TIMEOUT_MS,
+  DEFAULT_STOP_FALLBACK_TIMEOUT_MS,
   DEFAULT_FORCE_WAIT_MS,
   DEFAULT_CRASH_DELAY_MS,
   DEFAULT_POLL_INTERVAL_MS,

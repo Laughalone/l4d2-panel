@@ -597,6 +597,20 @@ function createApp(ctx) {
   api.post('/server/stop', wrap(async (req, res) => {
     requireConfirm(req.body);
     try {
+      if (ctx.runtime && typeof ctx.runtime.stopServer === 'function') {
+        const result = await ctx.runtime.stopServer();
+        await record(req, 'server.stop', true, {
+          forceUsed: Boolean(result.forceUsed),
+          ...(result.pids && result.pids.length ? { pids: result.pids } : {}),
+        });
+        res.json({
+          ok: true,
+          output: result.output || '',
+          forceUsed: Boolean(result.forceUsed),
+          pids: result.pids || [],
+        });
+        return;
+      }
       if (ctx.runtime && typeof ctx.runtime.assertIdleForControl === 'function') {
         ctx.runtime.assertIdleForControl('stop');
       }
@@ -604,8 +618,8 @@ function createApp(ctx) {
         ctx.runtime.markExpectedDown();
       }
       const output = await ctx.rcon.exec('quit', { allowStop: true });
-      await record(req, 'server.stop', true, {});
-      res.json({ ok: true, output });
+      await record(req, 'server.stop', true, { forceUsed: false });
+      res.json({ ok: true, output, forceUsed: false, pids: [] });
     } catch (err) {
       await record(req, 'server.stop', false, { error: err.code || 'STOP' });
       throw err;

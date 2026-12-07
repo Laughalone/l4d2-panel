@@ -19,7 +19,7 @@
         </div>
       </div>
       <div class="top-meta">
-        <span id="publicStatusPill" class="pill status-dot">檢查中</span>
+        <span id="publicStatusPill" class="pill status-dot bad">已離線</span>
         <select id="publicThemeSelect" class="theme-select" aria-label="切換配色主題">
           <option value="modern">現代冷藍</option>
           <option value="emerald">極光翡翠</option>
@@ -41,7 +41,7 @@
       <div class="cards cards-3">
         <article class="card stat"><span>伺服器名稱</span><strong id="publicHostname">—</strong></article>
         <article class="card stat"><span>線上人數</span><strong id="publicPlayers">—</strong></article>
-        <article class="card stat"><span>伺服器狀態</span><strong id="publicOnlineText">檢查中</strong></article>
+        <article class="card stat"><span>伺服器狀態</span><span id="publicOnlineText" class="stat-status-pill status-dot bad">已離線</span></article>
       </div>
       <div class="overview-main">
         <article class="card stat stat-map">
@@ -123,14 +123,12 @@
       <div class="server-bar-inner">
         <div class="server-bar-info">
           <strong id="quickServerName" class="server-bar-name">L4D2 專用伺服器</strong>
-          <span id="quickServerBadge" class="badge status-dot">連線中</span>
+          <span id="quickServerBadge" class="badge status-dot bad">已離線</span>
           <span id="quickServerMeta" class="muted small server-bar-meta"></span>
         </div>
         <div class="server-bar-actions">
-          <button id="quickStartBtn" class="primary small-btn" type="button">啟動</button>
-          <button id="quickStopBtn" class="danger small-btn" type="button" hidden>停止</button>
-          <button id="quickLogsBtn" class="ghost small-btn" type="button">日誌</button>
-          <button id="quickRconBtn" class="ghost small-btn" type="button">RCON</button>
+          <button id="quickStartBtn" class="primary small-btn" type="button">啟動伺服器</button>
+          <button id="quickStopBtn" class="danger small-btn" type="button">停止伺服器</button>
         </div>
       </div>
     </div>
@@ -171,7 +169,11 @@
           <div class="cards cards-3">
             <article class="card stat"><span>伺服器名稱</span><strong id="hostname">—</strong></article>
             <article class="card stat"><span>線上人數</span><strong id="playerCount">—</strong></article>
-            <article class="card stat"><span>伺服器狀態</span><strong id="onlineText">—</strong></article>
+            <article class="card stat">
+              <span>伺服器狀態</span>
+              <span id="serverStatusBadge" class="stat-status-pill status-dot bad">已離線</span>
+              <div id="onlineText" class="muted small stat-sub">RCON 未連線</div>
+            </article>
           </div>
           <div class="overview-main">
             <article class="card stat stat-map">
@@ -200,7 +202,7 @@
               </details>
             </div>
           </div>
-          <p id="launchCardIntro" class="muted small">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。伺服器執行中時，「重啟伺服器」會先正常停止，停不下來再強制結束後啟動。停止會送出 RCON quit。</p>
+          <p id="launchCardIntro" class="muted small">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。重啟與停止都會先送出 RCON quit 正常關閉，若 10 秒後仍未關閉會自動強制結束此伺服器的程序。</p>
           <form id="launchForm" class="card">
             <div class="section-head">
               <h3>伺服器</h3>
@@ -217,7 +219,6 @@
               <button id="launchSave" class="ghost" type="button">儲存啟動參數</button>
               <button id="launchStart" class="primary" type="button">啟動伺服器</button>
               <button id="launchStop" class="danger" type="button">停止伺服器</button>
-              <button id="launchKill" class="danger" type="button">強制結束伺服器</button>
             </div>
             <p id="launchProgress" class="muted small" hidden></p>
             <p id="launchWatchdogBanner" class="banner warn small" hidden></p>

@@ -376,7 +376,7 @@
     return { start, stop, refresh, handleVisibilityChange };
   }
 
-  function renderCurrentMapCard({ nameEl, subEl, linkEl, coverEl, data }) {
+  function formatMapTitle(data) {
     const rawMap = data && typeof data.map === 'string' ? data.map : '';
     const info = data && data.mapInfo && typeof data.mapInfo === 'object' ? data.mapInfo : null;
     let titleText = rawMap || '—';
@@ -385,7 +385,27 @@
       else if (info.campaign) titleText = info.campaign;
       else if (info.chapter) titleText = info.chapter;
     }
-    if (nameEl) nameEl.textContent = titleText;
+    return titleText;
+  }
+
+  function renderCurrentMapCard({ nameEl, subEl, linkEl, coverEl, data }) {
+    const rawMap = data && typeof data.map === 'string' ? data.map : '';
+    const info = data && data.mapInfo && typeof data.mapInfo === 'object' ? data.mapInfo : null;
+    const titleText = formatMapTitle(data);
+    if (nameEl) {
+      nameEl.replaceChildren();
+      if (info && info.campaign && info.chapter) {
+        const campSpan = document.createElement('span');
+        campSpan.className = 'map-card-campaign';
+        campSpan.textContent = info.campaign;
+        const chapSpan = document.createElement('span');
+        chapSpan.className = 'map-card-chapter';
+        chapSpan.textContent = info.chapter;
+        nameEl.append(campSpan, chapSpan);
+      } else {
+        nameEl.textContent = titleText;
+      }
+    }
     if (subEl) {
       if (rawMap && titleText !== rawMap) {
         subEl.textContent = rawMap;
@@ -446,7 +466,7 @@
   function renderPublicStatus(data) {
     const pill = $('publicStatusPill');
     if (data.online === true) {
-      pill.textContent = '線上';
+      pill.textContent = '運作中';
       pill.className = 'pill status-dot ok';
       $('publicHostname').textContent = data.hostname || '—';
       renderCurrentMapCard({
@@ -463,9 +483,10 @@
       } else {
         $('publicPlayers').textContent = '—';
       }
-      $('publicOnlineText').textContent = '線上';
+      $('publicOnlineText').textContent = '運作中';
+      $('publicOnlineText').className = 'stat-status-pill status-dot ok';
     } else if (data.online === false) {
-      pill.textContent = '離線';
+      pill.textContent = '已離線';
       pill.className = 'pill status-dot bad';
       $('publicHostname').textContent = '—';
       renderCurrentMapCard({
@@ -476,7 +497,8 @@
         data: null,
       });
       $('publicPlayers').textContent = '—';
-      $('publicOnlineText').textContent = '離線';
+      $('publicOnlineText').textContent = '已離線';
+      $('publicOnlineText').className = 'stat-status-pill status-dot bad';
     } else {
       pill.textContent = '檢查中';
       pill.className = 'pill status-dot';
@@ -489,7 +511,8 @@
         data: null,
       });
       $('publicPlayers').textContent = '—';
-      $('publicOnlineText').textContent = '檢查中';
+      $('publicOnlineText').textContent = '已離線';
+      $('publicOnlineText').className = 'stat-status-pill status-dot bad';
     }
     $('publicUpdatedAt').textContent = data.updatedAt ? `更新於 ${formatTime(data.updatedAt)}` : '';
 
@@ -975,6 +998,7 @@
       return;
     }
     route();
+    loadLaunch().catch(() => {});
     if (canManageUpdates()) {
       refreshUpdate().catch(() => {});
       startUpdatePoll();
@@ -1145,10 +1169,12 @@
       const max = data.maxPlayers == null ? '?' : data.maxPlayers;
       $('playerCount').textContent = `${humans} / ${max}`;
       $('onlineText').textContent = 'RCON 已連線';
+      $('onlineText').className = 'muted small stat-sub';
     } else if (data.online === false) {
       pill.textContent = '離線';
       pill.className = 'pill bad';
-      $('onlineText').textContent = '無法連線';
+      $('onlineText').textContent = 'RCON 未連線';
+      $('onlineText').className = 'muted small stat-sub';
       $('hostname').textContent = '—';
       $('mapName').textContent = '—';
       $('playerCount').textContent = '—';
@@ -1157,7 +1183,8 @@
       banner('');
       pill.textContent = '檢查中';
       pill.className = 'pill';
-      $('onlineText').textContent = '檢查中';
+      $('onlineText').textContent = 'RCON 未連線';
+      $('onlineText').className = 'muted small stat-sub';
       $('hostname').textContent = '—';
       $('mapName').textContent = '—';
       $('playerCount').textContent = '—';
@@ -5884,7 +5911,7 @@
       danger: running,
     });
     if (!ok) return;
-    $('launchStart').disabled = true;
+    syncLaunchButton(running, true);
     try {
       const data = await api('/api/server/restart', {
         method: 'POST',
@@ -5923,17 +5950,26 @@
   async function stopServer() {
     const ok = await confirmAction({
       title: '停止伺服器',
-      body: '這會透過 RCON 送出 quit，srcds 會關閉。',
+      body: '這會先透過 RCON 送出 quit 正常關閉伺服器；若 10 秒後仍未關閉，會自動強制結束此伺服器的 srcds.exe 程序。',
       danger: true,
     });
     if (!ok) return;
+    syncLaunchButton(Boolean(state.launchRunning), true);
+    toast('正在停止伺服器（若 10 秒未關閉將自動強制結束）…', 'info');
     try {
       const data = await api('/api/server/stop', { method: 'POST', body: { confirm: true } });
-      appendConsole('quit', data.output || '已送出 quit。', true);
-      toast('已送出停止指令。', 'ok');
-      setTimeout(loadLaunch, 1200);
+      appendConsole('quit', data.output || (data.forceUsed ? 'quit 逾時，已強制結束程序。' : '已送出 quit。'), true);
+      if (data.forceUsed) {
+        const pidText = Array.isArray(data.pids) && data.pids.length ? `（PID ${data.pids.join('、')}）` : '';
+        toast(`伺服器 10 秒內未關閉，已自動強制結束${pidText}。`, 'ok');
+      } else {
+        toast('已正常停止伺服器。', 'ok');
+      }
+      await loadLaunch();
+      if (typeof loadStatus === 'function') loadStatus().catch(() => {});
     } catch (err) {
       toast(err.message, 'bad');
+      await loadLaunch();
     }
   }
 
@@ -6105,7 +6141,7 @@
   });
   $('launchSave').addEventListener('click', () => saveLaunch());
   $('autoStartSave').addEventListener('click', saveAutoStart);
-  $('launchKill').addEventListener('click', () => {
+  if ($('launchKill')) $('launchKill').addEventListener('click', () => {
     $('killPassword').value = '';
     $('killError').hidden = true;
     $('killDialog').showModal();
@@ -9505,10 +9541,8 @@
       const text = btn.textContent.trim();
       setButtonIconAndLabel(btn, navKey, text);
     });
-    setButtonIconAndLabel($('quickStartBtn'), 'play', '啟動');
-    setButtonIconAndLabel($('quickStopBtn'), 'stop', '停止');
-    setButtonIconAndLabel($('quickLogsBtn'), 'logs', '日誌');
-    setButtonIconAndLabel($('quickRconBtn'), 'terminal', 'RCON');
+    setButtonIconAndLabel($('quickStartBtn'), 'play', '啟動伺服器');
+    setButtonIconAndLabel($('quickStopBtn'), 'stop', '停止伺服器');
     setButtonIconAndLabel($('updateCheckBtn'), 'download', '檢查更新');
     setButtonIconAndLabel($('publicHomeBtn'), 'globe', '切換至前台公開頁');
     setButtonIconAndLabel($('changePasswordBtn'), 'key', '變更密碼');
@@ -9547,42 +9581,49 @@
     }
   }
 
+  function renderServerStatusBadges(running) {
+    const isUp = Boolean(running);
+    const label = isUp ? '運作中' : '已離線';
+    const cardBadge = $('serverStatusBadge');
+    if (cardBadge) {
+      cardBadge.textContent = label;
+      cardBadge.className = `stat-status-pill status-dot ${isUp ? 'ok' : 'bad'}`;
+    }
+    const quickBadge = $('quickServerBadge');
+    if (quickBadge) {
+      quickBadge.textContent = label;
+      quickBadge.className = `badge status-dot ${isUp ? 'ok' : 'bad'}`;
+    }
+  }
+
   function updateQuickBarFromStatus(data) {
     const nameEl = $('quickServerName');
-    const badgeEl = $('quickServerBadge');
     const metaEl = $('quickServerMeta');
-    if (!nameEl || !badgeEl || !metaEl) return;
+    state.statusOnline = Boolean(data && data.online === true);
+    renderServerStatusBadges(state.statusOnline || Boolean(state.launchRunning));
+    if (!nameEl || !metaEl) return;
     if (data && data.online === true) {
       nameEl.textContent = data.hostname || 'L4D2 專用伺服器';
-      badgeEl.textContent = '運作中';
-      badgeEl.className = 'badge status-dot ok';
       const humans = data.humans == null ? '?' : data.humans;
       const max = data.maxPlayers == null ? '?' : data.maxPlayers;
-      const mapLabel = (data.mapInfo && data.mapInfo.campaignName)
-        ? `${data.mapInfo.campaignName} (${data.map})`
-        : (data.map || '—');
-      metaEl.textContent = `${humans} / ${max} 人 · ${mapLabel}`;
-    } else if (data && data.online === false) {
-      badgeEl.textContent = '已停止／離線';
-      badgeEl.className = 'badge status-dot bad';
-      metaEl.textContent = 'RCON 未連線';
+      const mapTitle = formatMapTitle(data);
+      metaEl.textContent = `${humans} / ${max} 人 · ${mapTitle}`;
     } else {
-      badgeEl.textContent = '檢查中';
-      badgeEl.className = 'badge status-dot';
       metaEl.textContent = '';
     }
   }
 
   function syncQuickLaunchButtons(running, busy) {
+    renderServerStatusBadges(Boolean(running) || Boolean(state.statusOnline));
     const startBtn = $('quickStartBtn');
     const stopBtn = $('quickStopBtn');
     if (startBtn) {
       startBtn.hidden = false;
       startBtn.disabled = Boolean(busy);
-      setButtonIconAndLabel(startBtn, running ? 'refresh' : 'play', running ? '重啟' : '啟動');
+      setButtonIconAndLabel(startBtn, running ? 'refresh' : 'play', running ? '重啟伺服器' : '啟動伺服器');
     }
     if (stopBtn) {
-      stopBtn.hidden = !running;
+      stopBtn.hidden = false;
       stopBtn.disabled = Boolean(busy);
     }
   }
@@ -9592,19 +9633,6 @@
   }
   if ($('quickStopBtn')) {
     $('quickStopBtn').addEventListener('click', stopServer);
-  }
-  if ($('quickLogsBtn')) {
-    $('quickLogsBtn').addEventListener('click', () => showView('logs'));
-  }
-  if ($('quickRconBtn')) {
-    $('quickRconBtn').addEventListener('click', () => {
-      showView('dashboard');
-      const input = $('consoleIn');
-      if (input) {
-        input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        setTimeout(() => input.focus(), 200);
-      }
-    });
   }
 
   function setWorkshopSubtab(tab) {

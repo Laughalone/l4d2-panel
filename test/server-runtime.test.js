@@ -261,3 +261,32 @@ test('watchdog does not auto-start while auto-start hold is active', async () =>
     await env.close();
   }
 });
+
+test('stopServer stops gracefully via RCON quit without force-kill when process exits in time', async () => {
+  const env = await harness({ running: true, stayRunningAfterQuit: false });
+  try {
+    const res = await env.runtime.stopServer({ timeoutMs: 200 });
+    assert.equal(res.forceUsed, false);
+    assert.deepEqual(res.pids, []);
+    assert.equal(env.rconCalls.length, 1);
+    assert.equal(env.rconCalls[0].cmd, 'quit');
+    assert.equal(env.rconCalls[0].opts.allowStop, true);
+    assert.equal(env.killCalls.length, 0);
+  } finally {
+    await env.close();
+  }
+});
+
+test('stopServer falls back to force-kill when RCON quit does not stop the process within timeout', async () => {
+  const env = await harness({ running: true, stayRunningAfterQuit: true });
+  try {
+    const res = await env.runtime.stopServer({ timeoutMs: 50 });
+    assert.equal(res.forceUsed, true);
+    assert.deepEqual(res.pids, [1001]);
+    assert.equal(env.rconCalls.length, 1);
+    assert.equal(env.rconCalls[0].cmd, 'quit');
+    assert.equal(env.killCalls.length, 1);
+  } finally {
+    await env.close();
+  }
+});

@@ -472,7 +472,7 @@ textarea { min-height: 360px; resize: vertical; font-family: var(--mono); line-h
 .cards, .split, .file-layout, .log-layout, .launch-grid { display: grid; gap: 12px; margin: 12px 0; }
 .cards > *, .split > *, .file-layout > *, .log-layout > *, .launch-grid > * { min-width: 0; }
 .launch-grid { margin-top: 0; }
-.stat span { color: var(--faint); font-size: 0.85rem; }
+.stat > span:first-child { display: block; color: var(--faint); font-size: 0.85rem; }
 .stat strong { display: block; margin-top: 6px; font-size: 1.15rem; word-break: break-word; }
 .map-card-body {
   display: grid;
@@ -1771,4 +1771,56 @@ dialog form { display: grid; gap: 10px; }
 }
 .menu-item.danger-item:hover:not(:disabled) {
   background: var(--banner-err-bg);
+}
+
+/* Server & RCON Status Pill inside KPI Stat Cards */
+.stat-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 5px 14px 5px 11px;
+  border-radius: 999px;
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.3;
+  width: fit-content;
+  background: var(--bg-3);
+  color: var(--muted);
+}
+.stat-status-pill.status-dot::before {
+  width: 8px;
+  height: 8px;
+}
+.stat-status-pill.ok {
+  background: var(--badge-ok-bg);
+  color: var(--badge-ok-text);
+}
+.stat-status-pill.ok.status-dot::before {
+  box-shadow: 0 0 0 4px var(--badge-ok-bg);
+}
+.stat-status-pill.bad {
+  background: var(--badge-bad-bg);
+  color: var(--badge-bad-text);
+}
+.stat-status-pill.bad.status-dot::before {
+  box-shadow: 0 0 0 4px var(--badge-bad-bg);
+}
+@media (min-width: 960px) {
+  .cards.cards-4 {
+    grid-template-columns: 1.55fr 0.85fr 0.95fr 0.95fr;
+  }
+}
+
+.stat-sub { margin-top: 8px; }
+
+.map-card-campaign {
+  display: block;
+}
+.map-card-chapter {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--muted);
 }
