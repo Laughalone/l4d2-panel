@@ -3,10 +3,17 @@
 
 #include <sourcemod>
 
-#define PLUGIN_VERSION "1.0.1"
+#define PLUGIN_VERSION "1.0.2"
 #define FEED_LOG_REL   "logs/l4d2_panel_feed.jsonl"
 #define MAX_FEED_BYTES 262144
 #define KEEP_FEED_LINES 80
+
+#define FEED_DMG_CRUSH (1 << 0)
+#define FEED_DMG_BURN  (1 << 3)
+#define FEED_DMG_FALL  (1 << 5)
+#define FEED_DMG_BLAST (1 << 6)
+#define FEED_DMG_DROWN (1 << 14)
+#define FEED_DMG_ACID  (1 << 20)
 
 public Plugin myinfo =
 {
@@ -21,6 +28,7 @@ ConVar g_cvEnable;
 ConVar g_cvChat;
 ConVar g_cvTeamChat;
 ConVar g_cvEvents;
+ConVar g_cvSiKills;
 
 char g_sFeedPath[PLATFORM_MAX_PATH];
 int g_iWriteCount = 0;
@@ -32,7 +40,8 @@ public void OnPluginStart()
     g_cvEnable   = CreateConVar("l4d2_panel_feed_enable", "1", "是否啟用文字實況匯出（0=停用, 1=啟用）", FCVAR_NONE, true, 0.0, true, 1.0);
     g_cvChat     = CreateConVar("l4d2_panel_feed_chat", "1", "是否匯出公開聊天（自動略過 ! 與 / 指令）", FCVAR_NONE, true, 0.0, true, 1.0);
     g_cvTeamChat = CreateConVar("l4d2_panel_feed_team_chat", "0", "是否匯出隊伍聊天（預設 0 關閉）", FCVAR_NONE, true, 0.0, true, 1.0);
-    g_cvEvents   = CreateConVar("l4d2_panel_feed_events", "1", "是否匯出遊戲戰況事件（Tank、Witch、倒地、過關等）", FCVAR_NONE, true, 0.0, true, 1.0);
+    g_cvEvents   = CreateConVar("l4d2_panel_feed_events", "1", "是否匯出遊戲戰況事件（Tank、Witch、倒地、治癒、過關等）", FCVAR_NONE, true, 0.0, true, 1.0);
+    g_cvSiKills  = CreateConVar("l4d2_panel_feed_si_kills", "1", "是否匯出倖存者擊殺特殊感染者訊息（0=停用, 1=啟用）", FCVAR_NONE, true, 0.0, true, 1.0);
 
     AutoExecConfig(true, "l4d2_panel_feed");
     BuildPath(Path_SM, g_sFeedPath, sizeof(g_sFeedPath), FEED_LOG_REL);
@@ -46,9 +55,11 @@ public void OnPluginStart()
     HookEvent("tank_killed", Event_TankKilled, EventHookMode_Post);
     HookEvent("witch_spawn", Event_WitchSpawn, EventHookMode_PostNoCopy);
     HookEvent("witch_harasser_set", Event_WitchStartled, EventHookMode_Post);
+    HookEvent("witch_killed", Event_WitchKilled, EventHookMode_Post);
     HookEvent("player_incapacitated", Event_PlayerIncap, EventHookMode_Post);
     HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
     HookEvent("revive_success", Event_ReviveSuccess, EventHookMode_Post);
+    HookEvent("heal_success", Event_HealSuccess, EventHookMode_Post);
     HookEvent("defibrillator_used", Event_DefibUsed, EventHookMode_Post);
     HookEvent("map_transition", Event_MapTransition, EventHookMode_PostNoCopy);
     HookEvent("finale_win", Event_FinaleWin, EventHookMode_PostNoCopy);
@@ -160,10 +171,10 @@ public void Event_TankKilled(Event event, const char[] name, bool dontBroadcast)
         return;
     }
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
-    if (IsValidHuman(attacker))
+    if (IsValidSurvivor(attacker))
     {
-        char killer[64];
-        GetClientName(attacker, killer, sizeof(killer));
+        char killer[80];
+        FormatSurvivorName(attacker, killer, sizeof(killer));
         WriteFeedEvent("boss", killer, "擊殺了 Tank！");
     }
     else
@@ -188,11 +199,31 @@ public void Event_WitchStartled(Event event, const char[] name, bool dontBroadca
         return;
     }
     int client = GetClientOfUserId(event.GetInt("userid"));
-    if (IsValidHuman(client))
+    if (IsValidSurvivor(client))
     {
-        char playerName[64];
-        GetClientName(client, playerName, sizeof(playerName));
+        char playerName[80];
+        FormatSurvivorName(client, playerName, sizeof(playerName));
         WriteFeedEvent("boss", playerName, "驚動了 Witch！");
+    }
+}
+
+public void Event_WitchKilled(Event event, const char[] name, bool dontBroadcast)
+{
+    if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
+    {
+        return;
+    }
+    int attacker = GetClientOfUserId(event.GetInt("userid"));
+    bool oneshot = event.GetBool("oneshot");
+    if (IsValidSurvivor(attacker))
+    {
+        char killer[80];
+        FormatSurvivorName(attacker, killer, sizeof(killer));
+        WriteFeedEvent("boss", killer, oneshot ? "一擊秒殺了 Witch！" : "擊殺了 Witch！");
+    }
+    else
+    {
+        WriteFeedEvent("boss", "", "Witch 已被擊殺");
     }
 }
 
@@ -203,13 +234,32 @@ public void Event_PlayerIncap(Event event, const char[] name, bool dontBroadcast
         return;
     }
     int victim = GetClientOfUserId(event.GetInt("userid"));
-    if (!IsValidHuman(victim) || GetClientTeam(victim) != 2)
+    if (!IsValidSurvivor(victim))
     {
         return;
     }
-    char victimName[64];
-    GetClientName(victim, victimName, sizeof(victimName));
-    WriteFeedEvent("combat", victimName, "倒地了，需要救援！");
+    int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    int attackerEntId = event.GetInt("attackerentid");
+    int dmgType = event.GetInt("type");
+    char weapon[64];
+    event.GetString("weapon", weapon, sizeof(weapon));
+
+    char victimName[80];
+    FormatSurvivorName(victim, victimName, sizeof(victimName));
+
+    char reason[96];
+    DescribeCause(victim, attacker, attackerEntId, weapon, dmgType, reason, sizeof(reason));
+
+    char text[192];
+    if (reason[0] != '\0')
+    {
+        Format(text, sizeof(text), "倒地了（%s），需要救援！", reason);
+    }
+    else
+    {
+        strcopy(text, sizeof(text), "倒地了，需要救援！");
+    }
+    WriteFeedEvent("combat", victimName, text);
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
@@ -219,13 +269,64 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
         return;
     }
     int victim = GetClientOfUserId(event.GetInt("userid"));
-    if (!IsValidHuman(victim) || GetClientTeam(victim) != 2)
+    if (!IsValidClient(victim))
     {
         return;
     }
-    char victimName[64];
-    GetClientName(victim, victimName, sizeof(victimName));
-    WriteFeedEvent("combat", victimName, "陣亡了");
+
+    int victimTeam = GetClientTeam(victim);
+    int attacker = GetClientOfUserId(event.GetInt("attacker"));
+
+    // 1) 倖存者死亡與死亡原因
+    if (victimTeam == 2)
+    {
+        int attackerEntId = event.GetInt("attackerentid");
+        int dmgType = event.GetInt("type");
+        char weapon[64];
+        event.GetString("weapon", weapon, sizeof(weapon));
+
+        char victimName[80];
+        FormatSurvivorName(victim, victimName, sizeof(victimName));
+
+        char reason[96];
+        DescribeCause(victim, attacker, attackerEntId, weapon, dmgType, reason, sizeof(reason));
+
+        char text[192];
+        if (reason[0] != '\0')
+        {
+            Format(text, sizeof(text), "陣亡了（%s）", reason);
+        }
+        else
+        {
+            strcopy(text, sizeof(text), "陣亡了");
+        }
+        WriteFeedEvent("combat", victimName, text);
+        return;
+    }
+
+    // 2) 倖存者殺死特殊感染者（Tank 已有專屬 tank_killed 事件，不重複輸出）
+    if (victimTeam == 3 && g_cvSiKills.BoolValue && IsValidSurvivor(attacker))
+    {
+        int zombieClass = GetEntProp(victim, Prop_Send, "m_zombieClass");
+        if (zombieClass == 8)
+        {
+            return;
+        }
+        char siName[32];
+        GetInfectedClassName(zombieClass, siName, sizeof(siName));
+        if (siName[0] == '\0')
+        {
+            return;
+        }
+
+        char killerName[80];
+        FormatSurvivorName(attacker, killerName, sizeof(killerName));
+
+        bool headshot = event.GetBool("headshot");
+        char text[128];
+        Format(text, sizeof(text), headshot ? "爆頭擊殺了 %s" : "擊殺了 %s", siName);
+        WriteFeedEvent("combat", killerName, text);
+    }
 }
 
 public void Event_ReviveSuccess(Event event, const char[] name, bool dontBroadcast)
@@ -236,14 +337,34 @@ public void Event_ReviveSuccess(Event event, const char[] name, bool dontBroadca
     }
     int helper = GetClientOfUserId(event.GetInt("userid"));
     int subject = GetClientOfUserId(event.GetInt("subject"));
-    if (!IsValidClient(helper) || !IsValidHuman(subject) || helper == subject)
+    if (!IsValidClient(helper) || !IsValidSurvivor(subject) || helper == subject)
     {
         return;
     }
-    char helperName[64], subjectName[64], text[160];
-    GetClientName(helper, helperName, sizeof(helperName));
-    GetClientName(subject, subjectName, sizeof(subjectName));
-    Format(text, sizeof(text), "扶起了 %s", subjectName);
+    bool ledge = event.GetBool("ledge_hang");
+    char helperName[80], subjectName[80], text[192];
+    FormatSurvivorName(helper, helperName, sizeof(helperName));
+    FormatSurvivorName(subject, subjectName, sizeof(subjectName));
+    Format(text, sizeof(text), ledge ? "從懸崖邊拉起了 %s" : "扶起了倒地的 %s", subjectName);
+    WriteFeedEvent("combat", helperName, text);
+}
+
+public void Event_HealSuccess(Event event, const char[] name, bool dontBroadcast)
+{
+    if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
+    {
+        return;
+    }
+    int helper = GetClientOfUserId(event.GetInt("userid"));
+    int subject = GetClientOfUserId(event.GetInt("subject"));
+    if (!IsValidClient(helper) || !IsValidSurvivor(subject) || helper == subject)
+    {
+        return;
+    }
+    char helperName[80], subjectName[80], text[192];
+    FormatSurvivorName(helper, helperName, sizeof(helperName));
+    FormatSurvivorName(subject, subjectName, sizeof(subjectName));
+    Format(text, sizeof(text), "使用醫療包治癒了 %s", subjectName);
     WriteFeedEvent("combat", helperName, text);
 }
 
@@ -255,14 +376,14 @@ public void Event_DefibUsed(Event event, const char[] name, bool dontBroadcast)
     }
     int helper = GetClientOfUserId(event.GetInt("userid"));
     int subject = GetClientOfUserId(event.GetInt("subject"));
-    if (!IsValidClient(helper) || !IsValidHuman(subject))
+    if (!IsValidClient(helper) || !IsValidSurvivor(subject))
     {
         return;
     }
-    char helperName[64], subjectName[64], text[160];
-    GetClientName(helper, helperName, sizeof(helperName));
-    GetClientName(subject, subjectName, sizeof(subjectName));
-    Format(text, sizeof(text), "使用電擊器復活了 %s", subjectName);
+    char helperName[80], subjectName[80], text[192];
+    FormatSurvivorName(helper, helperName, sizeof(helperName));
+    FormatSurvivorName(subject, subjectName, sizeof(subjectName));
+    Format(text, sizeof(text), "使用電擊器救回了 %s", subjectName);
     WriteFeedEvent("combat", helperName, text);
 }
 
@@ -301,6 +422,212 @@ bool IsValidClient(int client)
 bool IsValidHuman(int client)
 {
     return (IsValidClient(client) && !IsFakeClient(client));
+}
+
+bool IsValidSurvivor(int client)
+{
+    return (IsValidClient(client) && GetClientTeam(client) == 2);
+}
+
+void FormatSurvivorName(int client, char[] out, int maxlen)
+{
+    GetClientName(client, out, maxlen);
+    TrimString(out);
+    if (out[0] == '\0')
+    {
+        strcopy(out, maxlen, "倖存者");
+    }
+}
+
+void GetInfectedClassName(int zombieClass, char[] out, int maxlen)
+{
+    switch (zombieClass)
+    {
+        case 1: strcopy(out, maxlen, "Smoker");
+        case 2: strcopy(out, maxlen, "Boomer");
+        case 3: strcopy(out, maxlen, "Hunter");
+        case 4: strcopy(out, maxlen, "Spitter");
+        case 5: strcopy(out, maxlen, "Jockey");
+        case 6: strcopy(out, maxlen, "Charger");
+        case 7: strcopy(out, maxlen, "Witch");
+        case 8: strcopy(out, maxlen, "Tank");
+        default: out[0] = '\0';
+    }
+}
+
+void DescribeCause(int victim, int attacker, int attackerEntId, const char[] weapon, int dmgType, char[] out, int maxlen)
+{
+    out[0] = '\0';
+
+    if (IsValidClient(attacker))
+    {
+        if (attacker == victim)
+        {
+            if ((dmgType & FEED_DMG_FALL) != 0)
+            {
+                strcopy(out, maxlen, "高處墜落");
+            }
+            else if ((dmgType & FEED_DMG_BURN) != 0 || StrContains(weapon, "inferno", false) != -1 || StrContains(weapon, "molotov", false) != -1 || StrContains(weapon, "fire", false) != -1)
+            {
+                strcopy(out, maxlen, "火焰灼傷");
+            }
+            else if ((dmgType & FEED_DMG_BLAST) != 0)
+            {
+                strcopy(out, maxlen, "爆炸");
+            }
+            else if ((dmgType & FEED_DMG_ACID) != 0 || StrContains(weapon, "insect_swarm", false) != -1)
+            {
+                strcopy(out, maxlen, "Spitter 酸液");
+            }
+            else if ((dmgType & FEED_DMG_DROWN) != 0)
+            {
+                strcopy(out, maxlen, "溺水");
+            }
+            else
+            {
+                strcopy(out, maxlen, "自傷");
+            }
+            return;
+        }
+
+        int atkTeam = GetClientTeam(attacker);
+        if (atkTeam == 3)
+        {
+            char siName[32];
+            GetInfectedClassName(GetEntProp(attacker, Prop_Send, "m_zombieClass"), siName, sizeof(siName));
+            if (siName[0] == '\0')
+            {
+                strcopy(siName, sizeof(siName), "特殊感染者");
+            }
+            if (!IsFakeClient(attacker))
+            {
+                char atkName[64];
+                GetClientName(attacker, atkName, sizeof(atkName));
+                Format(out, maxlen, "%s（%s）", siName, atkName);
+            }
+            else
+            {
+                strcopy(out, maxlen, siName);
+            }
+            return;
+        }
+
+        if (atkTeam == 2)
+        {
+            char mateName[80];
+            FormatSurvivorName(attacker, mateName, sizeof(mateName));
+            if ((dmgType & FEED_DMG_BURN) != 0 || StrContains(weapon, "inferno", false) != -1 || StrContains(weapon, "molotov", false) != -1)
+            {
+                Format(out, maxlen, "隊友 %s 火焰誤傷", mateName);
+            }
+            else
+            {
+                Format(out, maxlen, "隊友 %s 誤傷", mateName);
+            }
+            return;
+        }
+    }
+
+    if (attackerEntId > MaxClients && IsValidEntity(attackerEntId))
+    {
+        char cls[64];
+        if (GetEntityClassname(attackerEntId, cls, sizeof(cls)))
+        {
+            if (StrEqual(cls, "infected", false))
+            {
+                strcopy(out, maxlen, "普通感染者");
+                return;
+            }
+            if (StrEqual(cls, "witch", false))
+            {
+                strcopy(out, maxlen, "Witch");
+                return;
+            }
+            if (StrEqual(cls, "insect_swarm", false))
+            {
+                strcopy(out, maxlen, "Spitter 酸液");
+                return;
+            }
+            if (StrEqual(cls, "inferno", false) || StrEqual(cls, "entityflame", false) || StrEqual(cls, "fire_cracker_blast", false))
+            {
+                strcopy(out, maxlen, "火焰");
+                return;
+            }
+            if (StrEqual(cls, "pipe_bomb_projectile", false) || StrEqual(cls, "prop_fuel_barrel", false) || StrEqual(cls, "gascan", false) || StrEqual(cls, "oxygentank", false) || StrEqual(cls, "propanetank", false))
+            {
+                strcopy(out, maxlen, "爆炸");
+                return;
+            }
+            if (StrContains(cls, "trigger_hurt", false) != -1)
+            {
+                strcopy(out, maxlen, "環境傷害");
+                return;
+            }
+            if (StrContains(cls, "prop_physics", false) != -1 || StrContains(cls, "prop_car", false) != -1)
+            {
+                strcopy(out, maxlen, "飛來物體撞擊");
+                return;
+            }
+        }
+    }
+
+    if (weapon[0] != '\0')
+    {
+        if (StrEqual(weapon, "infected", false))
+        {
+            strcopy(out, maxlen, "普通感染者");
+            return;
+        }
+        if (StrEqual(weapon, "witch", false))
+        {
+            strcopy(out, maxlen, "Witch");
+            return;
+        }
+        if (StrEqual(weapon, "insect_swarm", false) || StrContains(weapon, "spitter", false) != -1)
+        {
+            strcopy(out, maxlen, "Spitter 酸液");
+            return;
+        }
+        if (StrContains(weapon, "inferno", false) != -1 || StrContains(weapon, "molotov", false) != -1 || StrContains(weapon, "entityflame", false) != -1)
+        {
+            strcopy(out, maxlen, "火焰");
+            return;
+        }
+        if (StrContains(weapon, "tank", false) != -1)
+        {
+            strcopy(out, maxlen, "Tank");
+            return;
+        }
+    }
+
+    if ((dmgType & FEED_DMG_FALL) != 0)
+    {
+        strcopy(out, maxlen, "高處墜落");
+    }
+    else if ((dmgType & FEED_DMG_DROWN) != 0)
+    {
+        strcopy(out, maxlen, "溺水");
+    }
+    else if ((dmgType & FEED_DMG_BURN) != 0)
+    {
+        strcopy(out, maxlen, "火焰");
+    }
+    else if ((dmgType & FEED_DMG_BLAST) != 0)
+    {
+        strcopy(out, maxlen, "爆炸");
+    }
+    else if ((dmgType & FEED_DMG_ACID) != 0)
+    {
+        strcopy(out, maxlen, "Spitter 酸液");
+    }
+    else if ((dmgType & FEED_DMG_CRUSH) != 0)
+    {
+        strcopy(out, maxlen, "重物壓傷");
+    }
+    else if (StrEqual(weapon, "world", false) || StrEqual(weapon, "worldspawn", false))
+    {
+        strcopy(out, maxlen, "環境傷害");
+    }
 }
 
 void EscapeJsonString(const char[] input, char[] output, int maxlen)
