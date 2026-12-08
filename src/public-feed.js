@@ -127,9 +127,49 @@ function createPublicFeed({ gameDir, feedPath, now = Date.now } = {}) {
   return { getPublic, targetPath };
 }
 
+
+const FEED_PLUGIN_BASE = 'l4d2_panel_feed';
+const FEED_PLUGIN_SMX = `${FEED_PLUGIN_BASE}.smx`;
+const FEED_PLUGIN_SP = `${FEED_PLUGIN_BASE}.sp`;
+
+async function isRegularFile(p) {
+  try {
+    const st = await fsp.lstat(p);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function getFeedPluginState({ gameDir } = {}) {
+  if (!gameDir) {
+    return { installed: false, enabled: false, disabled: false, hasSource: false, status: 'missing' };
+  }
+  const enabledPath = path.join(gameDir, 'addons', 'sourcemod', 'plugins', FEED_PLUGIN_SMX);
+  const disabledPath = path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'disabled', FEED_PLUGIN_SMX);
+  const sourcePath = path.join(gameDir, 'addons', 'sourcemod', 'scripting', FEED_PLUGIN_SP);
+  const [enabled, disabled, hasSource] = await Promise.all([
+    isRegularFile(enabledPath),
+    isRegularFile(disabledPath),
+    isRegularFile(sourcePath),
+  ]);
+  const status = enabled ? 'enabled' : (disabled ? 'disabled' : 'missing');
+  return {
+    installed: enabled || disabled,
+    enabled,
+    disabled,
+    hasSource,
+    status,
+  };
+}
+
 module.exports = {
   FEED_REL_PATH,
+  FEED_PLUGIN_BASE,
+  FEED_PLUGIN_SMX,
+  FEED_PLUGIN_SP,
   ALLOWED_TYPES,
   parseFeedLine,
   createPublicFeed,
+  getFeedPluginState,
 };

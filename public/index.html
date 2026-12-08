@@ -220,6 +220,29 @@
               </details>
             </div>
           </div>
+          <section id="adminFeedCard" class="card public-feed-card">
+            <div class="section-head">
+              <h3>即時戰況與聊天</h3>
+              <div class="feed-filters" role="group" aria-label="篩選實況類型">
+                <button type="button" class="feed-filter-btn active" data-admin-feed-filter="all">全部</button>
+                <button type="button" class="feed-filter-btn" data-admin-feed-filter="chat">聊天</button>
+                <button type="button" class="feed-filter-btn" data-admin-feed-filter="combat">戰況</button>
+                <button type="button" class="feed-filter-btn" data-admin-feed-filter="world">進出／地圖</button>
+              </div>
+            </div>
+            <div id="adminFeedSetup" class="feed-setup-banner" hidden>
+              <div class="feed-setup-text">
+                <strong id="adminFeedSetupTitle">尚未啟用文字實況插件</strong>
+                <p id="adminFeedSetupDesc" class="muted small">安裝並載入 l4d2_panel_feed.smx 後，前後台即可即時顯示玩家聊天與戰況事件。</p>
+              </div>
+              <div class="feed-setup-actions">
+                <button id="adminFeedInstallBtn" class="primary small-btn" type="button" hidden>一鍵安裝並載入</button>
+                <span id="adminFeedOperatorNote" class="muted small" hidden>請通知擁有者安裝或啟用插件</span>
+              </div>
+            </div>
+            <div id="adminFeedList" class="feed-list" aria-live="polite"></div>
+            <p id="adminFeedEmpty" class="muted small" hidden>目前尚無即時動態，遊戲中有玩家聊天或事件發生後會自動顯示於此。</p>
+          </section>
           <p id="launchCardIntro" class="muted small">啟動會開一個獨立的 srcds 主控台，面板關掉後伺服器仍會繼續跑。重啟與停止都會先送出 RCON quit 正常關閉，若 10 秒後仍未關閉會自動強制結束此伺服器的程序。</p>
           <form id="launchForm" class="card">
             <div class="section-head">

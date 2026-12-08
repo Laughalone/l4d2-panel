@@ -51,3 +51,33 @@ test('createPublicFeed returns available=false when file is missing and reads JS
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+const { getFeedPluginState } = require('../src/public-feed');
+
+test('getFeedPluginState distinguishes missing, disabled, and enabled plugin states', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-feed-plugin-'));
+  try {
+    let st = await getFeedPluginState({ gameDir: dir });
+    assert.equal(st.status, 'missing');
+    assert.equal(st.installed, false);
+    assert.equal(st.enabled, false);
+
+    const disabledDir = path.join(dir, 'addons', 'sourcemod', 'plugins', 'disabled');
+    await fs.mkdir(disabledDir, { recursive: true });
+    await fs.writeFile(path.join(disabledDir, 'l4d2_panel_feed.smx'), 'smx', 'utf8');
+    st = await getFeedPluginState({ gameDir: dir });
+    assert.equal(st.status, 'disabled');
+    assert.equal(st.installed, true);
+    assert.equal(st.disabled, true);
+    assert.equal(st.enabled, false);
+
+    const enabledDir = path.join(dir, 'addons', 'sourcemod', 'plugins');
+    await fs.writeFile(path.join(enabledDir, 'l4d2_panel_feed.smx'), 'smx', 'utf8');
+    st = await getFeedPluginState({ gameDir: dir });
+    assert.equal(st.status, 'enabled');
+    assert.equal(st.installed, true);
+    assert.equal(st.enabled, true);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

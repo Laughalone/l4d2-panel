@@ -1,7 +1,9 @@
 'use strict';
 
-const { createPublicFeed } = require('./public-feed');
+const { createPublicFeed, getFeedPluginState, FEED_PLUGIN_BASE, FEED_PLUGIN_SMX, FEED_PLUGIN_SP } = require('./public-feed');
+const { atomicWrite } = require('./atomic');
 
+const fs = require('fs/promises');
 const path = require('path');
 const express = require('express');
 const { PanelError, explainFsError } = require('./errors');
@@ -382,6 +384,101 @@ function createApp(ctx) {
     const payload = ctx.publicStatus.getAdmin();
     payload.mapInfo = await resolveStatusMapInfo(payload.map);
     res.json(payload);
+  }));
+
+  api.get('/feed', wrap(async (req, res) => {
+    const [feedData, plugin] = await Promise.all([
+      publicFeed.getPublic({
+        limit: req.query.limit,
+        type: typeof req.query.type === 'string' ? req.query.type : '',
+      }),
+      getFeedPluginState({ gameDir: ctx.paths && ctx.paths.gameDir }),
+    ]);
+    const isOwner = Boolean(req.user && req.user.role === 'owner');
+    res.json({
+      ...feedData,
+      plugin,
+      canInstall: isOwner,
+    });
+  }));
+
+  api.post('/feed/install', requireFileOwner, wrap(async (req, res) => {
+    requireConfirm(req.body);
+    const gameDir = ctx.paths && ctx.paths.gameDir;
+    if (!gameDir) throw new PanelError('未設定遊戲目錄，無法安裝插件。', 'CONFIG', 500);
+    const before = await getFeedPluginState({ gameDir });
+    let mode = 'compile_deploy';
+    let compileOutput = '';
+
+    if (before.disabled && !before.enabled) {
+      await ctx.plugins.setEnabled({
+        name: FEED_PLUGIN_SMX,
+        enabled: true,
+        user: req.user.username,
+        backups: ctx.backups,
+      });
+      mode = 'enable';
+    } else {
+      const bundledSp = path.join(__dirname, '..', 'extras', 'sourcemod', FEED_PLUGIN_SP);
+      const spContent = await fs.readFile(bundledSp, 'utf8');
+      const scriptingDir = ctx.paths.scripting || path.join(gameDir, 'addons', 'sourcemod', 'scripting');
+      await fs.mkdir(scriptingDir, { recursive: true });
+      const destSp = path.join(scriptingDir, FEED_PLUGIN_SP);
+      try {
+        const st = await fs.lstat(destSp);
+        if (st.isFile() && !st.isSymbolicLink() && ctx.backups) {
+          await ctx.backups.add({
+            sourcePath: destSp,
+            label: `addons/sourcemod/scripting/${FEED_PLUGIN_SP}`,
+            user: req.user.username,
+          });
+        }
+      } catch { /* no prior source to backup */ }
+      await atomicWrite(destSp, spContent);
+
+      const compiled = await ctx.compiler.compile(FEED_PLUGIN_SP);
+      compileOutput = compiled.output || '';
+      if (!compiled.ok || !compiled.staged) {
+        await record(req, 'feed.install', false, { mode, code: 'COMPILE_FAILED' });
+        throw new PanelError(
+          `編譯 ${FEED_PLUGIN_SP} 失敗，請確認 spcomp.exe 可正常執行。
+${compileOutput}`.trim(),
+          'COMPILE_FAILED',
+          400,
+        );
+      }
+      await ctx.plugins.deploy({
+        name: FEED_PLUGIN_SMX,
+        stagedName: compiled.staged.name,
+        user: req.user.username,
+        backups: ctx.backups,
+      });
+    }
+
+    let rconLoaded = false;
+    let rconOutput = '';
+    if (ctx.rcon && typeof ctx.rcon.exec === 'function') {
+      try {
+        rconOutput = await ctx.rcon.exec(`sm plugins load ${FEED_PLUGIN_BASE}`);
+        if (/already loaded/i.test(rconOutput)) {
+          rconOutput = await ctx.rcon.exec(`sm plugins reload ${FEED_PLUGIN_BASE}`);
+        }
+        rconLoaded = true;
+      } catch {
+        rconLoaded = false;
+      }
+    }
+
+    const plugin = await getFeedPluginState({ gameDir });
+    await record(req, 'feed.install', true, { mode, rconLoaded });
+    res.json({
+      ok: true,
+      mode,
+      rconLoaded,
+      rconOutput,
+      compileOutput,
+      plugin,
+    });
   }));
   api.post('/status/refresh', wrap(async (_req, res) => {
     const payload = await ctx.publicStatus.forceRefresh();

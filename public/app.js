@@ -577,17 +577,11 @@
     return true;
   }
 
-  function renderPublicFeed() {
-    const card = $('publicFeedCard');
-    const list = $('publicFeedList');
-    const empty = $('publicFeedEmpty');
-    if (!card || !list || !empty) return;
-    card.hidden = !publicFeedAvailable;
-    if (!publicFeedAvailable) return;
-    const filtered = publicFeedItems.filter((it) => matchesFeedFilter(it, publicFeedFilter));
-    list.replaceChildren();
-    empty.hidden = filtered.length > 0;
-    // Show newest on top so visitors immediately see latest events
+  function renderFeedRows(listEl, emptyEl, items, filter) {
+    if (!listEl || !emptyEl) return;
+    const filtered = (items || []).filter((it) => matchesFeedFilter(it, filter));
+    listEl.replaceChildren();
+    emptyEl.hidden = filtered.length > 0;
     for (let i = filtered.length - 1; i >= 0; i -= 1) {
       const it = filtered[i];
       const meta = FEED_TYPE_META[it.type] || { label: '動態', cls: 'system' };
@@ -613,8 +607,120 @@
       textEl.className = 'feed-text';
       textEl.textContent = it.text || '';
       row.appendChild(textEl);
-      list.appendChild(row);
+      listEl.appendChild(row);
     }
+  }
+
+  function renderPublicFeed() {
+    const card = $('publicFeedCard');
+    const list = $('publicFeedList');
+    const empty = $('publicFeedEmpty');
+    if (!card || !list || !empty) return;
+    card.hidden = !publicFeedAvailable;
+    if (!publicFeedAvailable) return;
+    renderFeedRows(list, empty, publicFeedItems, publicFeedFilter);
+  }
+
+  let adminFeedItems = [];
+  let adminFeedPlugin = { installed: false, enabled: false, disabled: false, status: 'missing' };
+  let adminFeedCanInstall = false;
+  let adminFeedFilter = 'all';
+
+  function renderAdminFeed() {
+    const setup = $('adminFeedSetup');
+    const titleEl = $('adminFeedSetupTitle');
+    const descEl = $('adminFeedSetupDesc');
+    const installBtn = $('adminFeedInstallBtn');
+    const opNote = $('adminFeedOperatorNote');
+    const list = $('adminFeedList');
+    const empty = $('adminFeedEmpty');
+    if (!list || !empty) return;
+
+    const enabled = Boolean(adminFeedPlugin && adminFeedPlugin.enabled);
+    const disabled = Boolean(adminFeedPlugin && adminFeedPlugin.disabled);
+    if (setup) {
+      setup.hidden = enabled;
+      if (!enabled) {
+        if (titleEl) {
+          titleEl.textContent = disabled
+            ? '文字實況插件目前已停用'
+            : '尚未安裝文字實況插件（l4d2_panel_feed.smx）';
+        }
+        if (descEl) {
+          descEl.textContent = disabled
+            ? '啟用並載入 l4d2_panel_feed.smx 後，前台與後台即可即時顯示玩家聊天與遊戲戰況。'
+            : '點擊右側按鈕將自動編譯、部署並透過 RCON 載入插件，前後台即可顯示即時聊天與戰況。';
+        }
+        if (installBtn) {
+          installBtn.hidden = !adminFeedCanInstall;
+          if (!installBtn.disabled) {
+            installBtn.textContent = disabled ? '一鍵啟用並載入' : '一鍵安裝並載入';
+          }
+        }
+        if (opNote) opNote.hidden = adminFeedCanInstall;
+      }
+    }
+    if (!enabled && adminFeedItems.length === 0) {
+      list.replaceChildren();
+      empty.hidden = true;
+      return;
+    }
+    renderFeedRows(list, empty, adminFeedItems, adminFeedFilter);
+  }
+
+  async function loadAdminFeed() {
+    if (!state.user) return;
+    try {
+      const data = await api('/api/feed?limit=50');
+      adminFeedItems = Array.isArray(data && data.items) ? data.items : [];
+      adminFeedPlugin = (data && data.plugin) || { installed: false, enabled: false, disabled: false, status: 'missing' };
+      adminFeedCanInstall = Boolean(data && data.canInstall);
+      renderAdminFeed();
+    } catch {
+      // Keep previous admin feed state on transient error
+    }
+  }
+
+  document.querySelectorAll('[data-admin-feed-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      adminFeedFilter = btn.dataset.adminFeedFilter || 'all';
+      document.querySelectorAll('[data-admin-feed-filter]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderAdminFeed();
+    });
+  });
+
+  if ($('adminFeedInstallBtn')) {
+    $('adminFeedInstallBtn').addEventListener('click', async () => {
+      const btn = $('adminFeedInstallBtn');
+      const isEnable = Boolean(adminFeedPlugin && adminFeedPlugin.disabled && !adminFeedPlugin.enabled);
+      const ok = await confirmAction({
+        title: isEnable ? '啟用文字實況插件' : '安裝文字實況插件',
+        body: isEnable
+          ? '將把 l4d2_panel_feed.smx 移回啟用資料夾，並嘗試透過 RCON 立即載入。'
+          : '將複製內建的 l4d2_panel_feed.sp 到伺服器 scripting 目錄，使用本機 spcomp.exe 編譯部署至 plugins/ 並透過 RCON 立即載入。',
+      });
+      if (!ok) return;
+      btn.disabled = true;
+      btn.textContent = isEnable ? '啟用並載入中…' : '編譯安裝並載入中…';
+      try {
+        const res = await api('/api/feed/install', { method: 'POST', body: { confirm: true } });
+        if (res.plugin) adminFeedPlugin = res.plugin;
+        toast(
+          res.rconLoaded
+            ? (isEnable ? '已啟用並透過 RCON 載入文字實況插件！' : '已安裝並透過 RCON 載入文字實況插件！')
+            : (isEnable ? '已啟用插件（伺服器啟動後將自動載入）。' : '已編譯安裝插件（伺服器啟動後將自動載入）。'),
+          'ok',
+        );
+        await loadAdminFeed();
+      } catch (err) {
+        toast(err.message, 'bad');
+      } finally {
+        btn.disabled = false;
+        renderAdminFeed();
+      }
+    });
   }
 
   async function loadPublicFeed() {
@@ -1282,6 +1388,7 @@
       $('playerCount').textContent = '—';
     }
     updateQuickBarFromStatus(data);
+    loadAdminFeed();
     $('statusRaw').textContent = data.raw || data.error || '';
     const body = $('playerRows');
     body.replaceChildren();
