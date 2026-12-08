@@ -131,6 +131,8 @@ function createPublicFeed({ gameDir, feedPath, now = Date.now } = {}) {
 const FEED_PLUGIN_BASE = 'l4d2_panel_feed';
 const FEED_PLUGIN_SMX = `${FEED_PLUGIN_BASE}.smx`;
 const FEED_PLUGIN_SP = `${FEED_PLUGIN_BASE}.sp`;
+const FEED_PLUGIN_SOURCE_URL = 'https://github.com/Laughalone/l4d2-panel/blob/main/extras/sourcemod/l4d2_panel_feed.sp';
+const BUNDLED_FEED_SP_PATH = path.join(__dirname, '..', 'extras', 'sourcemod', FEED_PLUGIN_SP);
 
 async function isRegularFile(p) {
   try {
@@ -141,25 +143,53 @@ async function isRegularFile(p) {
   }
 }
 
+async function readPluginVersion(filePath) {
+  try {
+    const text = await fsp.readFile(filePath, 'utf8');
+    const m = text.match(/#define\s+PLUGIN_VERSION\s+"([^"]+)"/);
+    return m ? m[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function getFeedPluginState({ gameDir } = {}) {
+  const bundledVersion = await readPluginVersion(BUNDLED_FEED_SP_PATH);
   if (!gameDir) {
-    return { installed: false, enabled: false, disabled: false, hasSource: false, status: 'missing' };
+    return {
+      installed: false,
+      enabled: false,
+      disabled: false,
+      hasSource: false,
+      status: 'missing',
+      installedVersion: null,
+      bundledVersion,
+      outdated: false,
+      sourceUrl: FEED_PLUGIN_SOURCE_URL,
+    };
   }
   const enabledPath = path.join(gameDir, 'addons', 'sourcemod', 'plugins', FEED_PLUGIN_SMX);
   const disabledPath = path.join(gameDir, 'addons', 'sourcemod', 'plugins', 'disabled', FEED_PLUGIN_SMX);
   const sourcePath = path.join(gameDir, 'addons', 'sourcemod', 'scripting', FEED_PLUGIN_SP);
-  const [enabled, disabled, hasSource] = await Promise.all([
+  const [enabled, disabled, hasSource, installedVersion] = await Promise.all([
     isRegularFile(enabledPath),
     isRegularFile(disabledPath),
     isRegularFile(sourcePath),
+    readPluginVersion(sourcePath),
   ]);
+  const installed = enabled || disabled;
   const status = enabled ? 'enabled' : (disabled ? 'disabled' : 'missing');
+  const outdated = Boolean(installed && bundledVersion && installedVersion !== bundledVersion);
   return {
-    installed: enabled || disabled,
+    installed,
     enabled,
     disabled,
     hasSource,
     status,
+    installedVersion,
+    bundledVersion,
+    outdated,
+    sourceUrl: FEED_PLUGIN_SOURCE_URL,
   };
 }
 
@@ -168,6 +198,8 @@ module.exports = {
   FEED_PLUGIN_BASE,
   FEED_PLUGIN_SMX,
   FEED_PLUGIN_SP,
+  FEED_PLUGIN_SOURCE_URL,
+  BUNDLED_FEED_SP_PATH,
   ALLOWED_TYPES,
   parseFeedLine,
   createPublicFeed,

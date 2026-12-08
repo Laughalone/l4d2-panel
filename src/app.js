@@ -1,6 +1,6 @@
 'use strict';
 
-const { createPublicFeed, getFeedPluginState, FEED_PLUGIN_BASE, FEED_PLUGIN_SMX, FEED_PLUGIN_SP } = require('./public-feed');
+const { createPublicFeed, getFeedPluginState, FEED_PLUGIN_BASE, FEED_PLUGIN_SMX, FEED_PLUGIN_SP, FEED_PLUGIN_SOURCE_URL } = require('./public-feed');
 const { atomicWrite } = require('./atomic');
 
 const fs = require('fs/promises');
@@ -410,7 +410,7 @@ function createApp(ctx) {
     let mode = 'compile_deploy';
     let compileOutput = '';
 
-    if (before.disabled && !before.enabled) {
+    if (before.disabled && !before.enabled && !before.outdated) {
       await ctx.plugins.setEnabled({
         name: FEED_PLUGIN_SMX,
         enabled: true,
@@ -469,13 +469,26 @@ ${compileOutput}`.trim(),
       }
     }
 
+    let sourceLinked = false;
+    if (ctx.pluginInstaller && typeof ctx.pluginInstaller.linkSource === 'function') {
+      try {
+        await ctx.pluginInstaller.linkSource(FEED_PLUGIN_SMX, FEED_PLUGIN_SOURCE_URL, {
+          user: req.user.username,
+        });
+        sourceLinked = true;
+      } catch {
+        sourceLinked = false;
+      }
+    }
+
     const plugin = await getFeedPluginState({ gameDir });
-    await record(req, 'feed.install', true, { mode, rconLoaded });
+    await record(req, 'feed.install', true, { mode, rconLoaded, sourceLinked });
     res.json({
       ok: true,
       mode,
       rconLoaded,
       rconOutput,
+      sourceLinked,
       compileOutput,
       plugin,
     });

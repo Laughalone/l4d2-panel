@@ -3,7 +3,7 @@
 
 #include <sourcemod>
 
-#define PLUGIN_VERSION "1.0.0"
+#define PLUGIN_VERSION "1.0.1"
 #define FEED_LOG_REL   "logs/l4d2_panel_feed.jsonl"
 #define MAX_FEED_BYTES 262144
 #define KEEP_FEED_LINES 80
@@ -14,7 +14,7 @@ public Plugin myinfo =
     author      = "L4D2 Server Panel",
     description = "Exports clean chat messages and gameplay events to JSONL for the web panel public feed.",
     version     = PLUGIN_VERSION,
-    url         = "https://github.com/Laughalone/l4d2-panel"
+    url         = "https://github.com/Laughalone/l4d2-panel/blob/main/extras/sourcemod/l4d2_panel_feed.sp"
 };
 
 ConVar g_cvEnable;
@@ -24,6 +24,7 @@ ConVar g_cvEvents;
 
 char g_sFeedPath[PLATFORM_MAX_PATH];
 int g_iWriteCount = 0;
+bool g_bHumanConnected[MAXPLAYERS + 1];
 
 public void OnPluginStart()
 {
@@ -36,7 +37,11 @@ public void OnPluginStart()
     AutoExecConfig(true, "l4d2_panel_feed");
     BuildPath(Path_SM, g_sFeedPath, sizeof(g_sFeedPath), FEED_LOG_REL);
 
-    HookEvent("player_disconnect", Event_PlayerDisconnect, EventHookMode_Post);
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        g_bHumanConnected[i] = IsValidHuman(i);
+    }
+
     HookEvent("tank_spawn", Event_TankSpawn, EventHookMode_PostNoCopy);
     HookEvent("tank_killed", Event_TankKilled, EventHookMode_Post);
     HookEvent("witch_spawn", Event_WitchSpawn, EventHookMode_PostNoCopy);
@@ -65,17 +70,46 @@ public void OnMapStart()
 
 public void OnClientPutInServer(int client)
 {
-    if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
+    if (!IsValidHuman(client))
     {
         return;
     }
-    if (!IsValidHuman(client))
+    g_bHumanConnected[client] = true;
+
+    if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
     {
         return;
     }
     char name[64];
     GetClientName(client, name, sizeof(name));
     WriteFeedEvent("join", name, "加入了伺服器");
+}
+
+public void OnClientDisconnect(int client)
+{
+    if (client <= 0 || client > MaxClients)
+    {
+        return;
+    }
+    bool wasHuman = g_bHumanConnected[client];
+    g_bHumanConnected[client] = false;
+
+    if (!wasHuman || IsFakeClient(client))
+    {
+        return;
+    }
+    if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
+    {
+        return;
+    }
+    char playerName[64];
+    GetClientName(client, playerName, sizeof(playerName));
+    TrimString(playerName);
+    if (playerName[0] == '\0')
+    {
+        return;
+    }
+    WriteFeedEvent("leave", playerName, "離開了伺服器");
 }
 
 public void OnClientSayCommand_Post(int client, const char[] command, const char[] sArgs)
@@ -108,26 +142,6 @@ public void OnClientSayCommand_Post(int client, const char[] command, const char
     char name[64];
     GetClientName(client, name, sizeof(name));
     WriteFeedEvent("chat", name, msg);
-}
-
-public void Event_PlayerDisconnect(Event event, const char[] name, bool dontBroadcast)
-{
-    if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
-    {
-        return;
-    }
-    if (event.GetBool("bot"))
-    {
-        return;
-    }
-    char playerName[64];
-    event.GetString("name", playerName, sizeof(playerName));
-    TrimString(playerName);
-    if (playerName[0] == '\0')
-    {
-        return;
-    }
-    WriteFeedEvent("leave", playerName, "離開了伺服器");
 }
 
 public void Event_TankSpawn(Event event, const char[] name, bool dontBroadcast)

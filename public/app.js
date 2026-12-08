@@ -638,23 +638,39 @@
 
     const enabled = Boolean(adminFeedPlugin && adminFeedPlugin.enabled);
     const disabled = Boolean(adminFeedPlugin && adminFeedPlugin.disabled);
+    const outdated = Boolean(adminFeedPlugin && adminFeedPlugin.outdated);
+    const showUpdateBanner = enabled && outdated && adminFeedCanInstall;
     if (setup) {
-      setup.hidden = enabled;
-      if (!enabled) {
+      setup.hidden = enabled && !showUpdateBanner;
+      if (!enabled || showUpdateBanner) {
+        const curVer = adminFeedPlugin && adminFeedPlugin.installedVersion ? `v${adminFeedPlugin.installedVersion}` : '舊版';
+        const newVer = adminFeedPlugin && adminFeedPlugin.bundledVersion ? `v${adminFeedPlugin.bundledVersion}` : '新版';
         if (titleEl) {
-          titleEl.textContent = disabled
-            ? '文字實況插件目前已停用'
-            : '尚未安裝文字實況插件（l4d2_panel_feed.smx）';
+          if (showUpdateBanner) {
+            titleEl.textContent = `文字實況插件有新版本（${curVer} → ${newVer}）`;
+          } else {
+            titleEl.textContent = disabled
+              ? '文字實況插件目前已停用'
+              : '尚未安裝文字實況插件（l4d2_panel_feed.smx）';
+          }
         }
         if (descEl) {
-          descEl.textContent = disabled
-            ? '啟用並載入 l4d2_panel_feed.smx 後，前台與後台即可即時顯示玩家聊天與遊戲戰況。'
-            : '點擊右側按鈕將自動編譯、部署並透過 RCON 載入插件，前後台即可顯示即時聊天與戰況。';
+          if (showUpdateBanner) {
+            descEl.textContent = '點擊右側按鈕將自動同步面板內建原始碼、重新編譯部署、透過 RCON 熱重載，並自動綁定更新來源。';
+          } else {
+            descEl.textContent = disabled
+              ? '啟用並載入 l4d2_panel_feed.smx 後，前台與後台即可即時顯示玩家聊天與遊戲戰況。'
+              : '點擊右側按鈕將自動編譯、部署、透過 RCON 載入插件並綁定面板更新來源。';
+          }
         }
         if (installBtn) {
           installBtn.hidden = !adminFeedCanInstall;
           if (!installBtn.disabled) {
-            installBtn.textContent = disabled ? '一鍵啟用並載入' : '一鍵安裝並載入';
+            if (showUpdateBanner) {
+              installBtn.textContent = '一鍵更新並重載';
+            } else {
+              installBtn.textContent = disabled && !outdated ? '一鍵啟用並載入' : '一鍵安裝並載入';
+            }
           }
         }
         if (opNote) opNote.hidden = adminFeedCanInstall;
@@ -694,23 +710,26 @@
   if ($('adminFeedInstallBtn')) {
     $('adminFeedInstallBtn').addEventListener('click', async () => {
       const btn = $('adminFeedInstallBtn');
-      const isEnable = Boolean(adminFeedPlugin && adminFeedPlugin.disabled && !adminFeedPlugin.enabled);
+      const isUpdate = Boolean(adminFeedPlugin && adminFeedPlugin.enabled && adminFeedPlugin.outdated);
+      const isEnable = Boolean(adminFeedPlugin && adminFeedPlugin.disabled && !adminFeedPlugin.enabled && !adminFeedPlugin.outdated);
       const ok = await confirmAction({
-        title: isEnable ? '啟用文字實況插件' : '安裝文字實況插件',
-        body: isEnable
-          ? '將把 l4d2_panel_feed.smx 移回啟用資料夾，並嘗試透過 RCON 立即載入。'
-          : '將複製內建的 l4d2_panel_feed.sp 到伺服器 scripting 目錄，使用本機 spcomp.exe 編譯部署至 plugins/ 並透過 RCON 立即載入。',
+        title: isUpdate ? '更新文字實況插件' : (isEnable ? '啟用文字實況插件' : '安裝文字實況插件'),
+        body: isUpdate
+          ? '將同步面板內建的最新 l4d2_panel_feed.sp 到伺服器 scripting 目錄，重新編譯部署、透過 RCON 熱重載，並綁定面板更新來源。'
+          : (isEnable
+            ? '將把 l4d2_panel_feed.smx 移回啟用資料夾，並嘗試透過 RCON 立即載入與綁定更新來源。'
+            : '將複製內建的 l4d2_panel_feed.sp 到伺服器 scripting 目錄，使用本機 spcomp.exe 編譯部署至 plugins/、透過 RCON 載入並綁定面板更新來源。'),
       });
       if (!ok) return;
       btn.disabled = true;
-      btn.textContent = isEnable ? '啟用並載入中…' : '編譯安裝並載入中…';
+      btn.textContent = isUpdate ? '編譯更新並重載中…' : (isEnable ? '啟用並載入中…' : '編譯安裝並載入中…');
       try {
         const res = await api('/api/feed/install', { method: 'POST', body: { confirm: true } });
         if (res.plugin) adminFeedPlugin = res.plugin;
         toast(
           res.rconLoaded
-            ? (isEnable ? '已啟用並透過 RCON 載入文字實況插件！' : '已安裝並透過 RCON 載入文字實況插件！')
-            : (isEnable ? '已啟用插件（伺服器啟動後將自動載入）。' : '已編譯安裝插件（伺服器啟動後將自動載入）。'),
+            ? (isUpdate ? '已更新並透過 RCON 熱重載文字實況插件！' : (isEnable ? '已啟用並透過 RCON 載入文字實況插件！' : '已安裝並透過 RCON 載入文字實況插件！'))
+            : (isUpdate ? '已編譯更新插件（伺服器啟動後將自動載入）。' : (isEnable ? '已啟用插件（伺服器啟動後將自動載入）。' : '已編譯安裝插件（伺服器啟動後將自動載入）。')),
           'ok',
         );
         await loadAdminFeed();

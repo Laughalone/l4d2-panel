@@ -77,6 +77,24 @@ test('getFeedPluginState distinguishes missing, disabled, and enabled plugin sta
     assert.equal(st.status, 'enabled');
     assert.equal(st.installed, true);
     assert.equal(st.enabled, true);
+    assert.equal(st.outdated, true);
+    assert.ok(st.bundledVersion);
+
+    const scriptingDir = path.join(dir, 'addons', 'sourcemod', 'scripting');
+    await fs.mkdir(scriptingDir, { recursive: true });
+    await fs.writeFile(path.join(scriptingDir, 'l4d2_panel_feed.sp'), '#define PLUGIN_VERSION "1.0.0"\n', 'utf8');
+    st = await getFeedPluginState({ gameDir: dir });
+    assert.equal(st.installedVersion, '1.0.0');
+    assert.equal(st.outdated, st.bundledVersion !== '1.0.0');
+
+    await fs.writeFile(
+      path.join(scriptingDir, 'l4d2_panel_feed.sp'),
+      `#define PLUGIN_VERSION "${st.bundledVersion}"\n`,
+      'utf8',
+    );
+    st = await getFeedPluginState({ gameDir: dir });
+    assert.equal(st.installedVersion, st.bundledVersion);
+    assert.equal(st.outdated, false);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
