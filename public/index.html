@@ -69,6 +69,19 @@
           <p id="publicPlayersEmpty" class="muted">正在取得伺服器狀態…</p>
         </div>
       </div>
+      <section id="publicFeedCard" class="card public-feed-card" hidden>
+        <div class="section-head">
+          <h3>即時戰況與聊天</h3>
+          <div class="feed-filters" role="group" aria-label="篩選實況類型">
+            <button type="button" class="feed-filter-btn active" data-feed-filter="all">全部</button>
+            <button type="button" class="feed-filter-btn" data-feed-filter="chat">聊天</button>
+            <button type="button" class="feed-filter-btn" data-feed-filter="combat">戰況</button>
+            <button type="button" class="feed-filter-btn" data-feed-filter="world">進出／地圖</button>
+          </div>
+        </div>
+        <div id="publicFeedList" class="feed-list" aria-live="polite"></div>
+        <p id="publicFeedEmpty" class="muted small" hidden>目前尚無符合條件的即時動態。</p>
+      </section>
     </main>
   </div>
 

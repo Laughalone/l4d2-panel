@@ -1,0 +1,135 @@
+'use strict';
+
+const fsp = require('fs/promises');
+const path = require('path');
+
+const FEED_REL_PATH = path.join('addons', 'sourcemod', 'logs', 'l4d2_panel_feed.jsonl');
+const ALLOWED_TYPES = new Set(['chat', 'join', 'leave', 'map', 'boss', 'combat', 'system']);
+const MAX_TAIL_BYTES = 64 * 1024;
+const MAX_ITEMS = 80;
+const DEFAULT_LIMIT = 50;
+const SENSITIVE_RE = /\b(rcon_password|sv_password)\b/i;
+
+function sanitizeField(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+function parseFeedLine(line) {
+  const trimmed = typeof line === 'string' ? line.trim() : '';
+  if (!trimmed || !trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  let obj;
+  try {
+    obj = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const type = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+  if (!ALLOWED_TYPES.has(type)) return null;
+  const text = sanitizeField(obj.text, 240);
+  if (!text || SENSITIVE_RE.test(text)) return null;
+  const actor = sanitizeField(obj.actor, 64);
+  const tsNum = Number(obj.ts);
+  const ts = Number.isFinite(tsNum) && tsNum > 0
+    ? (tsNum > 1e12 ? Math.floor(tsNum / 1000) : Math.floor(tsNum))
+    : null;
+  return { ts, type, actor, text };
+}
+
+async function readTailUtf8(filePath, maxBytes = MAX_TAIL_BYTES) {
+  const fh = await fsp.open(filePath, 'r');
+  try {
+    const stat = await fh.stat();
+    const size = stat.size;
+    if (size <= 0) return { text: '', stat };
+    const start = Math.max(0, size - maxBytes);
+    const length = size - start;
+    const buf = Buffer.alloc(length);
+    await fh.read(buf, 0, length, start);
+    let text = buf.toString('utf8');
+    // If we started mid-file, drop the first potentially truncated line.
+    if (start > 0) {
+      const nl = text.indexOf('\n');
+      text = nl >= 0 ? text.slice(nl + 1) : '';
+    }
+    return { text, stat };
+  } finally {
+    await fh.close();
+  }
+}
+
+function createPublicFeed({ gameDir, feedPath, now = Date.now } = {}) {
+  const targetPath = feedPath || (gameDir ? path.join(gameDir, FEED_REL_PATH) : '');
+  let cachedSig = '';
+  let cachedItems = [];
+  let cachedAvailable = false;
+  let cachedUpdatedAt = null;
+
+  async function refresh() {
+    if (!targetPath) {
+      cachedAvailable = false;
+      cachedItems = [];
+      return;
+    }
+    let stat;
+    try {
+      stat = await fsp.stat(targetPath);
+    } catch (err) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        cachedAvailable = false;
+        cachedSig = '';
+        cachedItems = [];
+        cachedUpdatedAt = null;
+        return;
+      }
+      throw err;
+    }
+    if (!stat.isFile()) {
+      cachedAvailable = false;
+      cachedItems = [];
+      return;
+    }
+    const sig = `${stat.size}:${Math.floor(stat.mtimeMs)}`;
+    if (sig === cachedSig && cachedAvailable) {
+      return;
+    }
+    const { text } = await readTailUtf8(targetPath, MAX_TAIL_BYTES);
+    const parsed = [];
+    for (const line of text.split(/\r?\n/)) {
+      const item = parseFeedLine(line);
+      if (item) parsed.push(item);
+    }
+    cachedItems = parsed.slice(-MAX_ITEMS);
+    cachedSig = sig;
+    cachedAvailable = true;
+    cachedUpdatedAt = new Date(stat.mtimeMs || now()).toISOString();
+  }
+
+  async function getPublic({ limit = DEFAULT_LIMIT, type = '' } = {}) {
+    await refresh();
+    const safeLimit = Math.max(1, Math.min(MAX_ITEMS, Number(limit) || DEFAULT_LIMIT));
+    const filterType = typeof type === 'string' ? type.trim().toLowerCase() : '';
+    let list = cachedItems;
+    if (filterType && ALLOWED_TYPES.has(filterType)) {
+      list = list.filter((it) => it.type === filterType);
+    }
+    return {
+      ok: true,
+      available: cachedAvailable,
+      items: list.slice(-safeLimit),
+      updatedAt: cachedUpdatedAt,
+    };
+  }
+
+  return { getPublic, targetPath };
+}
+
+module.exports = {
+  FEED_REL_PATH,
+  ALLOWED_TYPES,
+  parseFeedLine,
+  createPublicFeed,
+};

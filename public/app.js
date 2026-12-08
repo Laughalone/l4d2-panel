@@ -548,11 +548,102 @@
     }
   }
 
+  const FEED_TYPE_META = {
+    chat: { label: '聊天', cls: 'chat' },
+    boss: { label: '首領', cls: 'boss' },
+    combat: { label: '戰況', cls: 'combat' },
+    map: { label: '地圖', cls: 'map' },
+    join: { label: '加入', cls: 'join' },
+    leave: { label: '離開', cls: 'leave' },
+    system: { label: '系統', cls: 'system' },
+  };
+  let publicFeedItems = [];
+  let publicFeedAvailable = false;
+  let publicFeedFilter = 'all';
+
+  function formatFeedClock(tsSec) {
+    if (!Number.isFinite(tsSec) || tsSec <= 0) return '--:--';
+    const d = new Date(tsSec * 1000);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  function matchesFeedFilter(item, filter) {
+    if (filter === 'all') return true;
+    if (filter === 'chat') return item.type === 'chat';
+    if (filter === 'combat') return item.type === 'boss' || item.type === 'combat';
+    if (filter === 'world') return item.type === 'join' || item.type === 'leave' || item.type === 'map';
+    return true;
+  }
+
+  function renderPublicFeed() {
+    const card = $('publicFeedCard');
+    const list = $('publicFeedList');
+    const empty = $('publicFeedEmpty');
+    if (!card || !list || !empty) return;
+    card.hidden = !publicFeedAvailable;
+    if (!publicFeedAvailable) return;
+    const filtered = publicFeedItems.filter((it) => matchesFeedFilter(it, publicFeedFilter));
+    list.replaceChildren();
+    empty.hidden = filtered.length > 0;
+    // Show newest on top so visitors immediately see latest events
+    for (let i = filtered.length - 1; i >= 0; i -= 1) {
+      const it = filtered[i];
+      const meta = FEED_TYPE_META[it.type] || { label: '動態', cls: 'system' };
+      const row = document.createElement('div');
+      row.className = `feed-item${it.type === 'chat' ? ' is-chat' : ''}`;
+
+      const timeEl = document.createElement('span');
+      timeEl.className = 'feed-time';
+      timeEl.textContent = formatFeedClock(it.ts);
+
+      const tagEl = document.createElement('span');
+      tagEl.className = `feed-tag ${meta.cls}`;
+      tagEl.textContent = meta.label;
+
+      row.append(timeEl, tagEl);
+      if (it.actor) {
+        const actorEl = document.createElement('span');
+        actorEl.className = 'feed-actor';
+        actorEl.textContent = it.type === 'chat' ? `${it.actor}：` : it.actor;
+        row.appendChild(actorEl);
+      }
+      const textEl = document.createElement('span');
+      textEl.className = 'feed-text';
+      textEl.textContent = it.text || '';
+      row.appendChild(textEl);
+      list.appendChild(row);
+    }
+  }
+
+  async function loadPublicFeed() {
+    try {
+      const data = await api('/api/public/feed?limit=50', { allow401: true });
+      publicFeedAvailable = Boolean(data && data.available);
+      publicFeedItems = Array.isArray(data && data.items) ? data.items : [];
+      renderPublicFeed();
+    } catch {
+      // Keep previous feed on transient error
+    }
+  }
+
+  document.querySelectorAll('[data-feed-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      publicFeedFilter = btn.dataset.feedFilter || 'all';
+      document.querySelectorAll('[data-feed-filter]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderPublicFeed();
+    });
+  });
+
   const publicStatusScheduler = createStatusScheduler({
     fetcher: () => api('/api/public/status', { allow401: true }),
     onData: (data) => {
       publicBanner('');
       renderPublicStatus(data);
+      loadPublicFeed();
     },
     onError: (err) => {
       publicBanner(err.message);
@@ -979,6 +1070,7 @@
     applyFilePermissions();
     applyLaunchPermissions();
     applyWorkshopPermissions();
+    applyUpdatePermissions();
     updatePublicAdminButton();
   }
 

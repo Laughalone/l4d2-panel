@@ -1,5 +1,7 @@
 'use strict';
 
+const { createPublicFeed } = require('./public-feed');
+
 const path = require('path');
 const express = require('express');
 const { PanelError, explainFsError } = require('./errors');
@@ -239,6 +241,23 @@ function createApp(ctx) {
     }
     const payload = ctx.publicStatus.get();
     payload.mapInfo = await resolveStatusMapInfo(payload.map);
+    res.json(payload);
+  }));
+
+  const publicFeed = ctx.publicFeed || createPublicFeed({ gameDir: ctx.paths && ctx.paths.gameDir });
+  publicApi.get('/public/feed', wrap(async (req, res) => {
+    if (ctx.publicRateLimit) {
+      const limit = ctx.publicRateLimit.check(clientIp(req));
+      if (!limit.allowed) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))));
+        res.status(429).json({ ok: false, error: '請求過於頻繁，請稍後再試。', code: 'RATE_LIMITED' });
+        return;
+      }
+    }
+    const payload = await publicFeed.getPublic({
+      limit: req.query.limit,
+      type: typeof req.query.type === 'string' ? req.query.type : '',
+    });
     res.json(payload);
   }));
   publicApi.get('/setup-status', wrap(async (_req, res) => {
