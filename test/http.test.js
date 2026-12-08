@@ -249,6 +249,7 @@ async function setupPublicTestServer(extras = {}, configOverrides = {}) {
   });
   const ctx = await buildContext(config, {
     publicDir: path.join(__dirname, '..', 'public'),
+    geoip: false,
     ...extras,
   });
   await ctx.users.setPassword('admin', 'correcthorsebattery');
@@ -297,7 +298,21 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
     },
   };
 
-  const env = await setupPublicTestServer({ rcon: mockRcon });
+  const mockGeoip = {
+    async enrichPlayers(players) {
+      const m = new Map();
+      for (const pl of players || []) {
+        if (pl.adr === '1.2.3.4:27005') m.set(pl.adr, { countryCode: 'TW', countryName: '台灣' });
+        if (pl.adr === '5.6.7.8:27005') m.set(pl.adr, { countryCode: 'JP', countryName: '日本' });
+      }
+      return m;
+    },
+    async getFlagSvg(code) {
+      if (code === 'TW') return Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+      return null;
+    },
+  };
+  const env = await setupPublicTestServer({ rcon: mockRcon, geoip: mockGeoip });
   try {
     // 1. Before any background poll completes, returns neutral checking state without calling RCON.
     const initial = await request(env.port, { path: '/api/public/status' });
@@ -353,12 +368,17 @@ test('public status is unauthenticated, cached, privacy-filtered, and admin endp
     assert.equal(data.nextUpdateAt, null);
     assert.equal(typeof data.serverNow, 'number');
     assert.deepEqual(data.list, [
-      { name: '玩家 一號', ping: '45', connected: '01:23' },
-      { name: 'Second', ping: '32', connected: '10:05' },
+      { name: '玩家 一號', countryCode: 'TW', countryName: '台灣', ping: '45', connected: '01:23' },
+      { name: 'Second', countryCode: 'JP', countryName: '日本', ping: '32', connected: '10:05' },
     ]);
     for (const item of data.list) {
-      assert.deepEqual(Object.keys(item).sort(), ['connected', 'name', 'ping']);
+      assert.deepEqual(Object.keys(item).sort(), ['connected', 'countryCode', 'countryName', 'name', 'ping']);
     }
+    const flagOk = await request(env.port, { path: '/api/public/flag/TW' });
+    assert.equal(flagOk.status, 200);
+    assert.match(flagOk.raw, /<svg/);
+    const flagBad = await request(env.port, { path: '/api/public/flag/INVALID' });
+    assert.equal(flagBad.status, 400);
 
     const rawJson = r1.raw;
     for (const forbidden of [
@@ -635,7 +655,7 @@ test('admin status reads shared cache, exposes schedule timing, and POST /api/st
 
     assert.equal(pub1.status, 200);
     assert.deepEqual(pub1.json.list, [
-      { name: 'AdminOne', ping: '20', connected: '05:00' },
+      { name: 'AdminOne', countryCode: '', countryName: '', ping: '20', connected: '05:00' },
     ]);
     assert.equal(pub1.json.updatedAt, 1_700_000_000_000);
     assert.equal(pub1.json.nextUpdateAt, 1_700_000_010_000);

@@ -211,6 +211,25 @@ function createApp(ctx) {
     };
   }
 
+  publicApi.get('/public/flag/:code', wrap(async (req, res) => {
+    const code = typeof req.params.code === 'string' ? req.params.code.trim().toUpperCase() : '';
+    if (!/^[A-Z]{2}$/.test(code)) {
+      res.status(400).end();
+      return;
+    }
+    const buf = ctx.geoip && typeof ctx.geoip.getFlagSvg === 'function'
+      ? await ctx.geoip.getFlagSvg(code)
+      : null;
+    if (!buf) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(buf);
+  }));
+
   publicApi.get('/public/map-preview', wrap(async (req, res) => {
     const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
     if (!/^[1-9][0-9]{0,19}$/.test(id)) {

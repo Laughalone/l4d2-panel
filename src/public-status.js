@@ -12,15 +12,24 @@ function isBotPlayer(player) {
   return String(player?.uniqueid || '').trim().toUpperCase() === 'BOT';
 }
 
-function buildPublicPlayer(player) {
+function resolvePlayerGeo(player, geoMap) {
+  if (!geoMap || !player || isBotPlayer(player)) return null;
+  const adr = typeof player.adr === 'string' ? player.adr.trim() : '';
+  return adr ? (geoMap.get(adr) || null) : null;
+}
+
+function buildPublicPlayer(player, geoMap) {
+  const geo = resolvePlayerGeo(player, geoMap);
   return {
     name: typeof player?.name === 'string' ? player.name : '',
+    countryCode: geo?.countryCode || '',
+    countryName: geo?.countryName || '',
     ping: player?.ping == null ? '' : String(player.ping),
     connected: player?.connected == null ? '' : String(player.connected),
   };
 }
 
-function buildOnlinePayload(parsed, updatedAt) {
+function buildOnlinePayload(parsed, updatedAt, geoMap = null) {
   const playersList = Array.isArray(parsed?.players) ? parsed.players : [];
   const humans = typeof parsed?.humans === 'number' && Number.isFinite(parsed.humans)
     ? parsed.humans
@@ -35,7 +44,7 @@ function buildOnlinePayload(parsed, updatedAt) {
     map: typeof parsed?.map === 'string' ? parsed.map : '',
     players: humans,
     maxPlayers,
-    list: playersList.filter((player) => !isBotPlayer(player)).map(buildPublicPlayer),
+    list: playersList.filter((player) => !isBotPlayer(player)).map((player) => buildPublicPlayer(player, geoMap)),
     updatedAt,
   };
 }
@@ -66,7 +75,7 @@ function buildCheckingPayload() {
   };
 }
 
-function buildAdminOnlinePayload(parsed, updatedAt) {
+function buildAdminOnlinePayload(parsed, updatedAt, geoMap = null) {
   const playersList = Array.isArray(parsed?.players) ? parsed.players : [];
   return {
     ok: true,
@@ -77,17 +86,22 @@ function buildAdminOnlinePayload(parsed, updatedAt) {
     humans: typeof parsed?.humans === 'number' && Number.isFinite(parsed.humans) ? parsed.humans : null,
     bots: typeof parsed?.bots === 'number' && Number.isFinite(parsed.bots) ? parsed.bots : null,
     maxPlayers: typeof parsed?.maxPlayers === 'number' && Number.isFinite(parsed.maxPlayers) ? parsed.maxPlayers : null,
-    players: playersList.map((player) => ({
-      userid: Number.isInteger(player.userid) ? player.userid : null,
-      name: player.name,
-      uniqueid: player.uniqueid,
-      connected: player.connected,
-      ping: player.ping,
-      loss: player.loss,
-      state: player.state,
-      rate: player.rate,
-      adr: player.adr,
-    })),
+    players: playersList.map((player) => {
+      const geo = resolvePlayerGeo(player, geoMap);
+      return {
+        userid: Number.isInteger(player.userid) ? player.userid : null,
+        name: player.name,
+        countryCode: geo?.countryCode || '',
+        countryName: geo?.countryName || '',
+        uniqueid: player.uniqueid,
+        connected: player.connected,
+        ping: player.ping,
+        loss: player.loss,
+        state: player.state,
+        rate: player.rate,
+        adr: player.adr,
+      };
+    }),
     raw: typeof parsed?.raw === 'string' ? parsed.raw : '',
     updatedAt,
   };
@@ -137,6 +151,8 @@ function clonePublicPayload(snapshot, nextUpdateAt, serverNow) {
     maxPlayers: snapshot.maxPlayers,
     list: snapshot.list.map((item) => ({
       name: item.name,
+      countryCode: item.countryCode || '',
+      countryName: item.countryName || '',
       ping: item.ping,
       connected: item.connected,
     })),
@@ -169,6 +185,7 @@ function cloneAdminPayload(snapshot, nextUpdateAt, serverNow) {
 
 function createPublicStatusService({
   rcon,
+  geoip = null,
   intervalMs = DEFAULT_POLL_INTERVAL_MS,
   minForcedIntervalMs = DEFAULT_FORCED_MIN_INTERVAL_MS,
   now = () => Date.now(),
@@ -220,9 +237,17 @@ function createPublicStatusService({
       try {
         const raw = await rcon.exec('status');
         const parsed = parseStatus(raw);
+        let geoMap = null;
+        if (geoip && typeof geoip.enrichPlayers === 'function') {
+          try {
+            geoMap = await geoip.enrichPlayers(parsed.players);
+          } catch {
+            geoMap = null;
+          }
+        }
         finishedAt = now();
-        publicSnapshot = buildOnlinePayload(parsed, finishedAt);
-        adminSnapshot = buildAdminOnlinePayload(parsed, finishedAt);
+        publicSnapshot = buildOnlinePayload(parsed, finishedAt, geoMap);
+        adminSnapshot = buildAdminOnlinePayload(parsed, finishedAt, geoMap);
       } catch (err) {
         finishedAt = now();
         publicSnapshot = buildOfflinePayload(finishedAt);

@@ -32,6 +32,7 @@ const { createTlsManager } = require('./tls');
 const { createWorkshopService } = require('./workshop');
 const { createServerRuntime } = require('./server-runtime');
 const { createPublicStatusService, createPublicRateLimiter } = require('./public-status');
+const { createGeoIpService } = require('./geoip');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
 
@@ -107,8 +108,10 @@ async function buildContext(config, extras = {}) {
     ttlMs: extras.changelevelTtlMs,
     now: extras.changelevelNow,
   });
+  const geoip = extras.geoip === false ? null : (extras.geoip || createGeoIpService());
   const publicStatus = extras.publicStatus || createPublicStatusService({
     rcon,
+    geoip,
     intervalMs: extras.publicStatusIntervalMs != null
       ? extras.publicStatusIntervalMs
       : config.status.pollSeconds * 1000,
@@ -261,6 +264,7 @@ async function buildContext(config, extras = {}) {
     mapCatalog,
     changelevel,
     publicStatus,
+    geoip,
     publicRateLimit,
     launch,
     autoStart,

@@ -463,6 +463,75 @@
     }
   }
 
+  function renderCountryCell(td, player, isBot) {
+    td.replaceChildren();
+    if (isBot) {
+      const dash = document.createElement('span');
+      dash.className = 'muted';
+      dash.textContent = '—';
+      td.appendChild(dash);
+      return;
+    }
+    const code = typeof player?.countryCode === 'string' ? player.countryCode.trim().toUpperCase() : '';
+    const name = typeof player?.countryName === 'string' ? player.countryName.trim() : '';
+    if (!code && !name) {
+      const dash = document.createElement('span');
+      dash.className = 'muted';
+      dash.textContent = '—';
+      td.appendChild(dash);
+      return;
+    }
+    const wrap = document.createElement('span');
+    wrap.className = 'country-cell';
+    if (code === 'LAN') {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 20 15');
+      svg.setAttribute('width', '18');
+      svg.setAttribute('height', '13');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.setAttribute('class', 'country-lan-icon');
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', '1');
+      rect.setAttribute('y', '1');
+      rect.setAttribute('width', '18');
+      rect.setAttribute('height', '13');
+      rect.setAttribute('rx', '2');
+      rect.setAttribute('fill', 'none');
+      rect.setAttribute('stroke', 'currentColor');
+      rect.setAttribute('stroke-width', '1.4');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M5 10.5h10M10 4.5v6M6.5 7.5h7');
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', 'currentColor');
+      path.setAttribute('stroke-width', '1.3');
+      path.setAttribute('stroke-linecap', 'round');
+      svg.appendChild(rect);
+      svg.appendChild(path);
+      wrap.appendChild(svg);
+    } else if (/^[A-Z]{2}$/.test(code)) {
+      const img = document.createElement('img');
+      img.className = 'country-flag';
+      img.src = `/api/public/flag/${encodeURIComponent(code)}`;
+      img.alt = name || code;
+      img.width = 18;
+      img.height = 13;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.addEventListener('error', () => {
+        const badge = document.createElement('span');
+        badge.className = 'country-code-fallback';
+        badge.textContent = code;
+        img.replaceWith(badge);
+      }, { once: true });
+      wrap.appendChild(img);
+    }
+    const label = document.createElement('span');
+    label.className = 'country-name';
+    label.textContent = name || code;
+    wrap.appendChild(label);
+    td.appendChild(wrap);
+  }
+
   function renderPublicStatus(data) {
     const pill = $('publicStatusPill');
     if (data.online === true) {
@@ -526,17 +595,26 @@
       empty.hidden = true;
       for (const player of list) {
         const tr = document.createElement('tr');
-        const cells = [
-          ['名稱', player.name || '—'],
-          ['延遲', player.ping !== '' && player.ping != null ? `${player.ping} ms` : '—'],
-          ['連線時間', player.connected || '—'],
-        ];
-        for (const [label, value] of cells) {
-          const td = document.createElement('td');
-          td.dataset.label = label;
-          td.textContent = value;
-          tr.appendChild(td);
-        }
+        const nameTd = document.createElement('td');
+        nameTd.dataset.label = '名稱';
+        nameTd.textContent = player.name || '—';
+        tr.appendChild(nameTd);
+
+        const countryTd = document.createElement('td');
+        countryTd.dataset.label = '國家';
+        renderCountryCell(countryTd, player, false);
+        tr.appendChild(countryTd);
+
+        const pingTd = document.createElement('td');
+        pingTd.dataset.label = '延遲';
+        pingTd.textContent = player.ping !== '' && player.ping != null ? `${player.ping} ms` : '—';
+        tr.appendChild(pingTd);
+
+        const connTd = document.createElement('td');
+        connTd.dataset.label = '連線時間';
+        connTd.textContent = player.connected || '—';
+        tr.appendChild(connTd);
+
         body.appendChild(tr);
       }
     } else {
@@ -1419,13 +1497,21 @@
     }
     for (const player of players) {
       const tr = document.createElement('tr');
-      for (const value of [player.name, player.uniqueid, player.connected, player.ping, player.state]) {
+      const isBot = String(player.uniqueid || '').trim().toUpperCase() === 'BOT';
+      const nameTd = document.createElement('td');
+      nameTd.textContent = player.name || '';
+      tr.appendChild(nameTd);
+
+      const countryTd = document.createElement('td');
+      renderCountryCell(countryTd, player, isBot);
+      tr.appendChild(countryTd);
+
+      for (const value of [player.uniqueid, player.connected, player.ping, player.state]) {
         const td = document.createElement('td');
         td.textContent = value || '';
         tr.appendChild(td);
       }
       const actionTd = document.createElement('td');
-      const isBot = String(player.uniqueid || '').trim().toUpperCase() === 'BOT';
       const hasUserid = Number.isInteger(player.userid) && player.userid > 0;
       if (!isBot && hasUserid) {
         const wrap = document.createElement('div');
