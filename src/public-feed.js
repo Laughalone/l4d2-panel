@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 
@@ -193,6 +194,107 @@ async function getFeedPluginState({ gameDir } = {}) {
   };
 }
 
+
+const FEED_WAKE_TYPES = new Set(['join', 'leave', 'map', 'system']);
+
+function createFeedWatcher({ gameDir, feedPath, onStatusEvent, fsImpl = fs } = {}) {
+  const targetPath = feedPath || (gameDir ? path.join(gameDir, FEED_REL_PATH) : '');
+  let watcher = null;
+  let lastSize = 0;
+  let reading = false;
+  let pendingRead = false;
+
+  async function initSize() {
+    if (!targetPath) return;
+    try {
+      const st = await fsp.stat(targetPath);
+      if (st.isFile()) lastSize = st.size;
+    } catch {
+      lastSize = 0;
+    }
+  }
+
+  async function handleFileEvent() {
+    if (!targetPath || !onStatusEvent) return;
+    if (reading) {
+      pendingRead = true;
+      return;
+    }
+    reading = true;
+    try {
+      do {
+        pendingRead = false;
+        let st;
+        try {
+          st = await fsp.stat(targetPath);
+        } catch {
+          lastSize = 0;
+          continue;
+        }
+        if (!st.isFile() || st.size === lastSize) continue;
+        let text = '';
+        if (st.size > lastSize && (st.size - lastSize) <= MAX_TAIL_BYTES) {
+          const fh = await fsp.open(targetPath, 'r');
+          try {
+            const len = st.size - lastSize;
+            const buf = Buffer.alloc(len);
+            await fh.read(buf, 0, len, lastSize);
+            text = buf.toString('utf8');
+          } finally {
+            await fh.close();
+          }
+        } else {
+          const tail = await readTailUtf8(targetPath, MAX_TAIL_BYTES);
+          text = tail.text;
+        }
+        lastSize = st.size;
+        const matched = [];
+        for (const line of text.split(/\r?\n/)) {
+          const item = parseFeedLine(line);
+          if (item && FEED_WAKE_TYPES.has(item.type)) matched.push(item);
+        }
+        if (matched.length > 0) {
+          onStatusEvent(matched);
+        }
+      } while (pendingRead);
+    } catch {
+      // Ignore transient read errors during log rotation/write
+    } finally {
+      reading = false;
+    }
+  }
+
+  function start() {
+    if (watcher || !targetPath) return;
+    const dir = path.dirname(targetPath);
+    const base = path.basename(targetPath);
+    initSize().catch(() => {});
+    try {
+      watcher = fsImpl.watch(dir, { persistent: false }, (_eventType, filename) => {
+        if (!filename || String(filename) === base) {
+          handleFileEvent().catch(() => {});
+        }
+      });
+      if (watcher && typeof watcher.on === 'function') {
+        watcher.on('error', () => {
+          stop();
+        });
+      }
+    } catch {
+      watcher = null;
+    }
+  }
+
+  function stop() {
+    if (watcher) {
+      try { watcher.close(); } catch { /* ignore */ }
+      watcher = null;
+    }
+  }
+
+  return { start, stop, handleFileEvent, targetPath };
+}
+
 module.exports = {
   FEED_REL_PATH,
   FEED_PLUGIN_BASE,
@@ -202,6 +304,8 @@ module.exports = {
   BUNDLED_FEED_SP_PATH,
   ALLOWED_TYPES,
   parseFeedLine,
+  FEED_WAKE_TYPES,
   createPublicFeed,
+  createFeedWatcher,
   getFeedPluginState,
 };

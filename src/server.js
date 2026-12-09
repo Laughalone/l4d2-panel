@@ -32,6 +32,7 @@ const { createTlsManager } = require('./tls');
 const { createWorkshopService } = require('./workshop');
 const { createServerRuntime } = require('./server-runtime');
 const { createPublicStatusService, createPublicRateLimiter } = require('./public-status');
+const { createFeedWatcher } = require('./public-feed');
 const { createGeoIpService } = require('./geoip');
 const { isInside } = require('./safe-path');
 const { PanelError } = require('./errors');
@@ -108,10 +109,20 @@ async function buildContext(config, extras = {}) {
     ttlMs: extras.changelevelTtlMs,
     now: extras.changelevelNow,
   });
-  const geoip = extras.geoip === false ? null : (extras.geoip || createGeoIpService());
+  const geoip = extras.geoip === false ? null : (extras.geoip || createGeoIpService({ gameDir: paths.gameDir, dataDir: paths.dataDir }));
+  let publicStatusRef = null;
+  const feedWatcher = extras.feedWatcher === false
+    ? null
+    : (extras.feedWatcher || createFeedWatcher({
+      gameDir: paths.gameDir,
+      onStatusEvent: () => {
+        if (publicStatusRef) publicStatusRef.notifyActivity();
+      },
+    }));
   const publicStatus = extras.publicStatus || createPublicStatusService({
     rcon,
     geoip,
+    feedWatcher,
     intervalMs: extras.publicStatusIntervalMs != null
       ? extras.publicStatusIntervalMs
       : config.status.pollSeconds * 1000,
@@ -120,6 +131,7 @@ async function buildContext(config, extras = {}) {
     setTimeoutImpl: extras.publicStatusSetTimeout,
     clearTimeoutImpl: extras.publicStatusClearTimeout,
   });
+  publicStatusRef = publicStatus;
   const publicRateLimit = extras.publicRateLimit && typeof extras.publicRateLimit.check === 'function'
     ? extras.publicRateLimit
     : createPublicRateLimiter(extras.publicRateLimit || {});

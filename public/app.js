@@ -1097,6 +1097,17 @@
       if (nowBtn) nowBtn.hidden = true;
       if (banner) banner.hidden = true;
     }
+    const isOwnerUser = Boolean(state.user && state.user.role === 'owner');
+    const compileBtn = $('pluginCompileBtn');
+    const deployBtn = $('pluginDeployBtn');
+    const saveCompileCb = $('pluginSaveAlsoCompile');
+    if (compileBtn) compileBtn.hidden = !isOwnerUser;
+    if (deployBtn) deployBtn.hidden = !isOwnerUser;
+    if (saveCompileCb) {
+      saveCompileCb.checked = false;
+      const lbl = saveCompileCb.closest('label');
+      if (lbl) lbl.hidden = !isOwnerUser;
+    }
   }
 
   function applyWorkshopPermissions() {
@@ -2502,7 +2513,7 @@
       updateSourceDirtyState();
       toast(data.unchanged ? '內容沒有變更。' : '原始碼已儲存並備份。', 'ok');
       if (!data.unchanged) loadPlugins().catch(() => {});
-      if ($('pluginSaveAlsoCompile').checked) {
+      if (state.user && state.user.role === 'owner' && $('pluginSaveAlsoCompile').checked) {
         await compilePluginSource();
       }
     } catch (err) {
@@ -5979,12 +5990,15 @@
         row.className = 'backup-item';
         const label = document.createElement('span');
         label.textContent = `${formatTime(backup.at)} ${backup.kind} ${backup.user || ''}`;
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'ghost';
-        button.textContent = '還原';
-        button.addEventListener('click', () => rollback(backup.id));
-        row.append(label, button);
+        row.append(label);
+        if (state.user && state.user.role === 'owner') {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'ghost';
+          button.textContent = '還原';
+          button.addEventListener('click', () => rollback(backup.id));
+          row.append(button);
+        }
         list.appendChild(row);
       }
     } catch (err) {

@@ -1,6 +1,22 @@
 # 更新日誌
 
-本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## 1.0.60 - 2026-12-09
+本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## x.y.z - YYYY-MM-DD` 區塊，新版在前。
+
+## 1.0.61 - 2026-12-09
+
+### 安全性與穩定性修正
+- **補齊執行中保護 `launch.isRunning()`**：備份還原、SourceMod 升級與 SteamCMD 更新現在能正確偵測並攔截執行中的伺服器。
+- **大檔案上傳改於登入與權限驗證後解析**：將 256 MB 備份上傳與 16 MB 插件安裝上傳的 body parser 移至 `requireAuth`／CSRF／`requireOwner` 之後，防止未登入請求耗盡記憶體。
+- **收斂操作員權限（保留 RCON 指令）**：操作員透過檔案瀏覽器讀取 `.cfg` 檔時自動遮罩 `rcon_password`、`sv_password`、`tv_password` 等密碼值，並將插件編譯、部署與備份還原改為擁有者限定（前端同步隱藏對應操作按鈕）。
+- **修正重啟失敗未處理的 Promise Rejection**：`server-runtime` 重啟背景工作失敗時安全收尾並記錄狀態，避免面板行程異常終止。
+- **改為實況事件喚醒 + 僅在有人觀看時輪詢 RCON `status`**：面板透過 `fs.watch` 監聽 `l4d2_panel_feed.jsonl`，僅在收到 `join`／`leave`／`map` 事件時補查 1 次 RCON `status` 更新玩家名單與地圖（忽略戰鬥／聊天洗版）；僅當有人檢視前台或後台網頁（90 秒內）時才維持 15 秒定時輪詢，空房與無人觀看時 RCON 查詢次數為零。
+
+### 其他修正
+- **一鍵安裝文字實況插件確實備份舊 `.sp`**：修正呼叫 `backups.add()` 的參數格式。
+- **GeoIP 離線優先與全 HTTPS**：新增零相依 MaxMind `GeoLite2-Country.mmdb` 本機查詢（優先讀取 `addons/sourcemod/configs/geoip/GeoLite2-Country.mmdb` 或面板 `data/GeoLite2-Country.mmdb`），外部查詢移除未加密 HTTP 備援，改為全 HTTPS（`api.country.is` → `ipwho.is`）。
+- **修正淺色主題 Toast 提示文字顏色**與 `CHANGELOG.md` 標題格式。
+
+## 1.0.60 - 2026-12-09
 
 ### 新增
 - **前後台玩家名單新增「國家」欄位（含向量國旗圖示與中文國名）**：

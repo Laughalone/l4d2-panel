@@ -81,10 +81,17 @@ function createApp(ctx) {
   app.set('trust proxy', false);
   app.set('etag', false);
   app.use(securityHeaders);
-  app.use('/api/plugins/install/stage-upload', express.json({ limit: '16mb' }));
-  app.use('/api/plugins/install/add-files', express.json({ limit: '16mb' }));
-  app.use('/api/server-backups/upload', express.raw({ type: 'application/octet-stream', limit: '256mb' }));
-  app.use(express.json({ limit: '1500kb' }));
+  const defaultJsonParser = express.json({ limit: '1500kb' });
+  app.use((req, res, next) => {
+    if (
+      req.path === '/api/plugins/install/stage-upload'
+      || req.path === '/api/plugins/install/add-files'
+      || req.path === '/api/server-backups/upload'
+    ) {
+      return next();
+    }
+    return defaultJsonParser(req, res, next);
+  });
   app.use((req, res, next) => {
     req.cookies = readCookies(req.headers.cookie);
     if (!req.cookies.l4d2_csrf) {
@@ -447,9 +454,10 @@ function createApp(ctx) {
         const st = await fs.lstat(destSp);
         if (st.isFile() && !st.isSymbolicLink() && ctx.backups) {
           await ctx.backups.add({
-            sourcePath: destSp,
-            label: `addons/sourcemod/scripting/${FEED_PLUGIN_SP}`,
+            kind: 'plugin-source',
+            gameRel: `addons/sourcemod/scripting/${FEED_PLUGIN_SP}`,
             user: req.user.username,
+            sourceAbs: destSp,
           });
         }
       } catch { /* no prior source to backup */ }
@@ -817,7 +825,7 @@ ${compileOutput}`.trim(),
   if (ctx.workshop) {
     registerWorkshopRoutes(api, ctx, { record, wrap, requireConfirm, requireWorkshopOwner });
   }
-  api.post('/plugins/compile', wrap(async (req, res) => {
+  api.post('/plugins/compile', requireFileOwner, wrap(async (req, res) => {
     const names = req.body?.names;
     if (!Array.isArray(names) || names.length === 0 || names.length > 8 || names.some((name) => typeof name !== 'string')) {
       throw new PanelError('請選擇 1 到 8 個 .sp 檔。', 'COMPILE', 400);
@@ -836,7 +844,7 @@ ${compileOutput}`.trim(),
     });
     res.json({ ok: true, results });
   }));
-  api.post('/plugins/deploy', wrap(async (req, res) => {
+  api.post('/plugins/deploy', requireFileOwner, wrap(async (req, res) => {
     requireConfirm(req.body);
     const name = assertPluginRel(req.body?.name);
     const stagedName = typeof req.body?.stagedName === 'string' && req.body.stagedName ? req.body.stagedName : null;
@@ -960,7 +968,7 @@ ${compileOutput}`.trim(),
       })),
     });
   }));
-  api.post('/plugins/rollback', wrap(async (req, res) => {
+  api.post('/plugins/rollback', requireFileOwner, wrap(async (req, res) => {
     requireConfirm(req.body);
     const found = await ctx.backups.readFile(req.body?.id);
     const gameRel = restorableGameRel(found.entry.gameRel);
@@ -1025,8 +1033,33 @@ ${compileOutput}`.trim(),
   api.get('/files/list', wrap(async (req, res) => {
     res.json({ ok: true, ...(await ctx.files.list(req.query.root, typeof req.query.path === 'string' ? req.query.path : '')) });
   }));
+  function redactSensitiveCfgContent(content) {
+    if (typeof content !== 'string' || !content) return { content, redacted: false };
+    let redacted = false;
+    const out = content.replace(
+      /^([ \t]*(?:sm_cvar[ \t]+)?(?:rcon_password|sv_password|tv_password|tv_relaypassword|sm_rcon_password)[ \t]+)("(?:[^"\\]|\\.)*"|\S+)/gim,
+      (_match, prefix) => {
+        redacted = true;
+        return `${prefix}"******"`;
+      },
+    );
+    return { content: out, redacted };
+  }
+
   api.get('/files/read', wrap(async (req, res) => {
-    res.json({ ok: true, ...(await ctx.files.read(req.query.root, req.query.path)) });
+    const file = await ctx.files.read(req.query.root, req.query.path);
+    if (
+      req.user.role !== 'owner'
+      && typeof file.text === 'string'
+      && /\.cfg$/i.test(String(file.gameRel || file.path || req.query.path || ''))
+    ) {
+      const masked = redactSensitiveCfgContent(file.text);
+      if (masked.redacted) {
+        res.json({ ok: true, ...file, text: masked.content, redacted: true });
+        return;
+      }
+    }
+    res.json({ ok: true, ...file });
   }));
   api.post('/files/diff', requireFileOwner, wrap(async (req, res) => {
     res.json({ ok: true, ...(await ctx.files.preview(req.body?.root, req.body?.path, req.body || {})) });

@@ -478,7 +478,12 @@ function createServerLaunch({
     };
   }
 
-  return { load, save, inspect, start, buildArgs, renderCommandLine, parseCommandLine, extractPort, file };
+  async function isRunning(settings) {
+    const state = await inspect(settings);
+    return Boolean(state && state.running);
+  }
+
+  return { load, save, inspect, isRunning, start, buildArgs, renderCommandLine, parseCommandLine, extractPort, file };
 }
 
 module.exports = {

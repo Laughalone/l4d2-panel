@@ -1,5 +1,7 @@
 'use strict';
 
+const express = require('express');
+
 const { PanelError } = require('./errors');
 
 function registerServerBackupRoutes(api, ctx, { record, wrap }) {
@@ -53,7 +55,7 @@ function registerServerBackupRoutes(api, ctx, { record, wrap }) {
     res.json({ ok: true, ...result });
   }));
 
-  api.post('/server-backups/upload', requireOwner, wrap(async (req, res) => {
+  api.post('/server-backups/upload', requireOwner, express.raw({ type: 'application/octet-stream', limit: '256mb' }), wrap(async (req, res) => {
     const svc = ensureService();
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       throw new PanelError('請選擇要匯入的 .zip 備份檔。', 'BACKUP_ZIP', 400);

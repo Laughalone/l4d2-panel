@@ -43,8 +43,8 @@ test('createGeoIpService resolves public IPs with caching, fallback, private IP 
     if (url.startsWith('https://api.country.is/203.0.113.9')) {
       return { ok: false };
     }
-    if (url.startsWith('http://ip-api.com/json/203.0.113.9')) {
-      return { ok: true, json: async () => ({ status: 'success', countryCode: 'JP' }) };
+    if (url.startsWith('https://ipwho.is/203.0.113.9')) {
+      return { ok: true, json: async () => ({ success: true, country_code: 'JP' }) };
     }
     if (url === 'https://flagcdn.com/tw.svg') {
       return { ok: true, text: async () => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 3"></svg>' };

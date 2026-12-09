@@ -1,5 +1,9 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+const { openMmdbCountryReader } = require('./mmdb-country');
+
 const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_NEGATIVE_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 2500;
@@ -28,13 +32,10 @@ function extractIpFromAdr(adr) {
   const raw = String(adr || '').trim();
   if (!raw) return '';
   if (/^loopback$/i.test(raw) || /^localhost(?::\d+)?$/i.test(raw)) return '127.0.0.1';
-  // Bracketed IPv6 with optional port: [2001:db8::1]:27005
   const bracket = raw.match(/^\[([^\]]+)\](?::\d+)?$/);
   if (bracket) return bracket[1].trim();
-  // IPv4 with optional port: 114.32.10.5:27005
   const v4 = raw.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/);
   if (v4) return v4[1];
-  // Bare IPv6 (contains at least two colons)
   if ((raw.match(/:/g) || []).length >= 2) return raw;
   return '';
 }
@@ -93,6 +94,18 @@ async function fetchJsonWithTimeout(fetchImpl, url, timeoutMs) {
   }
 }
 
+function resolveDefaultMmdbPaths({ gameDir, dataDir, mmdbPaths } = {}) {
+  if (Array.isArray(mmdbPaths)) return mmdbPaths.filter((p) => typeof p === 'string' && p.trim());
+  const out = [];
+  if (gameDir) {
+    out.push(path.join(gameDir, 'addons', 'sourcemod', 'configs', 'geoip', 'GeoLite2-Country.mmdb'));
+  }
+  if (dataDir) {
+    out.push(path.join(dataDir, 'GeoLite2-Country.mmdb'));
+  }
+  return out;
+}
+
 function createGeoIpService({
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
@@ -100,11 +113,44 @@ function createGeoIpService({
   negativeTtlMs = DEFAULT_NEGATIVE_TTL_MS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   flagTimeoutMs = DEFAULT_FLAG_TIMEOUT_MS,
+  gameDir = '',
+  dataDir = '',
+  mmdbPaths = null,
 } = {}) {
   const cache = new Map();
   const inflight = new Map();
   const flagCache = new Map();
   const flagInflight = new Map();
+  const candidateMmdbPaths = resolveDefaultMmdbPaths({ gameDir, dataDir, mmdbPaths });
+  let localReader = null;
+  let localReaderSig = '';
+  let localLastCheckAt = 0;
+
+  function getLocalReader() {
+    if (candidateMmdbPaths.length === 0) return null;
+    const t = now();
+    // Re-check disk at most once per minute in case the user drops in or updates GeoLite2-Country.mmdb
+    if (localLastCheckAt > 0 && (t - localLastCheckAt) < 60 * 1000) {
+      return localReader;
+    }
+    localLastCheckAt = t;
+    for (const candidate of candidateMmdbPaths) {
+      try {
+        const st = fs.statSync(candidate);
+        if (!st.isFile() || st.size <= 0) continue;
+        const sig = `${candidate}:${st.size}:${Math.floor(st.mtimeMs)}`;
+        if (sig === localReaderSig && localReader) return localReader;
+        localReader = openMmdbCountryReader(candidate);
+        localReaderSig = sig;
+        return localReader;
+      } catch {
+        // Try next candidate
+      }
+    }
+    localReader = null;
+    localReaderSig = '';
+    return null;
+  }
 
   function pruneCacheIfNeeded() {
     if (cache.size <= MAX_CACHE_ENTRIES) return;
@@ -126,18 +172,14 @@ function createGeoIpService({
     if (primary && typeof primary.country === 'string' && /^[A-Za-z]{2}$/.test(primary.country.trim())) {
       return primary.country.trim().toUpperCase();
     }
-    const fallback = await fetchJsonWithTimeout(
-      fetchImpl,
-      `http://ip-api.com/json/${enc}?fields=status,countryCode`,
-      timeoutMs,
-    );
+    const fallback = await fetchJsonWithTimeout(fetchImpl, `https://ipwho.is/${enc}`, timeoutMs);
     if (
       fallback
-      && fallback.status === 'success'
-      && typeof fallback.countryCode === 'string'
-      && /^[A-Za-z]{2}$/.test(fallback.countryCode.trim())
+      && fallback.success !== false
+      && typeof fallback.country_code === 'string'
+      && /^[A-Za-z]{2}$/.test(fallback.country_code.trim())
     ) {
-      return fallback.countryCode.trim().toUpperCase();
+      return fallback.country_code.trim().toUpperCase();
     }
     return '';
   }
@@ -148,6 +190,19 @@ function createGeoIpService({
     if (isPrivateOrLoopbackIp(ip)) {
       return { countryCode: 'LAN', countryName: getCountryNameZh('LAN') };
     }
+    // Prefer offline local MaxMind GeoLite2-Country.mmdb when available (zero external IP transmission)
+    const reader = getLocalReader();
+    if (reader) {
+      try {
+        const localCode = reader.lookupCountryCode(ip);
+        if (localCode) {
+          return { countryCode: localCode, countryName: getCountryNameZh(localCode) };
+        }
+      } catch {
+        // Fall through to HTTPS lookup
+      }
+    }
+
     const t = now();
     const cached = cache.get(ip);
     if (cached && cached.expiresAt > t) {

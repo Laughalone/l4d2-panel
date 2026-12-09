@@ -1,5 +1,7 @@
 'use strict';
 
+const express = require('express');
+
 const { PanelError } = require('./errors');
 
 function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
@@ -25,7 +27,7 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     res.json({ ok: true, ...data });
   }));
 
-  api.post('/plugins/install/stage-upload', requireOwner, wrap(async (req, res) => {
+  api.post('/plugins/install/stage-upload', requireOwner, express.json({ limit: '16mb' }), wrap(async (req, res) => {
     const installer = ensureInstaller();
     const files = req.body?.files;
     const sourceUrl = typeof req.body?.sourceUrl === 'string' ? req.body.sourceUrl.trim() : '';
@@ -33,7 +35,7 @@ function registerPluginInstallerRoutes(api, ctx, { record, wrap }) {
     res.json({ ok: true, ...data });
   }));
 
-  api.post('/plugins/install/add-files', requireOwner, wrap(async (req, res) => {
+  api.post('/plugins/install/add-files', requireOwner, express.json({ limit: '16mb' }), wrap(async (req, res) => {
     const installer = ensureInstaller();
     const sessionId = req.body?.sessionId;
     const files = req.body?.files;

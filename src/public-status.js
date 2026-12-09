@@ -3,6 +3,7 @@
 const { parseStatus } = require('./status-parse');
 
 const DEFAULT_POLL_INTERVAL_MS = 15 * 1000;
+const DEFAULT_IDLE_AFTER_MS = 90 * 1000;
 const DEFAULT_FORCED_MIN_INTERVAL_MS = 2 * 1000;
 const DEFAULT_RATE_LIMIT_MAX = 60;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -186,7 +187,9 @@ function cloneAdminPayload(snapshot, nextUpdateAt, serverNow) {
 function createPublicStatusService({
   rcon,
   geoip = null,
+  feedWatcher = null,
   intervalMs = DEFAULT_POLL_INTERVAL_MS,
+  idleAfterMs = DEFAULT_IDLE_AFTER_MS,
   minForcedIntervalMs = DEFAULT_FORCED_MIN_INTERVAL_MS,
   now = () => Date.now(),
   setTimeoutImpl = setTimeout,
@@ -196,8 +199,10 @@ function createPublicStatusService({
   let adminSnapshot = buildAdminCheckingPayload();
   let nextUpdateAt = null;
   let lastForcedAt = null;
+  let lastViewedAt = null;
   let inflight = null;
   let timer = null;
+  let activityTimer = null;
   let started = false;
 
   function clearScheduled() {
@@ -207,9 +212,35 @@ function createPublicStatusService({
     }
   }
 
+  function clearActivityTimer() {
+    if (activityTimer) {
+      clearTimeoutImpl(activityTimer);
+      activityTimer = null;
+    }
+  }
+
+  function shouldKeepPolling(referenceTime) {
+    if (idleAfterMs <= 0) return true;
+    return lastViewedAt !== null && (referenceTime - lastViewedAt) < idleAfterMs;
+  }
+
+  function notifyActivity({ debounceMs = 600 } = {}) {
+    if (!started) return;
+    clearActivityTimer();
+    if (debounceMs <= 0) {
+      if (!inflight) poll().catch(() => {});
+      return;
+    }
+    activityTimer = setTimeoutImpl(() => {
+      activityTimer = null;
+      if (started && !inflight) poll().catch(() => {});
+    }, debounceMs);
+    if (activityTimer && typeof activityTimer.unref === 'function') activityTimer.unref();
+  }
+
   function scheduleNext(baseTime) {
     clearScheduled();
-    if (!started) {
+    if (!started || !shouldKeepPolling(baseTime)) {
       nextUpdateAt = null;
       return;
     }
@@ -221,12 +252,28 @@ function createPublicStatusService({
     if (timer && typeof timer.unref === 'function') timer.unref();
   }
 
+  function touchViewer() {
+    const current = now();
+    lastViewedAt = current;
+    if (started && !timer && !inflight) {
+      const stale = publicSnapshot.updatedAt === null || (current - publicSnapshot.updatedAt) >= intervalMs;
+      if (stale) {
+        poll().catch(() => {});
+      } else {
+        scheduleNext(current);
+      }
+    }
+    return current;
+  }
+
   function get() {
-    return clonePublicPayload(publicSnapshot, nextUpdateAt, now());
+    const current = touchViewer();
+    return clonePublicPayload(publicSnapshot, nextUpdateAt, current);
   }
 
   function getAdmin() {
-    return cloneAdminPayload(adminSnapshot, nextUpdateAt, now());
+    const current = touchViewer();
+    return cloneAdminPayload(adminSnapshot, nextUpdateAt, current);
   }
 
   function poll() {
@@ -256,7 +303,7 @@ function createPublicStatusService({
         inflight = null;
       }
       scheduleNext(finishedAt);
-      return get();
+      return clonePublicPayload(publicSnapshot, nextUpdateAt, finishedAt);
     })();
     return inflight;
   }
@@ -282,16 +329,23 @@ function createPublicStatusService({
   function start() {
     if (started) return;
     started = true;
+    if (feedWatcher && typeof feedWatcher.start === 'function') {
+      feedWatcher.start();
+    }
     poll().catch(() => {});
   }
 
   function stop() {
     started = false;
     clearScheduled();
+    clearActivityTimer();
+    if (feedWatcher && typeof feedWatcher.stop === 'function') {
+      feedWatcher.stop();
+    }
     nextUpdateAt = null;
   }
 
-  return { get, getAdmin, poll, forceRefresh, start, stop };
+  return { get, getAdmin, poll, forceRefresh, notifyActivity, start, stop };
 }
 
 function createPublicRateLimiter({

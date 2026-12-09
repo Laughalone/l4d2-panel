@@ -348,17 +348,22 @@ function createServerRuntime({
         job.startedOnly = startedOnly;
         job.skippedStart = skippedStart;
         if (record) {
-          await record({
-            user,
-            ip,
-            action: 'server.restart',
-            ok: false,
-            detail: { forceUsed, startedOnly, skippedStart, code: err.code || 'RESTART' },
-          });
+          try {
+            await record({
+              user,
+              ip,
+              action: 'server.restart',
+              ok: false,
+              detail: { forceUsed, startedOnly, skippedStart, code: err.code || 'RESTART' },
+            });
+          } catch {
+            // Never let audit logging error escape background restart job
+          }
         }
-        throw err;
+        return job;
       }
     })();
+    jobPromise.catch(() => {});
 
     // Let the first tick assign step before returning the snapshot.
     await wait(0);
