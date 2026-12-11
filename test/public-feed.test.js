@@ -43,6 +43,8 @@ test('createPublicFeed returns available=false when file is missing and reads JS
     assert.equal(res.items[0].type, 'join');
     assert.equal(res.items[1].type, 'chat');
     assert.equal(res.items[2].type, 'boss');
+  assert.equal(parseFeedLine(JSON.stringify({ ts: 1733670006, type: 'tank', actor: '', text: 'Tank 登場了！' })).type, 'tank');
+  assert.equal(parseFeedLine(JSON.stringify({ ts: 1733670007, type: 'witch', actor: '', text: '附近出現了 Witch' })).type, 'witch');
 
     const chatOnly = await feed.getPublic({ type: 'chat' });
     assert.equal(chatOnly.items.length, 1);

@@ -5,7 +5,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 
 const FEED_REL_PATH = path.join('addons', 'sourcemod', 'logs', 'l4d2_panel_feed.jsonl');
-const ALLOWED_TYPES = new Set(['chat', 'join', 'leave', 'map', 'boss', 'combat', 'system']);
+const ALLOWED_TYPES = new Set(['chat', 'join', 'leave', 'map', 'boss', 'tank', 'witch', 'combat', 'system']);
 const MAX_TAIL_BYTES = 64 * 1024;
 const MAX_ITEMS = 80;
 const DEFAULT_LIMIT = 50;

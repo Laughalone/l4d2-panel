@@ -628,7 +628,9 @@
 
   const FEED_TYPE_META = {
     chat: { label: '聊天', cls: 'chat' },
-    boss: { label: '首領', cls: 'boss' },
+    boss: { label: '坦克', cls: 'boss' },
+    tank: { label: '坦克', cls: 'boss' },
+    witch: { label: '女巫', cls: 'witch' },
     combat: { label: '戰況', cls: 'combat' },
     map: { label: '地圖', cls: 'map' },
     join: { label: '加入', cls: 'join' },
@@ -650,7 +652,7 @@
   function matchesFeedFilter(item, filter) {
     if (filter === 'all') return true;
     if (filter === 'chat') return item.type === 'chat';
-    if (filter === 'combat') return item.type === 'boss' || item.type === 'combat';
+    if (filter === 'combat') return item.type === 'boss' || item.type === 'tank' || item.type === 'witch' || item.type === 'combat';
     if (filter === 'world') return item.type === 'join' || item.type === 'leave' || item.type === 'map';
     return true;
   }

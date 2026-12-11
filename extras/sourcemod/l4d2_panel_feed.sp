@@ -3,7 +3,7 @@
 
 #include <sourcemod>
 
-#define PLUGIN_VERSION "1.0.2"
+#define PLUGIN_VERSION "1.0.3"
 #define FEED_LOG_REL   "logs/l4d2_panel_feed.jsonl"
 #define MAX_FEED_BYTES 262144
 #define KEEP_FEED_LINES 80
@@ -32,7 +32,7 @@ ConVar g_cvSiKills;
 
 char g_sFeedPath[PLATFORM_MAX_PATH];
 int g_iWriteCount = 0;
-bool g_bHumanConnected[MAXPLAYERS + 1];
+StringMap g_smActiveHumans;
 
 public void OnPluginStart()
 {
@@ -46,11 +46,20 @@ public void OnPluginStart()
     AutoExecConfig(true, "l4d2_panel_feed");
     BuildPath(Path_SM, g_sFeedPath, sizeof(g_sFeedPath), FEED_LOG_REL);
 
+    g_smActiveHumans = new StringMap();
     for (int i = 1; i <= MaxClients; i++)
     {
-        g_bHumanConnected[i] = IsValidHuman(i);
+        if (IsValidHuman(i))
+        {
+            char auth[32];
+            if (GetClientAuthId(i, AuthId_Steam2, auth, sizeof(auth), false))
+            {
+                g_smActiveHumans.SetValue(auth, 1);
+            }
+        }
     }
 
+    HookEvent("player_disconnect", Event_PlayerDisconnect, EventHookMode_Post);
     HookEvent("tank_spawn", Event_TankSpawn, EventHookMode_PostNoCopy);
     HookEvent("tank_killed", Event_TankKilled, EventHookMode_Post);
     HookEvent("witch_spawn", Event_WitchSpawn, EventHookMode_PostNoCopy);
@@ -68,6 +77,8 @@ public void OnPluginStart()
 
 public void OnMapStart()
 {
+    CreateTimer(90.0, Timer_PruneDisconnectedHumans, _, TIMER_FLAG_NO_MAPCHANGE);
+
     if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
     {
         return;
@@ -79,13 +90,67 @@ public void OnMapStart()
     WriteFeedEvent("map", "", text);
 }
 
-public void OnClientPutInServer(int client)
+public Action Timer_PruneDisconnectedHumans(Handle timer)
+{
+    if (g_smActiveHumans == null)
+    {
+        return Plugin_Stop;
+    }
+
+    StringMapSnapshot snap = g_smActiveHumans.Snapshot();
+    if (snap == null)
+    {
+        return Plugin_Stop;
+    }
+
+    StringMap stillOnline = new StringMap();
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (IsValidHuman(i))
+        {
+            char auth[32];
+            if (GetClientAuthId(i, AuthId_Steam2, auth, sizeof(auth), false))
+            {
+                stillOnline.SetValue(auth, 1);
+            }
+        }
+    }
+
+    char key[32];
+    int dummy;
+    for (int i = 0; i < snap.Length; i++)
+    {
+        snap.GetKey(i, key, sizeof(key));
+        if (!stillOnline.GetValue(key, dummy))
+        {
+            g_smActiveHumans.Remove(key);
+        }
+    }
+    delete snap;
+    delete stillOnline;
+    return Plugin_Stop;
+}
+
+public void OnClientPostAdminCheck(int client)
 {
     if (!IsValidHuman(client))
     {
         return;
     }
-    g_bHumanConnected[client] = true;
+
+    char auth[32];
+    if (GetClientAuthId(client, AuthId_Steam2, auth, sizeof(auth), false))
+    {
+        int dummy;
+        if (g_smActiveHumans != null && g_smActiveHumans.GetValue(auth, dummy))
+        {
+            return;
+        }
+        if (g_smActiveHumans != null)
+        {
+            g_smActiveHumans.SetValue(auth, 1);
+        }
+    }
 
     if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
     {
@@ -96,26 +161,40 @@ public void OnClientPutInServer(int client)
     WriteFeedEvent("join", name, "加入了伺服器");
 }
 
-public void OnClientDisconnect(int client)
+public void Event_PlayerDisconnect(Event event, const char[] name, bool dontBroadcast)
 {
-    if (client <= 0 || client > MaxClients)
+    char networkId[32];
+    event.GetString("networkid", networkId, sizeof(networkId));
+    TrimString(networkId);
+    if (networkId[0] == '\0' || StrEqual(networkId, "BOT", false))
     {
         return;
     }
-    bool wasHuman = g_bHumanConnected[client];
-    g_bHumanConnected[client] = false;
 
-    if (!wasHuman || IsFakeClient(client))
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (client > 0 && IsFakeClient(client))
     {
         return;
     }
+
+    if (g_smActiveHumans != null)
+    {
+        g_smActiveHumans.Remove(networkId);
+    }
+
     if (!g_cvEnable.BoolValue || !g_cvEvents.BoolValue)
     {
         return;
     }
+
     char playerName[64];
-    GetClientName(client, playerName, sizeof(playerName));
+    event.GetString("name", playerName, sizeof(playerName));
     TrimString(playerName);
+    if (playerName[0] == '\0' && client > 0 && client <= MaxClients)
+    {
+        GetClientName(client, playerName, sizeof(playerName));
+        TrimString(playerName);
+    }
     if (playerName[0] == '\0')
     {
         return;
@@ -161,7 +240,7 @@ public void Event_TankSpawn(Event event, const char[] name, bool dontBroadcast)
     {
         return;
     }
-    WriteFeedEvent("boss", "", "Tank 登場了！");
+    WriteFeedEvent("tank", "", "Tank 登場了！");
 }
 
 public void Event_TankKilled(Event event, const char[] name, bool dontBroadcast)
@@ -175,11 +254,11 @@ public void Event_TankKilled(Event event, const char[] name, bool dontBroadcast)
     {
         char killer[80];
         FormatSurvivorName(attacker, killer, sizeof(killer));
-        WriteFeedEvent("boss", killer, "擊殺了 Tank！");
+        WriteFeedEvent("tank", killer, "擊殺了 Tank！");
     }
     else
     {
-        WriteFeedEvent("boss", "", "Tank 已被擊倒！");
+        WriteFeedEvent("tank", "", "Tank 已被擊倒！");
     }
 }
 
@@ -189,7 +268,7 @@ public void Event_WitchSpawn(Event event, const char[] name, bool dontBroadcast)
     {
         return;
     }
-    WriteFeedEvent("boss", "", "附近出現了 Witch");
+    WriteFeedEvent("witch", "", "附近出現了 Witch");
 }
 
 public void Event_WitchStartled(Event event, const char[] name, bool dontBroadcast)
@@ -203,7 +282,7 @@ public void Event_WitchStartled(Event event, const char[] name, bool dontBroadca
     {
         char playerName[80];
         FormatSurvivorName(client, playerName, sizeof(playerName));
-        WriteFeedEvent("boss", playerName, "驚動了 Witch！");
+        WriteFeedEvent("witch", playerName, "驚動了 Witch！");
     }
 }
 
@@ -219,11 +298,11 @@ public void Event_WitchKilled(Event event, const char[] name, bool dontBroadcast
     {
         char killer[80];
         FormatSurvivorName(attacker, killer, sizeof(killer));
-        WriteFeedEvent("boss", killer, oneshot ? "一擊秒殺了 Witch！" : "擊殺了 Witch！");
+        WriteFeedEvent("witch", killer, oneshot ? "一擊秒殺了 Witch！" : "擊殺了 Witch！");
     }
     else
     {
-        WriteFeedEvent("boss", "", "Witch 已被擊殺");
+        WriteFeedEvent("witch", "", "Witch 已被擊殺");
     }
 }
 
