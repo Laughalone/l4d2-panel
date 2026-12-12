@@ -6954,21 +6954,23 @@
         toggleBtn.addEventListener('click', () => toggleWorkshopEnabled(item, !item.enabled));
         actions.appendChild(toggleBtn);
 
-        if (item.publishedfileid && !item.inferred) {
-          const unlinkBtn = document.createElement('button');
-          unlinkBtn.type = 'button';
-          unlinkBtn.className = 'ghost';
-          unlinkBtn.textContent = '取消連結';
-          unlinkBtn.addEventListener('click', () => unlinkWorkshopItem(item));
-          actions.appendChild(unlinkBtn);
-        } else if (!item.publishedfileid) {
-          // Numeric file names are already the workshop ID; only non-workshop names need manual linking.
-          const linkBtn = document.createElement('button');
-          linkBtn.type = 'button';
-          linkBtn.className = 'ghost';
-          linkBtn.textContent = '連結工作坊';
-          linkBtn.addEventListener('click', () => openWorkshopLinkDialog(item));
-          actions.appendChild(linkBtn);
+        const hasFilenameId = item.hasFilenameId !== undefined ? Boolean(item.hasFilenameId) : Boolean(item.inferred);
+        if (!hasFilenameId) {
+          if (item.publishedfileid) {
+            const unlinkBtn = document.createElement('button');
+            unlinkBtn.type = 'button';
+            unlinkBtn.className = 'ghost';
+            unlinkBtn.textContent = '取消連結';
+            unlinkBtn.addEventListener('click', () => unlinkWorkshopItem(item));
+            actions.appendChild(unlinkBtn);
+          } else {
+            const linkBtn = document.createElement('button');
+            linkBtn.type = 'button';
+            linkBtn.className = 'ghost';
+            linkBtn.textContent = '連結工作坊';
+            linkBtn.addEventListener('click', () => openWorkshopLinkDialog(item));
+            actions.appendChild(linkBtn);
+          }
         }
 
         if (canDelete) {
@@ -6976,8 +6978,12 @@
           delBtn.type = 'button';
           delBtn.className = 'danger';
           delBtn.textContent = '刪除';
-          delBtn.disabled = serverRunning || jobRunning;
-          if (lockReason) delBtn.title = lockReason;
+          const deleteBlockedByServer = Boolean(item.enabled && serverRunning);
+          delBtn.disabled = deleteBlockedByServer || jobRunning;
+          const delLockReason = jobRunning
+            ? '目前有工作坊任務正在執行'
+            : (deleteBlockedByServer ? '請先停止伺服器再刪除已啟用的 VPK' : '');
+          if (delLockReason) delBtn.title = delLockReason;
           delBtn.addEventListener('click', () => deleteWorkshopItem(item));
           actions.appendChild(delBtn);
         }

@@ -1502,12 +1502,19 @@ function createWorkshopService({
 
   async function buildItemRow(entry, enabled) {
     const mapped = mapping.get(entry.file);
-    const inferredId = mapped ? null : inferWorkshopId(entry.file);
+    const filenameId = inferWorkshopId(entry.file);
+    const inferredId = mapped ? null : filenameId;
     const publishedfileid = mapped ? mapped.publishedfileid : inferredId;
     const inferred = !mapped && Boolean(inferredId);
+    const cachedRemote = publishedfileid ? checkCache.get(publishedfileid) : null;
+    const remoteReachable = Boolean(
+      cachedRemote
+      && !cachedRemote.removed
+      && (!cachedRemote.consumerAppId || cachedRemote.consumerAppId === L4D2_APP_ID),
+    );
+    const hasFilenameId = Boolean(filenameId && (remoteReachable || (mapped && (!cachedRemote || remoteReachable))));
     const pendingRestart = Boolean(mapped && mapped.pendingRestart);
     const addonInfo = await addonInfoCache.get(entry.abs, entry.size, entry.mtimeMs);
-    const cachedRemote = publishedfileid ? checkCache.get(publishedfileid) : null;
     const workshopTitle = (mapped && mapped.title)
       || (cachedRemote && !cachedRemote.removed && cachedRemote.title)
       || null;
@@ -1528,6 +1535,7 @@ function createWorkshopService({
       mtime: entry.mtime,
       publishedfileid: publishedfileid || null,
       inferred,
+      hasFilenameId,
       title,
       addonTitle,
       addonVersion: addonInfo?.version || null,
@@ -1540,11 +1548,59 @@ function createWorkshopService({
     };
   }
 
+  async function verifyUncachedFilenameIds(entries) {
+    const uncached = [];
+    const seen = new Set();
+    for (const entry of entries) {
+      if (mapping.get(entry.file)) continue;
+      const fid = inferWorkshopId(entry.file);
+      if (!fid || seen.has(fid) || checkCache.has(fid)) continue;
+      seen.add(fid);
+      uncached.push(fid);
+    }
+    if (uncached.length === 0) return;
+    try {
+      const detailsMap = await fetchWorkshopDetails(uncached, {
+        fetchImpl,
+        timeoutMs: Math.min(apiTimeoutMs || 15000, 5000),
+      });
+      const checkedAt = new Date().toISOString();
+      for (const id of uncached) {
+        const d = detailsMap.get(id);
+        if (!d || d.result !== 1) {
+          checkCache.set(id, {
+            result: d ? d.result : 0,
+            title: '',
+            timeUpdated: 0,
+            previewUrl: '',
+            consumerAppId: 0,
+            removed: true,
+            checkedAt,
+          });
+        } else {
+          const consumerAppId = Number(d.consumer_app_id) || 0;
+          checkCache.set(id, {
+            result: 1,
+            title: typeof d.title === 'string' ? d.title.trim() : '',
+            timeUpdated: Number(d.time_updated) || 0,
+            previewUrl: typeof d.preview_url === 'string' ? d.preview_url.trim() : '',
+            consumerAppId,
+            removed: Boolean(consumerAppId && consumerAppId !== L4D2_APP_ID),
+            checkedAt,
+          });
+        }
+      }
+    } catch {
+      // Network unreachable: leave uncached so hasFilenameId stays false until verified
+    }
+  }
+
   async function listItems() {
     const [enabledFiles, disabledFiles] = await Promise.all([
       listVpkDir(addonsDir),
       listVpkDir(addonsDisabledDir),
     ]);
+    await verifyUncachedFilenameIds([...enabledFiles, ...disabledFiles]);
     const rows = [];
     for (const f of enabledFiles) rows.push(await buildItemRow(f, true));
     for (const f of disabledFiles) rows.push(await buildItemRow(f, false));
@@ -2146,8 +2202,10 @@ function createWorkshopService({
       throw new PanelError('目前已有工作坊下載或更新任務正在執行，請稍候完成。', 'JOB_RUNNING', 409);
     }
     const checked = assertVpkFileName(fileName);
-    await assertServerStopped();
     const loc = await locateVpk(checked, typeof enabled === 'boolean' ? enabled : null);
+    if (loc.enabled) {
+      await assertServerStopped();
+    }
     try {
       await fsp.unlink(loc.abs);
     } catch (err) {

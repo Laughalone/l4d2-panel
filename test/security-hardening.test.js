@@ -12,6 +12,7 @@ const { createServerLaunch } = require('../src/launch');
 const { createPublicStatusService } = require('../src/public-status');
 const { createFeedWatcher } = require('../src/public-feed');
 const { createServerRuntime } = require('../src/server-runtime');
+const { createWorkshopService } = require('../src/workshop');
 const { buildContext, listen } = require('../src/server');
 
 function parseCookies(res) {
@@ -313,6 +314,58 @@ test('HTTP security hardening: unauthenticated upload rejected, operator cfg pas
   } finally {
     ctx.publicStatus.stop();
     await new Promise((resolve) => server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('workshop: hasFilenameId reflects filename ID and disabled VPK can be deleted while server is running', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-ws-rules-'));
+  const gameDir = path.join(root, 'game');
+  const addonsDir = path.join(gameDir, 'addons');
+  const disabledDir = path.join(addonsDir, 'disabled');
+  const dataDir = path.join(root, 'data');
+  await fs.mkdir(addonsDir, { recursive: true });
+  await fs.mkdir(disabledDir, { recursive: true });
+  await fs.mkdir(dataDir, { recursive: true });
+
+  const vpkHeader = Buffer.from([0x34, 0x12, 0xaa, 0x55, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  await fs.writeFile(path.join(addonsDir, '123456.vpk'), vpkHeader);
+  await fs.writeFile(path.join(addonsDir, 'custom_enabled.vpk'), vpkHeader);
+  await fs.writeFile(path.join(disabledDir, 'custom_disabled.vpk'), vpkHeader);
+
+  const ws = createWorkshopService({
+    paths: {
+      gameDir,
+      addons: addonsDir,
+      addonsDisabled: disabledDir,
+      dataDir,
+    },
+    launch: {
+      load: async () => ({}),
+      inspect: async () => ({ running: true, portOpen: true, processSeen: true, port: 27015 }),
+    },
+  });
+  await ws.load();
+  await ws.mapping.set('123456.vpk', { publishedfileid: '123456', title: 'Mapped Numeric', method: 'download' });
+
+  try {
+    const listed = await ws.getState();
+    const numericItem = listed.items.find((i) => i.file === '123456.vpk');
+    const customItem = listed.items.find((i) => i.file === 'custom_enabled.vpk');
+    assert.equal(numericItem.hasFilenameId, true);
+    assert.equal(customItem.hasFilenameId, false);
+
+    // Enabled VPK cannot be deleted while server is running
+    await assert.rejects(
+      () => ws.deleteVpk('custom_enabled.vpk'),
+      (err) => err && err.code === 'SERVER_RUNNING',
+    );
+
+    // Disabled VPK CAN be deleted while server is running
+    const delRes = await ws.deleteVpk('custom_disabled.vpk', { enabled: false });
+    assert.equal(delRes.file, 'custom_disabled.vpk');
+    assert.equal(delRes.enabled, false);
+  } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
