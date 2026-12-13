@@ -13,7 +13,8 @@ const DUCKDNS_SUFFIX = '.duckdns.org';
 const SUBDOMAIN_RE = /^[a-z0-9-]{1,63}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const RENEW_BEFORE_DAYS = 30;
-const DUCKDNS_INTERVAL_MS = 5 * 60 * 1000;
+const DUCKDNS_INTERVAL_MS = 15 * 60 * 1000;
+const DUCKDNS_RETRY_DELAY_MS = 3 * 1000;
 const RENEW_CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000;
 const DNS_TIMEOUT_MS = 120 * 1000;
 const DNS_INTERVAL_MS = 5 * 1000;
@@ -278,6 +279,7 @@ function createTlsManager({
   dnsTimeoutMs = DNS_TIMEOUT_MS,
   dnsIntervalMs = DNS_INTERVAL_MS,
   duckDnsIntervalMs = DUCKDNS_INTERVAL_MS,
+  duckDnsRetryDelayMs = DUCKDNS_RETRY_DELAY_MS,
   renewCheckIntervalMs = RENEW_CHECK_INTERVAL_MS,
   renewBeforeDays = RENEW_BEFORE_DAYS,
   nowImpl = () => Date.now(),
@@ -498,23 +500,30 @@ function createTlsManager({
 
   async function fetchDuckDns(url, token) {
     const fetchFn = getFetch();
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
-    if (timer && typeof timer.unref === 'function') timer.unref();
-    try {
-      const res = await fetchFn(url, controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' });
-      const text = await res.text();
-      if (!res.ok) {
-        throw new PanelError(`DuckDNS 回傳 HTTP ${res.status}`, 'DUCKDNS_HTTP', 502);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS) : null;
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      try {
+        const res = await fetchFn(url, controller ? { method: 'GET', signal: controller.signal } : { method: 'GET' });
+        const text = await res.text();
+        if (!res.ok) {
+          if (attempt === 0 && res.status >= 500 && res.status < 600) {
+            if (duckDnsRetryDelayMs > 0) await sleepImpl(duckDnsRetryDelayMs);
+            continue;
+          }
+          throw new PanelError(`DuckDNS 回傳 HTTP ${res.status}`, 'DUCKDNS_HTTP', 502);
+        }
+        return text;
+      } catch (err) {
+        if (err instanceof PanelError) throw err;
+        const safeMsg = redactSecret(err, [token]);
+        throw new PanelError(`無法連線 DuckDNS：${safeMsg || '網路錯誤'}`, 'DUCKDNS_NETWORK', 502);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      return text;
-    } catch (err) {
-      if (err instanceof PanelError) throw err;
-      const safeMsg = redactSecret(err, [token]);
-      throw new PanelError(`無法連線 DuckDNS：${safeMsg || '網路錯誤'}`, 'DUCKDNS_NETWORK', 502);
-    } finally {
-      if (timer) clearTimeout(timer);
     }
+    throw new PanelError('DuckDNS 回傳 HTTP 502', 'DUCKDNS_HTTP', 502);
   }
 
   async function updateDuckDnsIp() {

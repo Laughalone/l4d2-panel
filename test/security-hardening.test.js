@@ -13,6 +13,7 @@ const { createPublicStatusService } = require('../src/public-status');
 const { createFeedWatcher } = require('../src/public-feed');
 const { createServerRuntime } = require('../src/server-runtime');
 const { createWorkshopService } = require('../src/workshop');
+const { createTlsManager, DUCKDNS_INTERVAL_MS } = require('../src/tls');
 const { buildContext, listen } = require('../src/server');
 
 function parseCookies(res) {
@@ -367,5 +368,30 @@ test('workshop: hasFilenameId reflects filename ID and disabled VPK can be delet
     assert.equal(delRes.enabled, false);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('DuckDNS interval is 15 minutes and retries once on transient HTTP 5xx', async () => {
+  assert.equal(DUCKDNS_INTERVAL_MS, 15 * 60 * 1000);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-duck-retry-'));
+  let calls = 0;
+  try {
+    const tls = createTlsManager({
+      paths: { dataDir: dir },
+      quiet: true,
+      sleepImpl: async () => {},
+      duckDnsRetryDelayMs: 0,
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls === 1) return { ok: false, status: 502, text: async () => 'Bad Gateway' };
+        return { ok: true, status: 200, text: async () => 'OK' };
+      },
+    });
+    await tls.saveSettings({ subdomain: 'testsub', token: '12345678-1234-1234-1234-1234567890ab', email: 'a@b.com' });
+    const res = await tls.updateDuckDnsIp();
+    assert.equal(res.ok, true);
+    assert.equal(calls, 2);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

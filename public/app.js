@@ -1716,16 +1716,6 @@
           link.textContent = '工作坊頁面';
           metaRow.appendChild(link);
         }
-        const jumpBtn = document.createElement('button');
-        jumpBtn.type = 'button';
-        jumpBtn.className = 'ghost small-btn';
-        jumpBtn.textContent = '在工作坊查看';
-        jumpBtn.addEventListener('click', () => {
-          const filterEl = $('workshopFilter');
-          if (filterEl) filterEl.value = group.vpk.file;
-          switchView('workshop');
-        });
-        metaRow.appendChild(jumpBtn);
         details.appendChild(metaRow);
       }
 
@@ -5626,7 +5616,7 @@
       const statusText = duck.ok ? '成功' : '失敗';
       $('tlsDuckStatus').textContent = `DuckDNS 更新：${statusText}（${formatTime(duck.at)}）${duck.message ? `— ${duck.message}` : ''}`;
     } else {
-      $('tlsDuckStatus').textContent = 'DuckDNS 更新：尚未執行（設定子網域與 token 後每 5 分鐘更新一次）。';
+      $('tlsDuckStatus').textContent = 'DuckDNS 更新：尚未執行（設定子網域與 token 後每 15 分鐘更新一次）。';
     }
 
     if (acme.issuing) {
@@ -5634,7 +5624,7 @@
     } else if (acme.lastSuccessAt) {
       $('tlsAcmeStatus').textContent = `ACME 狀態：待命，上次簽發於 ${formatTime(acme.lastSuccessAt)}（低於 30 天自動續期，每 12 小時檢查一次）。`;
     } else {
-      $('tlsAcmeStatus').textContent = 'ACME 狀態：待命（低於 30 天自動續期，每 12 小時檢查一次；DuckDNS IP 每 5 分鐘更新一次）。';
+      $('tlsAcmeStatus').textContent = 'ACME 狀態：待命（低於 30 天自動續期，每 12 小時檢查一次；DuckDNS IP 每 15 分鐘更新一次）。';
     }
 
     const tokenPill = $('tlsTokenPill');
