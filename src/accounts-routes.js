@@ -1,7 +1,7 @@
 'use strict';
 
 const { PanelError } = require('./errors');
-const { assertUsername } = require('./password');
+const { assertUsername, assertNewUsername } = require('./password');
 const { verifyReauth } = require('./reauth');
 const { clientIp } = require('./http-util');
 
@@ -65,7 +65,7 @@ function registerAccountRoutes(api, ctx, { record, wrap, lockMessage }) {
   api.post('/accounts', requireOwner, wrap(async (req, res) => {
     const username = req.body?.username;
     try {
-      assertUsername(username);
+      assertNewUsername(username);
     } catch (err) {
       await record(req, 'account.create', false, { code: err.code || 'USERNAME' });
       throw err;

@@ -13,7 +13,14 @@ const { createSessions } = require('../src/sessions');
 const { createAudit } = require('../src/audit');
 const { createLogs } = require('../src/logs');
 const { createAutoStart } = require('../src/autostart');
-const { generatePassword, assertPasswordPolicy, hashPassword } = require('../src/password');
+const {
+  generatePassword,
+  assertPasswordPolicy,
+  assertUsername,
+  assertNewUsername,
+  isReservedUsername,
+  hashPassword,
+} = require('../src/password');
 
 function request(port, { method = 'GET', path: urlPath = '/', headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
@@ -836,5 +843,175 @@ test('user store picks up external changes (set-password CLI) and never overwrit
     assert.ok(onDisk.users.find((u) => u.username === 'admin').lastLoginAt);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reserved usernames are rejected for new accounts (case-insensitive and trimmed) while existing accounts keep working', async () => {
+  // Helper unit checks
+  for (const reserved of ['system', 'SYSTEM', '  System  ', '\tunknown\n', 'UNKNOWN', 'Unknown']) {
+    assert.equal(isReservedUsername(reserved), true, `expected reserved: ${JSON.stringify(reserved)}`);
+    assert.throws(
+      () => assertNewUsername(reserved),
+      (err) => err && err.code === 'USERNAME' && err.status === 400 && err.message.includes('系統保留名稱'),
+      `expected assertNewUsername to reject ${JSON.stringify(reserved)}`,
+    );
+  }
+  for (const allowed of ['admin', 'system2', 'my_system', 'unknown1', 'op-1']) {
+    assert.equal(isReservedUsername(allowed), false, `expected allowed: ${allowed}`);
+    assert.doesNotThrow(() => assertNewUsername(allowed));
+  }
+  // assertUsername itself still permits valid legacy reserved usernames (for delete/reset/existing setPassword)
+  assert.doesNotThrow(() => assertUsername('system'));
+  assert.doesNotThrow(() => assertUsername('unknown'));
+
+  // Store-level tests: new accounts rejected, normal accounts created, existing reserved accounts preserved
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'l4d2-reserved-'));
+  const file = path.join(dir, 'users.json');
+  try {
+    const store = createUserStore(file);
+    await store.load();
+
+    for (const bad of ['system', 'SYSTEM', '  system  ', 'unknown', 'Unknown', '  UNKNOWN  ']) {
+      await assert.rejects(
+        async () => store.createOperator({ username: bad, createdBy: 'admin' }),
+        (err) => err && err.code === 'USERNAME' && err.status === 400 && err.message.includes('系統保留名稱'),
+      );
+      await assert.rejects(
+        async () => store.setPassword(bad, 'valid-password-12345'),
+        (err) => err && err.code === 'USERNAME' && err.status === 400 && err.message.includes('系統保留名稱'),
+      );
+    }
+
+    // Normal names succeed
+    await store.setPassword('system2', 'valid-password-12345');
+    const opOk = await store.createOperator({ username: 'unknown_op', createdBy: 'system2' });
+    assert.equal(opOk.username, 'unknown_op');
+    assert.equal(opOk.role, 'operator');
+
+    // Seed pre-existing legacy reserved-name accounts directly in users.json
+    const sysHash = await hashPassword('legacy-sys-pass-123');
+    const unkHash = await hashPassword('legacy-unk-pass-123');
+    await fs.writeFile(file, JSON.stringify({
+      users: [
+        { username: 'system', passwordHash: sysHash, role: 'owner', createdAt: null, updatedAt: null, lastLoginAt: null, mustChangePassword: false },
+        { username: 'unknown', passwordHash: unkHash, role: 'operator', createdAt: null, updatedAt: null, lastLoginAt: null, mustChangePassword: false },
+      ],
+    }));
+
+    const legacyStore = createUserStore(file);
+    await legacyStore.load();
+
+    // Existing reserved-name accounts can still verify / log in
+    const sysVerified = await legacyStore.verify('system', 'legacy-sys-pass-123');
+    assert.deepEqual(sysVerified, { username: 'system', role: 'owner', mustChangePassword: false });
+    const unkVerified = await legacyStore.verify('unknown', 'legacy-unk-pass-123');
+    assert.deepEqual(unkVerified, { username: 'unknown', role: 'operator', mustChangePassword: false });
+
+    // Existing reserved-name accounts can still reset password via setPassword (case-insensitive)
+    const updatedOwner = await legacyStore.setPassword('SYSTEM', 'updated-sys-pass-456');
+    assert.deepEqual(updatedOwner, { username: 'system', role: 'owner' });
+    assert.ok(await legacyStore.verify('system', 'updated-sys-pass-456'));
+
+    const updatedOp = await legacyStore.setPassword('unknown', 'updated-unk-pass-456');
+    assert.deepEqual(updatedOp, { username: 'unknown', role: 'operator' });
+    assert.ok(await legacyStore.verify('unknown', 'updated-unk-pass-456'));
+
+    // Existing reserved-name owner can change own password; operator can be reset and deleted
+    await legacyStore.changeOwnPassword('system', 'updated-sys-pass-456', 'changed-sys-pass-789');
+    assert.ok(await legacyStore.verify('system', 'changed-sys-pass-789'));
+
+    const resetRes = await legacyStore.resetOperatorPassword('unknown');
+    assert.equal(resetRes.username, 'unknown');
+    assert.ok(await legacyStore.verify('unknown', resetRes.password));
+
+    const delRes = await legacyStore.deleteUser('unknown');
+    assert.equal(delRes.username, 'unknown');
+    assert.equal(await legacyStore.get('unknown'), null);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /api/accounts rejects reserved usernames while existing reserved-name accounts can still login, reset, and delete via HTTP', async () => {
+  const env = await setupServer();
+  const ownerPass = 'owner-pass-reserved-test';
+  const legacySysPass = 'legacy-system-owner-pass';
+  const legacyUnkPass = 'legacy-unknown-op-pass';
+  try {
+    const sysHash = await hashPassword(legacySysPass);
+    const unkHash = await hashPassword(legacyUnkPass);
+    const ownerHash = await hashPassword(ownerPass);
+    await fs.writeFile(env.ctx.paths.usersFile, JSON.stringify({
+      users: [
+        { username: 'admin', passwordHash: ownerHash, role: 'owner', createdAt: null, updatedAt: null, lastLoginAt: null, mustChangePassword: false },
+        { username: 'system', passwordHash: sysHash, role: 'owner', createdAt: null, updatedAt: null, lastLoginAt: null, mustChangePassword: false },
+        { username: 'unknown', passwordHash: unkHash, role: 'operator', createdAt: null, updatedAt: null, lastLoginAt: null, mustChangePassword: false },
+      ],
+    }));
+    await env.ctx.users.load();
+
+    const owner = await loginAs(env.port, 'admin', ownerPass);
+    assert.equal(owner.res.status, 200);
+
+    // Reserved names (mixed case + surrounding whitespace) rejected with 400 USERNAME
+    for (const bad of ['system', 'SYSTEM', '  System  ', 'unknown', 'Unknown', '  unknown  ']) {
+      const res = await request(env.port, {
+        method: 'POST',
+        path: '/api/accounts',
+        headers: owner.headers(),
+        body: JSON.stringify({ username: bad, password: ownerPass }),
+      });
+      assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+      assert.equal(res.json.code, 'USERNAME');
+      assert.match(res.json.error, /保留名稱/);
+    }
+
+    // Normal names can still be created
+    const okCreate = await request(env.port, {
+      method: 'POST',
+      path: '/api/accounts',
+      headers: owner.headers(),
+      body: JSON.stringify({ username: 'system2', password: ownerPass }),
+    });
+    assert.equal(okCreate.status, 200);
+    assert.equal(okCreate.json.account.username, 'system2');
+
+    // Legacy 'system' owner can still log in and change own password
+    const legacySysLogin = await loginAs(env.port, 'system', legacySysPass);
+    assert.equal(legacySysLogin.res.status, 200);
+    assert.equal(legacySysLogin.res.json.user.username, 'system');
+
+    const legacySysChg = await request(env.port, {
+      method: 'POST',
+      path: '/api/account/password',
+      headers: legacySysLogin.headers(),
+      body: JSON.stringify({ currentPassword: legacySysPass, newPassword: 'legacy-system-new-pass-99' }),
+    });
+    assert.equal(legacySysChg.status, 200);
+
+    // Legacy 'unknown' operator can log in, be password-reset, and be deleted
+    const legacyUnkLogin = await loginAs(env.port, 'unknown', legacyUnkPass);
+    assert.equal(legacyUnkLogin.res.status, 200);
+
+    const legacyUnkReset = await request(env.port, {
+      method: 'POST',
+      path: '/api/accounts/unknown/reset-password',
+      headers: owner.headers(),
+      body: JSON.stringify({ password: ownerPass }),
+    });
+    assert.equal(legacyUnkReset.status, 200);
+    assert.equal(legacyUnkReset.json.username, 'unknown');
+    assert.ok(legacyUnkReset.json.generatedPassword.length >= 20);
+
+    const legacyUnkDel = await request(env.port, {
+      method: 'DELETE',
+      path: '/api/accounts/unknown',
+      headers: owner.headers(),
+      body: JSON.stringify({ password: ownerPass }),
+    });
+    assert.equal(legacyUnkDel.status, 200);
+    assert.equal(legacyUnkDel.json.username, 'unknown');
+  } finally {
+    await env.close();
   }
 });

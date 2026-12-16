@@ -8,6 +8,7 @@ const {
   verifyPassword,
   assertPasswordPolicy,
   assertUsername,
+  assertNewUsername,
   generatePassword,
 } = require('./password');
 const { PanelError } = require('./errors');
@@ -143,13 +144,17 @@ function createUserStore(file) {
   }
 
   function setPassword(username, password) {
-    assertUsername(username);
-    assertPasswordPolicy(password, username);
     return exclusive(async () => {
       await sync();
+      const existing = find(username);
+      if (existing) {
+        assertUsername(username);
+      } else {
+        assertNewUsername(username);
+      }
+      assertPasswordPolicy(password, username);
       const passwordHash = await hashPassword(password);
       const now = new Date().toISOString();
-      const existing = find(username);
       if (existing) {
         existing.passwordHash = passwordHash;
         existing.role = normalizeRole(existing.role);
@@ -205,7 +210,7 @@ function createUserStore(file) {
   }
 
   function createOperator({ username, createdBy }) {
-    assertUsername(username);
+    assertNewUsername(username);
     return exclusive(async () => {
       await sync();
       if (find(username)) {

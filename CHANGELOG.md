@@ -2,6 +2,16 @@
 
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## x.y.z - YYYY-MM-DD` 區塊，新版在前。
 
+## 1.0.66 - 2026-12-16
+
+### 改進
+- **建立帳號禁止使用系統保留名稱**（`src/password.js`、`src/users.js`、`src/accounts-routes.js`、`scripts/set-password.js`、`public/app.js`、`public/index.html`）：
+  - 新建操作員（`POST /api/accounts`、`createOperator`）或透過命令列新建擁有者（`scripts/set-password.js`、`setPassword`）時，禁止使用系統保留名稱 `system` 與 `unknown`（不分大小寫、忽略前後空白），並回傳清楚的繁體中文錯誤訊息（錯誤碼 `USERNAME`），避免與面板日誌的「系統紀錄」分類及缺省操作者混淆。
+  - 既有同名帳號不受影響，仍可正常登入、變更密碼、由擁有者或 `set-password` 重設密碼及刪除操作員。
+  - 前端「帳號管理」建立帳號表單補上保留名稱提示，並於送出前即時驗證攔截。
+- **將「操作紀錄」改名為「面板日誌」**（`public/index.html`、`public/app.js`、`README.md`、`docs/GUIDE.md`）：
+  - 更新側邊欄導覽項目、頁面標題、分頁 `aria-label`、空狀態提示與說明文件，與遊戲伺服器的「日誌」頁清楚區隔。
+
 ## 1.0.65 - 2026-12-16
 
 ### 改進

@@ -42,10 +42,32 @@ async function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(actual, parsed.key);
 }
 
+const RESERVED_USERNAMES = Object.freeze(['system', 'unknown']);
+const RESERVED_USERNAME_SET = new Set(RESERVED_USERNAMES);
+
+function isReservedUsername(username) {
+  return typeof username === 'string' && RESERVED_USERNAME_SET.has(username.trim().toLowerCase());
+}
+
+function assertNotReservedUsername(username) {
+  if (isReservedUsername(username)) {
+    throw new PanelError(
+      `帳號名稱不可使用系統保留名稱（${RESERVED_USERNAMES.join('、')}）。`,
+      'USERNAME',
+      400,
+    );
+  }
+}
+
 function assertUsername(username) {
   if (typeof username !== 'string' || !/^[A-Za-z0-9._-]{1,32}$/.test(username)) {
     throw new PanelError('帳號只可使用英數、點、底線與減號，長度 1 到 32。', 'USERNAME', 400);
   }
+}
+
+function assertNewUsername(username) {
+  assertNotReservedUsername(username);
+  assertUsername(username);
 }
 
 function assertPasswordPolicy(password, username) {
@@ -85,9 +107,13 @@ function generatePassword(length = 20) {
 
 module.exports = {
   SCRYPT,
+  RESERVED_USERNAMES,
   hashPassword,
   verifyPassword,
+  isReservedUsername,
+  assertNotReservedUsername,
   assertUsername,
+  assertNewUsername,
   assertPasswordPolicy,
   generatePassword,
 };

@@ -199,3 +199,18 @@ test('autostart and log purge background jobs are classified under scope=system 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('UI labels rename audit view to 面板日誌 without altering server logs view', async () => {
+  const html = await fs.readFile(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  const js = await fs.readFile(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+  assert.ok(html.includes('<button type="button" data-nav="audit">面板日誌</button>'));
+  assert.ok(html.includes('<h2>面板日誌</h2>'));
+  assert.ok(html.includes('aria-label="面板日誌分類"'));
+  assert.ok(html.includes('<button type="button" data-nav="logs">日誌</button>'));
+  assert.equal(html.includes('操作紀錄'), false);
+
+  assert.ok(js.includes('此使用者尚無面板日誌。'));
+  assert.ok(js.includes('尚無使用者面板日誌。'));
+  assert.equal(js.includes('操作紀錄'), false);
+});

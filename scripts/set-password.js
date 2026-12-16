@@ -2,7 +2,7 @@
 
 const { loadConfig } = require('../src/config');
 const { createUserStore } = require('../src/users');
-const { assertPasswordPolicy, assertUsername } = require('../src/password');
+const { assertPasswordPolicy, assertUsername, assertNewUsername } = require('../src/password');
 
 async function readStdinLine() {
   const chunks = [];
@@ -63,13 +63,20 @@ async function main() {
     console.error('密碼請在提示後輸入，或從 stdin 傳入一行。不要把密碼放在命令列。');
     process.exit(username ? 0 : 1);
   }
+  const config = loadConfig();
+  const users = createUserStore(config.resolved.usersFile);
+  await users.load();
+  const existing = await users.get(username);
   try {
-    assertUsername(username);
+    if (existing) {
+      assertUsername(username);
+    } else {
+      assertNewUsername(username);
+    }
   } catch (err) {
     console.error(err.message);
     process.exit(1);
   }
-  const config = loadConfig();
   const password = await readPassword();
   try {
     assertPasswordPolicy(password, username);
@@ -77,8 +84,6 @@ async function main() {
     console.error(err.message);
     process.exit(1);
   }
-  const users = createUserStore(config.resolved.usersFile);
-  await users.load();
   await users.setPassword(username, password);
   console.log(`已更新帳號 ${username} 的密碼。`);
 }

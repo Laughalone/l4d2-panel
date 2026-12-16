@@ -155,7 +155,7 @@
         <button id="navMaintenance" type="button" data-nav="maintenance" hidden>系統與備份</button>
         <button id="navTls" type="button" data-nav="tls" hidden>HTTPS 憑證</button>
         <button id="navAccounts" type="button" data-nav="accounts" hidden>帳號管理</button>
-        <button type="button" data-nav="audit">操作紀錄</button>
+        <button type="button" data-nav="audit">面板日誌</button>
       </nav>
       <main>
         <div id="updateBanner" class="banner warn update-banner" hidden>
@@ -962,7 +962,7 @@
           <p class="muted">僅擁有者可建立、重設或刪除操作員帳號。新帳號或重設後的帳號會產生一次性密碼，首次登入時必須變更密碼。</p>
           <form id="accountCreateForm" class="card">
             <h3>建立操作員帳號</h3>
-            <p class="muted small">帳號只可使用英數、點（.）、底線（_）與減號（-），長度 1 到 32。建立時需要重新輸入您的面板密碼。</p>
+            <p class="muted small">帳號只可使用英數、點（.）、底線（_）與減號（-），長度 1 到 32，且不可使用系統保留名稱（<code>system</code>、<code>unknown</code>）。建立時需要重新輸入您的面板密碼。</p>
             <div class="row account-create-row">
               <input id="newAccountUsername" placeholder="輸入新帳號名稱" autocomplete="off" spellcheck="false" maxlength="32" required>
               <button id="accountCreateBtn" class="primary" type="submit">建立帳號</button>
@@ -991,7 +991,7 @@
 
         <section data-view="audit" hidden>
           <div class="section-head">
-            <h2>操作紀錄</h2>
+            <h2>面板日誌</h2>
             <div class="row">
               <select id="auditUserFilter" class="compact-select" aria-label="篩選使用者">
                 <option value="">全部使用者</option>
@@ -999,7 +999,7 @@
               <button id="auditRefresh" class="ghost" type="button">重新整理</button>
             </div>
           </div>
-          <div id="auditTabs" class="subtabs" role="tablist" aria-label="操作紀錄分類">
+          <div id="auditTabs" class="subtabs" role="tablist" aria-label="面板日誌分類">
             <button id="auditTabUser" class="subtab active" type="button" role="tab" aria-selected="true" data-audit-scope="user">
               <span>使用者操作</span>
               <span id="auditUserCount" class="subtab-count" hidden>0</span>
@@ -1015,7 +1015,7 @@
               <tbody id="auditRows"></tbody>
             </table>
           </div>
-          <p id="auditEmpty" class="muted" hidden>尚無紀錄。</p>
+          <p id="auditEmpty" class="muted" hidden>尚無面板日誌。</p>
         </section>
       </main>
     </div>

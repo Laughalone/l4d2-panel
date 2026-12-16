@@ -5822,11 +5822,26 @@
     }
   }
 
+  const RESERVED_USERNAMES = ['system', 'unknown'];
+  const RESERVED_USERNAME_SET = new Set(RESERVED_USERNAMES);
+
+  function isReservedUsername(username) {
+    return typeof username === 'string' && RESERVED_USERNAME_SET.has(username.trim().toLowerCase());
+  }
+
   function handleAccountCreate(event) {
     event.preventDefault();
     const username = $('newAccountUsername').value.trim();
     if (!username) {
       toast('請輸入新帳號名稱。', 'bad');
+      return;
+    }
+    if (isReservedUsername(username)) {
+      toast(`帳號名稱不可使用系統保留名稱（${RESERVED_USERNAMES.join('、')}）。`, 'bad');
+      return;
+    }
+    if (!/^[A-Za-z0-9._-]{1,32}$/.test(username)) {
+      toast('帳號只可使用英數、點、底線與減號，長度 1 到 32。', 'bad');
       return;
     }
     openTlsAuth({
@@ -6000,7 +6015,7 @@
       const emptyEl = $('auditEmpty');
       emptyEl.textContent = scope === 'system'
         ? '尚無系統紀錄。'
-        : (state.auditUser ? '此使用者尚無操作紀錄。' : '尚無使用者操作紀錄。');
+        : (state.auditUser ? '此使用者尚無面板日誌。' : '尚無使用者面板日誌。');
       emptyEl.hidden = data.entries.length > 0;
       for (const entry of data.entries) {
         const tr = document.createElement('tr');
