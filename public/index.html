@@ -999,6 +999,16 @@
               <button id="auditRefresh" class="ghost" type="button">重新整理</button>
             </div>
           </div>
+          <div id="auditTabs" class="subtabs" role="tablist" aria-label="操作紀錄分類">
+            <button id="auditTabUser" class="subtab active" type="button" role="tab" aria-selected="true" data-audit-scope="user">
+              <span>使用者操作</span>
+              <span id="auditUserCount" class="subtab-count" hidden>0</span>
+            </button>
+            <button id="auditTabSystem" class="subtab" type="button" role="tab" aria-selected="false" data-audit-scope="system">
+              <span>系統紀錄</span>
+              <span id="auditSystemCount" class="subtab-count" hidden>0</span>
+            </button>
+          </div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>時間</th><th>使用者</th><th>IP</th><th>動作</th><th>結果</th><th>詳細</th></tr></thead>

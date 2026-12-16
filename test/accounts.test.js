@@ -655,6 +655,45 @@ test('full account lifecycle, permissions, must-change gate, password change, se
       assert.ok(entry.action.startsWith('account.'));
     }
 
+    // Write a system entry and verify GET /api/audit defaults to human-only (scope=user),
+    // excludes 'system' from users dropdown, and exposes system entries via scope=system / scope=all.
+    await env.ctx.audit.write({
+      user: 'system',
+      ip: '127.0.0.1',
+      action: 'duckdns.update',
+      ok: false,
+      detail: { message: 'test' },
+    });
+
+    const defaultAudit = await request(env.port, {
+      path: '/api/audit?limit=200',
+      headers: { cookie: cookieHeader(owner.jar) },
+    });
+    assert.equal(defaultAudit.status, 200);
+    assert.equal(defaultAudit.json.scope, 'user');
+    assert.equal(defaultAudit.json.entries.some((e) => e.user.toLowerCase() === 'system'), false);
+    assert.equal(defaultAudit.json.users.some((u) => u.toLowerCase() === 'system'), false);
+    assert.ok(defaultAudit.json.counts && defaultAudit.json.counts.system >= 1);
+
+    const sysAudit = await request(env.port, {
+      path: '/api/audit?limit=200&scope=system',
+      headers: { cookie: cookieHeader(owner.jar) },
+    });
+    assert.equal(sysAudit.status, 200);
+    assert.equal(sysAudit.json.scope, 'system');
+    assert.ok(sysAudit.json.entries.length >= 1);
+    assert.ok(sysAudit.json.entries.every((e) => e.user.toLowerCase() === 'system'));
+    assert.ok(sysAudit.json.entries.some((e) => e.action === 'duckdns.update'));
+
+    const allScopeAudit = await request(env.port, {
+      path: '/api/audit?limit=500&scope=all',
+      headers: { cookie: cookieHeader(owner.jar) },
+    });
+    assert.equal(allScopeAudit.status, 200);
+    assert.equal(allScopeAudit.json.scope, 'all');
+    assert.ok(allScopeAudit.json.entries.some((e) => e.user.toLowerCase() === 'system'));
+    assert.ok(allScopeAudit.json.entries.some((e) => e.user === 'admin'));
+
     // Raw audit file must NEVER contain any plaintext password or scrypt hash.
     const rawAudit = await fs.readFile(env.ctx.paths.auditFile, 'utf8');
     const forbiddenSecrets = [

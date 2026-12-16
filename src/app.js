@@ -7,6 +7,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const express = require('express');
 const { PanelError, explainFsError } = require('./errors');
+const { normalizeAuditScope } = require('./audit');
 const { normalizeRelative, isInside, assertPluginRel } = require('./safe-path');
 const { buildPluginCommand } = require('./plugin-actions');
 const { redactLaunchArgs, redactLaunchRecord } = require('./launch');
@@ -1137,12 +1138,20 @@ ${compileOutput}`.trim(),
     res.json({ ok: true, ...(await ctx.logs.tail(req.query.root, req.query.name, req.query.lines)) });
   }));
   api.get('/audit', wrap(async (req, res) => {
+    const scope = normalizeAuditScope(req.query.scope, 'user');
     const result = await ctx.audit.query({
       limit: req.query.limit,
       user: typeof req.query.user === 'string' ? req.query.user : '',
       action: typeof req.query.action === 'string' ? req.query.action : '',
+      scope,
     });
-    res.json({ ok: true, entries: result.entries, users: result.users });
+    res.json({
+      ok: true,
+      scope: result.scope,
+      entries: result.entries,
+      users: result.users,
+      counts: result.counts,
+    });
   }));
 
   api.get('/tls', requireTlsOwner, wrap(async (_req, res) => {

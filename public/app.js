@@ -12,7 +12,9 @@
     mustChangePassword: false,
     changePassForced: false,
     accounts: [],
+    auditScope: 'user',
     auditUser: '',
+    auditReqSeq: 0,
     mapsLoaded: false,
     mapsData: null,
     selectedMap: null,
@@ -1211,7 +1213,11 @@
     state.mustChangePassword = false;
     state.changePassForced = false;
     state.accounts = [];
+    state.auditScope = 'user';
     state.auditUser = '';
+    state.auditReqSeq += 1;
+    renderAuditTabs();
+    updateAuditTabCounts(null);
     state.mapsLoaded = false;
     state.mapsData = null;
     state.selectedMap = null;
@@ -5913,11 +5919,50 @@
     return JSON.stringify(detail);
   }
 
+  function renderAuditTabs() {
+    const scope = state.auditScope === 'system' ? 'system' : 'user';
+    document.querySelectorAll('#auditTabs [data-audit-scope]').forEach((btn) => {
+      const active = btn.dataset.auditScope === scope;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const filter = $('auditUserFilter');
+    if (filter) filter.hidden = scope !== 'user';
+  }
+
+  function updateAuditTabCounts(counts) {
+    const userBadge = $('auditUserCount');
+    const systemBadge = $('auditSystemCount');
+    if (userBadge) {
+      const n = counts && Number.isFinite(counts.user) ? counts.user : 0;
+      userBadge.textContent = String(n);
+      userBadge.hidden = n <= 0;
+    }
+    if (systemBadge) {
+      const n = counts && Number.isFinite(counts.system) ? counts.system : 0;
+      systemBadge.textContent = String(n);
+      systemBadge.hidden = n <= 0;
+    }
+  }
+
+  function switchAuditScope(scope) {
+    const next = scope === 'system' ? 'system' : 'user';
+    if (state.auditScope === next) return;
+    state.auditScope = next;
+    renderAuditTabs();
+    loadAudit();
+  }
+
   function updateAuditUserFilter(users) {
     const select = $('auditUserFilter');
     if (!select) return;
+    if (state.auditUser && state.auditUser.trim().toLowerCase() === 'system') {
+      state.auditUser = '';
+    }
     const current = state.auditUser;
-    const list = Array.isArray(users) ? [...users] : [];
+    const list = (Array.isArray(users) ? users : []).filter(
+      (u) => typeof u === 'string' && u.trim() && u.trim().toLowerCase() !== 'system',
+    );
     if (current && !list.some((u) => u.toLowerCase() === current.toLowerCase())) {
       list.push(current);
     }
@@ -5936,15 +5981,27 @@
   }
 
   async function loadAudit() {
+    const scope = state.auditScope === 'system' ? 'system' : 'user';
+    const reqSeq = ++state.auditReqSeq;
+    renderAuditTabs();
     try {
-      const query = state.auditUser
-        ? `/api/audit?limit=200&user=${encodeURIComponent(state.auditUser)}`
-        : '/api/audit?limit=200';
-      const data = await api(query);
-      updateAuditUserFilter(data.users || []);
+      const params = new URLSearchParams({ limit: '200', scope });
+      if (scope === 'user' && state.auditUser) {
+        params.set('user', state.auditUser);
+      }
+      const data = await api(`/api/audit?${params.toString()}`);
+      if (reqSeq !== state.auditReqSeq) return;
+      updateAuditTabCounts(data.counts || null);
+      if (scope === 'user') {
+        updateAuditUserFilter(data.users || []);
+      }
       const body = $('auditRows');
       body.replaceChildren();
-      $('auditEmpty').hidden = data.entries.length > 0;
+      const emptyEl = $('auditEmpty');
+      emptyEl.textContent = scope === 'system'
+        ? '尚無系統紀錄。'
+        : (state.auditUser ? '此使用者尚無操作紀錄。' : '尚無使用者操作紀錄。');
+      emptyEl.hidden = data.entries.length > 0;
       for (const entry of data.entries) {
         const tr = document.createElement('tr');
         const detail = document.createElement('td');
@@ -5959,6 +6016,7 @@
         body.appendChild(tr);
       }
     } catch (err) {
+      if (reqSeq !== state.auditReqSeq) return;
       if (err.status !== 401 && err.code !== 'PASSWORD_CHANGE_REQUIRED') banner(err.message);
     }
   }
@@ -7321,6 +7379,10 @@
   });
   $('logFollow').addEventListener('change', followLogs);
   $('auditRefresh').addEventListener('click', loadAudit);
+  document.querySelectorAll('#auditTabs [data-audit-scope]').forEach((button) => {
+    button.addEventListener('click', () => switchAuditScope(button.dataset.auditScope));
+  });
+  renderAuditTabs();
   $('auditUserFilter').addEventListener('change', () => {
     state.auditUser = $('auditUserFilter').value;
     loadAudit();
