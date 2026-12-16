@@ -6015,7 +6015,7 @@
       const emptyEl = $('auditEmpty');
       emptyEl.textContent = scope === 'system'
         ? '尚無系統紀錄。'
-        : (state.auditUser ? '此使用者尚無面板日誌。' : '尚無使用者面板日誌。');
+        : (state.auditUser ? '此使用者尚無操作紀錄。' : '尚無使用者操作紀錄。');
       emptyEl.hidden = data.entries.length > 0;
       for (const entry of data.entries) {
         const tr = document.createElement('tr');

@@ -210,7 +210,9 @@ test('UI labels rename audit view to 面板日誌 without altering server logs v
   assert.ok(html.includes('<button type="button" data-nav="logs">日誌</button>'));
   assert.equal(html.includes('操作紀錄'), false);
 
-  assert.ok(js.includes('此使用者尚無面板日誌。'));
-  assert.ok(js.includes('尚無使用者面板日誌。'));
-  assert.equal(js.includes('操作紀錄'), false);
+  assert.ok(js.includes('此使用者尚無操作紀錄。'));
+  assert.ok(js.includes('尚無使用者操作紀錄。'));
+  // v1.0.67: empty-state hints intentionally reuse 「操作紀錄」 wording; no other occurrence allowed.
+  const rest = js.replace('此使用者尚無操作紀錄。', '').replace('尚無使用者操作紀錄。', '');
+  assert.equal(rest.includes('操作紀錄'), false);
 });
