@@ -2,6 +2,13 @@
 
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## x.y.z - YYYY-MM-DD` 區塊，新版在前。
 
+## 1.0.68 - 2026-12-21
+
+### 新增
+- **新增公開唯讀 FastDL 路徑 `/fastdl/`**（`src/fastdl.js`、`src/app.js`、`src/server.js`）：
+  - 免登入即可透過面板同一個 HTTPS 網址提供 Left 4 Dead 2 遊戲客戶端高速下載（搭配 `sv_downloadurl "https://<你的網域或位址>:<面板埠>/fastdl"` 使用），支援 `GET`、`HEAD`、位元組 `Range`（`206`／`416`）與 `Cache-Control: public, max-age=3600`。
+  - 檔案放置於面板 `data\fastdl` 資料夾（面板啟動時會自動建立，自我更新時不會覆蓋 `data` 目錄）；僅允許常見遊戲資源副檔名（`.bz2` 及去掉 `.bz2` 後的 `.mp3`、`.wav`、`.ogg`、`.vpk`、`.bsp`、`.nav`、`.ain`、`.txt`、`.nut`、`.mdl`、`.vtx`、`.vvd`、`.phy`、`.vtf`、`.vmt`、`.pcf`），禁止列目錄、拒絕路徑穿越與符號連結逃逸，不存在或不合法請求一律回傳純文字 `404`（不落回 `index.html`），非 `GET`/`HEAD` 回傳 `405`。
+
 ## 1.0.67 - 2026-12-16
 
 ### 修正

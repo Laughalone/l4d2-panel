@@ -279,6 +279,26 @@ netsh advfirewall firewall delete rule name="L4D2 Panel HTTPS"
 - **金鑰與備援**：DuckDNS token 只儲存在 `data\tls.json`（權限 0600，寫入後介面與 API 不再回傳，也不會寫入日誌或稽核）；ACME 帳號金鑰與憑證存在 `data\tls\`。既有的自簽憑證（`data\certs\`）完全保留作為備援，未申請或憑證異常時仍可正常啟動。
 - **自我更新依賴安裝**：本功能新增 `acme-client` 套件，因 `package-lock.json` 相依清單有變動，面板自我更新時會自動執行 `npm ci --omit=dev` 安裝，不需手動處理。
 
+## FastDL 公開下載（`/fastdl/`）
+
+面板提供免登入的公開唯讀路徑 `/fastdl/`，讓 Left 4 Dead 2 遊戲客戶端可直接從面板同一個 HTTPS 網址高速下載伺服器自訂資源（不需另外架設 Nginx 或 IIS）。
+
+- **檔案放置位置**：放在面板資料夾下的 `data\fastdl`（面板啟動時會自動建立此資料夾；因面板自我更新會跳過 `data\`，放在這裡不會被更新覆蓋）。請依照 `left4dead2` 的目錄結構放置，例如：
+  - `data\fastdl\sound\music\lastman\lms_music.mp3`
+  - 若提供 bzip2 壓縮檔，放在同位置並加上 `.bz2`（例如 `data\fastdl\sound\music\lastman\lms_music.mp3.bz2`），遊戲客戶端會優先嘗試下載 `.bz2`，不存在時再改抓原檔。
+- **`server.cfg` 設定範例**：
+  ```cfg
+  sv_allowdownload 1
+  sv_downloadurl "https://your-host.duckdns.org:8443/fastdl"
+  ```
+  請將主機名稱與連接埠換成玩家實際連得上的面板 HTTPS 網址（建議搭配正式 TLS 憑證，例如 DuckDNS + Let's Encrypt）。
+- **傳輸與快取**：支援 `GET`、`HEAD` 與單一位元組 `Range` 續傳（回應 `206` 與 `Content-Range`；不合法或超出範圍回 `416`），並附帶 `Accept-Ranges: bytes`、`Last-Modified` 與 `Cache-Control: public, max-age=3600`。
+- **安全限制**：
+  - **純唯讀、不列目錄**：僅允許 `GET` 與 `HEAD`，其他方法回傳純文字 `405`（附 `Allow: GET, HEAD`）；存取 `/fastdl`、`/fastdl/` 或任何子資料夾一律回傳 `404`，不列出檔案清單。
+  - **副檔名白名單（不分大小寫）**：僅允許 `.bz2`，以及去掉結尾 `.bz2` 後為 `.mp3`、`.wav`、`.ogg`、`.vpk`、`.bsp`、`.nav`、`.ain`、`.txt`、`.nut`、`.mdl`、`.vtx`、`.vvd`、`.phy`、`.vtf`、`.vmt`、`.pcf` 的檔案；其他副檔名一律回傳 `404`。
+  - **路徑與符號連結隔離**：嚴格檢查路徑穿越（`..`、編碼／雙重編碼、反斜線、空片段、隱藏檔、控制字元與 Windows 保留名稱）並以 `realpath` 驗證目標檔案位於 `data\fastdl` 內，無法讀取 `data\` 底下的 `users.json`、`audit.jsonl` 等其他檔案。
+  - **找不到一律回傳 `404`**：`/fastdl/` 底下任何不存在或被拒絕的請求皆回傳純文字 `404`（`Cache-Control: no-store`），絕不會落到面板的 `index.html`。
+
 ## 安全性
 
 - 首頁 `/` 僅公開快取的伺服器與玩家基本資訊（不含 Steam ID、IP、原始輸出與版本資訊），並對 `/api/public/status` 套用每 IP 速率限制；所有管理功能與 API 皆需要登入。工作階段 cookie 是 `HttpOnly`、`Secure`、`SameSite=Strict`。

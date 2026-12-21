@@ -19,6 +19,7 @@ const { registerPluginInstallerRoutes } = require('./plugin-installer-routes');
 const { registerServerBackupRoutes } = require('./server-backup-routes');
 const { registerPlatformRoutes } = require('./platform-routes');
 const { registerWorkshopRoutes } = require('./workshop-routes');
+const { createFastDlMiddleware } = require('./fastdl');
 const {
   parseUserId,
   parseBanMinutes,
@@ -88,6 +89,9 @@ function createApp(ctx) {
       req.path === '/api/plugins/install/stage-upload'
       || req.path === '/api/plugins/install/add-files'
       || req.path === '/api/server-backups/upload'
+      || req.originalUrl === '/fastdl'
+      || req.originalUrl.startsWith('/fastdl/')
+      || req.originalUrl.startsWith('/fastdl?')
     ) {
       return next();
     }
@@ -1301,6 +1305,7 @@ ${compileOutput}`.trim(),
   app.use('/api', (_req, res) => {
     res.status(404).json({ ok: false, error: '找不到此 API。', code: 'NOT_FOUND' });
   });
+  app.use(createFastDlMiddleware(ctx));
   app.use(express.static(ctx.publicDir, {
     index: 'index.html',
     dotfiles: 'deny',

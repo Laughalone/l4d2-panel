@@ -84,6 +84,20 @@ notepad config.json
 
 ---
 
+## 內建 FastDL（`/fastdl/`）
+
+面板內建免登入的公開唯讀 `/fastdl/` 路徑，讓 Left 4 Dead 2 遊戲客戶端直接透過面板同一個 HTTPS 網址下載自訂音效、材質、模型與地圖等資源（亦支援 `.bz2` 壓縮檔）：
+
+- **檔案放置位置**：放在面板資料夾下的 `data\fastdl`（啟動面板時會自動建立，自我更新不會覆蓋 `data` 目錄），依 `left4dead2` 相對目錄結構擺放，例如 `data\fastdl\sound\music\lastman\lms_music.mp3`（或壓縮版 `lms_music.mp3.bz2`）。
+- **`server.cfg` 設定範例**（依實際對外網址與面板連接埠調整）：
+  ```cfg
+  sv_allowdownload 1
+  sv_downloadurl "https://your-host.duckdns.org:8443/fastdl"
+  ```
+- **安全限制**：僅開放唯讀下載（只允許 `GET`／`HEAD`，其他方法回傳 `405`）、禁止列出目錄、防範路徑穿越與符號連結逃逸，只允許遊戲資源副檔名（`.bz2` 及去掉 `.bz2` 後的 `.mp3`、`.wav`、`.ogg`、`.vpk`、`.bsp`、`.nav`、`.ain`、`.txt`、`.nut`、`.mdl`、`.vtx`、`.vvd`、`.phy`、`.vtf`、`.vmt`、`.pcf`）；找不到檔案或不允許的路徑一律回傳純文字 `404`，絕不回傳面板頁面或暴露 `data` 目錄其他檔案。
+
+---
+
 ## 對外開放安全建議
 
 - **不要對外網開放 RCON 連接埠（27015 TCP）**：讓面板與 `srcds.exe` 跑在同一台主機，RCON 維持 `127.0.0.1` 即可。

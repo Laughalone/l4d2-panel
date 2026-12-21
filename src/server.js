@@ -2,6 +2,7 @@
 
 const fs = require('fs/promises');
 const https = require('https');
+const path = require('path');
 const { createApp } = require('./app');
 const { loadTls } = require('./certs');
 const { createUserStore } = require('./users');
@@ -43,6 +44,11 @@ async function buildContext(config, extras = {}) {
     throw new PanelError('編譯輸出目錄不可放在 plugins 內。請修改 stagingDir。', 'STAGING', 500);
   }
   await fs.mkdir(paths.dataDir, { recursive: true });
+  if (paths.dataDir) {
+    await fs.mkdir(path.join(paths.dataDir, 'fastdl'), { recursive: true }).catch((err) => {
+      if (!config.quiet) console.error(`建立 FastDL 目錄失敗：${err.message}`);
+    });
+  }
   await fs.mkdir(paths.stagingDir, { recursive: true });
   await fs.mkdir(paths.backupDir, { recursive: true });
   const users = createUserStore(paths.usersFile);
@@ -150,7 +156,7 @@ async function buildContext(config, extras = {}) {
   });
   const killer = extras.killer || createKiller({ paths, launch, execFileImpl: extras.execFileImpl });
   const version = extras.version || require('../package.json').version;
-  const publicDir = extras.publicDir || require('path').join(paths.panelRoot, 'public');
+  const publicDir = extras.publicDir || path.join(paths.panelRoot, 'public');
   const updates = extras.updates || createUpdateService({
     config,
     paths,
