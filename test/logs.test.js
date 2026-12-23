@@ -116,7 +116,13 @@ test('purges expired logs strictly inside configured log dirs and audits each de
     await touchWithMtime(outsideTarget, 'outside target', veryOld);
     await touchWithMtime(consoleLog, 'old console', veryOld);
     await touchWithMtime(dataFile, 'panel log', veryOld);
-    await fs.symlink(outsideTarget, symlinkPath);
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(outsideTarget, symlinkPath);
+      symlinkCreated = true;
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'ENOTSUP' && err.code !== 'EACCES') throw err;
+    }
 
     const audited = [];
     const audit = {
@@ -152,7 +158,9 @@ test('purges expired logs strictly inside configured log dirs and audits each de
     assert.equal(await exists(nonMatching), true);
     assert.equal(await exists(dotFile), true);
     assert.equal(await exists(subdir), true);
-    assert.equal(await exists(symlinkPath), true);
+    if (symlinkCreated) {
+      assert.equal(await exists(symlinkPath), true);
+    }
     assert.equal(await exists(outsideTarget), true);
     assert.equal(await exists(consoleLog), true);
     assert.equal(await exists(dataFile), true);

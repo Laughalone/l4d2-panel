@@ -70,7 +70,8 @@ async function createPanel(extras = {}) {
   const configs = path.join(game, 'addons', 'sourcemod', 'configs');
   const staging = path.join(panel, 'staging');
   const steamcmdDir = path.join(root, 'steamcmd');
-  const steamcmdBin = path.join(steamcmdDir, 'steamcmd.sh');
+  const steamcmdBinName = process.platform === 'win32' ? 'steamcmd.exe' : 'steamcmd.sh';
+  const steamcmdBin = path.join(steamcmdDir, steamcmdBinName);
 
   await fs.mkdir(addonsDisabled, { recursive: true });
   await fs.mkdir(disabled, { recursive: true });
@@ -288,11 +289,12 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
     }
 
     // 3. Settings validation (owner)
+    const steamcmdBinName = path.basename(env.steamcmdBin);
     const relSettings = await request(env.port, {
       method: 'POST',
       path: '/api/workshop/settings',
       headers: ownerAuth.postHeaders(),
-      body: JSON.stringify({ steamcmdPath: 'steamcmd.sh' }),
+      body: JSON.stringify({ steamcmdPath: steamcmdBinName }),
     });
     assert.equal(relSettings.status, 400);
 
@@ -308,7 +310,7 @@ test('HTTP workshop: list, operator vs owner permissions, settings validation, l
       method: 'POST',
       path: '/api/workshop/settings',
       headers: ownerAuth.postHeaders(),
-      body: JSON.stringify({ steamcmdPath: path.join(env.steamcmdDir, 'missing', 'steamcmd.sh') }),
+      body: JSON.stringify({ steamcmdPath: path.join(env.steamcmdDir, 'missing', steamcmdBinName) }),
     });
     assert.equal(missingBin.status, 400);
 

@@ -33,7 +33,13 @@ test('plugin-files store: link/unlink, idempotency, never deletes disk file, van
     await fs.writeFile(vanishedFile, 'key=1\n');
     await fs.writeFile(outsideFile, 'TOP_SECRET');
     await fs.writeFile(path.join(gitDir, 'config'), '[core]\n');
-    await fs.symlink(outsideFile, symlinkFile);
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(outsideFile, symlinkFile);
+      symlinkCreated = true;
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'ENOTSUP' && err.code !== 'EACCES') throw err;
+    }
 
     const storeFile = path.join(root, 'plugin-files.json');
     const store = createPluginFilesStore({ file: storeFile, gameDir });
@@ -80,10 +86,12 @@ test('plugin-files store: link/unlink, idempotency, never deletes disk file, van
       () => store.link('demo.smx', '.git/config', 'admin'),
       (err) => err.code === 'PATH_ESCAPE' && err.status === 400,
     );
-    await assert.rejects(
-      () => store.link('demo.smx', 'addons/sourcemod/data/link.txt', 'admin'),
-      (err) => err.code === 'PATH_ESCAPE' && err.status === 400,
-    );
+    if (symlinkCreated) {
+      await assert.rejects(
+        () => store.link('demo.smx', 'addons/sourcemod/data/link.txt', 'admin'),
+        (err) => err.code === 'PATH_ESCAPE' && err.status === 400,
+      );
+    }
     await assert.rejects(
       () => store.link('demo.smx', 'addons/sourcemod/data', 'admin'),
       (err) => err.code === 'NOT_FILE' && err.status === 400,

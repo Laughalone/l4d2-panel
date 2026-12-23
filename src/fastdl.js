@@ -190,7 +190,7 @@ function createFastDlMiddleware(ctx) {
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      sendPlainError(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' });
+      sendPlainError(res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD', Connection: 'close' });
       return;
     }
 

@@ -486,13 +486,22 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
   const spawnImpl = (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
     assert.equal(opts.shell, false);
-    assert.equal(opts.detached, true);
+    assert.equal(opts.detached, process.platform !== 'win32');
     assert.equal(Array.isArray(args), true);
     assert.equal(args.every((arg) => typeof arg === 'string'), true);
     const child = new EventEmitter();
     child.pid = 4242;
     child.unref = () => {};
-    process.nextTick(() => child.emit('spawn'));
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    process.nextTick(() => {
+      if (opts.detached) {
+        child.emit('spawn');
+      } else {
+        child.stdout.emit('data', Buffer.from('4242\n'));
+        child.emit('close', 0);
+      }
+    });
     return child;
   };
   const downloadImpl = async (url, dest) => {
@@ -616,9 +625,19 @@ test('update apply is admin-only, checks the password, and spawns the helper wit
     assert.equal(applied.json.restarting, true);
     assert.equal(applied.json.targetVersion, '9.9.9');
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].args[0].endsWith(`${path.sep}apply-update.js`), true);
     assert.equal(calls[0].args.some((arg) => arg.includes('&') || arg.includes('|')), false);
-    const manifest = JSON.parse(await fs.readFile(calls[0].args[1], 'utf8'));
+    let manifestPath;
+    if (process.platform === 'win32') {
+      const fileIdx = calls[0].args.indexOf('-File');
+      const cmdIdx = calls[0].args.indexOf('-CommandLine');
+      assert.ok(fileIdx !== -1 && calls[0].args[fileIdx + 1].endsWith(`${path.sep}spawn-breakaway.ps1`));
+      assert.ok(cmdIdx !== -1 && calls[0].args[cmdIdx + 1].includes(`${path.sep}apply-update.js`));
+      manifestPath = path.join(panel, 'data', 'update', 'pending.json');
+    } else {
+      assert.equal(calls[0].args[0].endsWith(`${path.sep}apply-update.js`), true);
+      manifestPath = calls[0].args[1];
+    }
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
     assert.equal(manifest.targetVersion, '9.9.9');
     assert.equal(manifest.currentVersion, require('../package.json').version);
     assert.equal(manifest.npmCi, false);
@@ -1079,10 +1098,20 @@ test('HTTP POST /api/update/rollback checks backup availability, password, CSRF,
   const spawnImpl = (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
     assert.equal(opts.shell, false);
+    assert.equal(opts.detached, process.platform !== 'win32');
     const child = new EventEmitter();
     child.pid = 5353;
     child.unref = () => {};
-    process.nextTick(() => child.emit('spawn'));
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    process.nextTick(() => {
+      if (opts.detached) {
+        child.emit('spawn');
+      } else {
+        child.stdout.emit('data', Buffer.from('5353\n'));
+        child.emit('close', 0);
+      }
+    });
     return child;
   };
   const config = loadConfig({

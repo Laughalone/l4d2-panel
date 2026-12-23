@@ -2,6 +2,12 @@
 
 本檔記錄 L4D2 面板每個版本的重點變更（繁體中文）。每個版本一個 `## x.y.z - YYYY-MM-DD` 區塊，新版在前。
 
+## 1.0.69 - 未發布
+
+### 修正
+- **修正 FastDL 拒絕非 `GET`/`HEAD` 請求時的 Keep-Alive 連線重設問題**（`src/fastdl.js`）：回傳 `405 Method Not Allowed` 時同時加上 `Connection: close`，避免客戶端在帶 body 的非允許方法被早退後重複使用即將關閉的連線而觸發 `ECONNRESET`。
+- **修正 Windows 環境下的測試相容性與卡死問題**（`test/update.test.js`、`test/workshop-http.test.js`、`test/logs.test.js`、`test/plugin-files.test.js`、`test/plugin-translations-http.test.js`）：配合 Windows 端 PowerShell breakaway 更新程式啟動方式修正 `spawnImpl` 模擬與斷言、依平台使用 `steamcmd.exe`／`steamcmd.sh` 測試檔名，並補齊其餘符號連結測試的 `EPERM` 容錯處理。
+
 ## 1.0.68 - 2026-12-21
 
 ### 新增

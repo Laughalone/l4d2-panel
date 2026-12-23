@@ -252,7 +252,13 @@ test('HTTP plugin translations: list, file, operator/owner permissions, save+bac
     );
     const outsideTarget = path.join(env.root, 'secret.txt');
     await fs.writeFile(outsideTarget, '"Phrases"\n{\n\t"S"\n\t{\n\t\t"en"\t"Secret"\n\t}\n}\n');
-    await fs.symlink(outsideTarget, path.join(env.translations, 'linked.phrases.txt'));
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(outsideTarget, path.join(env.translations, 'linked.phrases.txt'));
+      symlinkCreated = true;
+    } catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'ENOTSUP' && err.code !== 'EACCES') throw err;
+    }
 
     // Create operator account
     const createdOp = await env.ctx.users.createOperator({ username: 'op1', createdBy: 'admin' });
@@ -465,12 +471,14 @@ test('HTTP plugin translations: list, file, operator/owner permissions, save+bac
     assert.equal(unlinkedGet.status, 404);
     assert.equal(unlinkedGet.json.code, 'NOT_LINKED');
 
-    const symlinkGet = await request(env.port, {
-      path: '/api/plugins/translations/file?plugin=edge.smx&file=linked.phrases.txt',
-      headers: ownerAuth.getHeaders(),
-    });
-    assert.equal(symlinkGet.status, 400);
-    assert.equal(symlinkGet.json.code, 'PATH_ESCAPE');
+    if (symlinkCreated) {
+      const symlinkGet = await request(env.port, {
+        path: '/api/plugins/translations/file?plugin=edge.smx&file=linked.phrases.txt',
+        headers: ownerAuth.getHeaders(),
+      });
+      assert.equal(symlinkGet.status, 400);
+      assert.equal(symlinkGet.json.code, 'PATH_ESCAPE');
+    }
 
     // J. Non-UTF-8 file is read-only on GET and rejected on save
     const badUtf8Get = await request(env.port, {
